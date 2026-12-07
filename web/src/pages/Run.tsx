@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, GitBranch, GitMerge, Play, ShieldCheck, Split, Square, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, ShieldCheck, Split, Square, Trash2, X } from 'lucide-react';
 import { api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
 import { Action, ErrorNote, Markdown, Modal, Tabs, duration, money } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
-import { firstLine } from '../util.ts';
+import { firstLine, shortId } from '../util.ts';
 import type { StageDef, StageState, Task } from '../types.ts';
 
 type DetailTab = 'changes' | 'artifacts' | 'calls' | 'log';
@@ -66,7 +66,7 @@ export function RunPage({ id }: { id: string }) {
             )}
             {run.status === 'completed' && !run.merged && (
               <Action kind="primary" confirm={`Merge ${run.branch} into ${run.baseBranch} in ${project?.path ?? 'your project'}?`} onRun={act('merge')}>
-                <GitMerge size={14} /> Merge into {run.baseBranch}
+                <Rocket size={14} /> <span title={`Merge into ${run.baseBranch}`}>Launch</span>
               </Action>
             )}
             {!['running', 'queued'].includes(run.status) && (
@@ -88,6 +88,7 @@ export function RunPage({ id }: { id: string }) {
             <span>{money(run.costUsd)}</span>
             {run.modelOverride && <span>all agents on <b>{run.modelOverride}</b></span>}
           </div>
+          <Pipeline run={run} defOf={defOf} />
           {run.baseDirty && <div className="note warn">Your project had uncommitted changes when this started — they aren't part of this run.</div>}
 
           {run.triage ? (
@@ -122,13 +123,13 @@ export function RunPage({ id }: { id: string }) {
             <div className="block">
               <div className="block-head">
                 <StatusIcon status="done" size={18} />
-                <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
+                <span className="title">{run.merged ? `Launched into ${run.baseBranch}` : 'Ready to launch'}</span>
                 <span className="aside">{money(run.costUsd)} · {run.invocations.length} agent calls</span>
               </div>
               <div className="block-body say">
                 {run.criteria.length > 0 && <>All {run.criteria.length} acceptance criteria verified. </>}
                 The work is on <span className="mono">{run.branch}</span>
-                {run.merged ? '.' : ' — review the changes below and merge when you\'re happy.'}
+                {run.merged ? '.' : ' — review the changes below and launch when you\'re happy.'}
               </div>
             </div>
           )}
@@ -150,6 +151,39 @@ export function RunPage({ id }: { id: string }) {
       </div>
       {open && <ArtifactModal runId={id} name={open} version={run.updatedAt} onClose={() => setOpen(undefined)} />}
     </>
+  );
+}
+
+// ---------------------------------------------------------------- pipeline
+
+const HULL_WORD = { done: 'Done', running: 'Running', awaiting: 'Inspection', pending: 'Waiting', failed: 'Failed', skipped: 'Skipped' } as const;
+
+function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional?: boolean } | undefined }) {
+  if (!run.stages.length) return null;
+  return (
+    <div className="hull-wrap">
+      <div className="hull-caption mono">{shortId(run.id)} · {run.workflow}</div>
+      <ol className="hull" aria-label="Pipeline">
+        {run.stages.map((st) => {
+          const state: keyof typeof HULL_WORD =
+            st.status === 'awaiting_approval' ? 'awaiting'
+              : st.status === 'done' || st.status === 'running' || st.status === 'failed' || st.status === 'skipped' ? st.status
+                : 'pending';
+          const optional = !!defOf(st.id)?.optional || state === 'skipped';
+          return (
+            <li key={st.id} className={`hull-seg ${state}${optional ? ' optional' : ''}`} aria-current={state === 'running' ? 'step' : undefined}>
+              <span className="hull-name">
+                {state === 'done' && <Check size={11} aria-hidden className="hull-glyph" />}
+                {state === 'failed' && <X size={11} aria-hidden className="hull-glyph" />}
+                {st.id}
+              </span>
+              <span className="hull-agent">{st.agent ?? '—'}{state === 'awaiting' ? ' · inspection' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
+              <span className="sr-only">{HULL_WORD[state]}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
   );
 }
 
@@ -178,7 +212,7 @@ function StageBlock({ run, st, def, files, events, onOpen }: {
           {st.startedAt && <span>{duration(st.startedAt, st.endedAt)}</span>}
           <span className={`row c-${toneOf(st.status)}`} style={{ gap: 6, fontWeight: 550 }}>
             <StatusIcon status={st.status} size={14} />
-            {awaiting ? 'Needs you' : title(st.status)}
+            {awaiting ? <span className="badge tone-warn">Inspection</span> : title(st.status)}
           </span>
         </span>
       </div>
@@ -249,8 +283,9 @@ function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }
 
   return (
     <div className="stack">
+      <div className="gate-head"><span className="badge tone-warn">Inspection</span></div>
       <p className="say" style={{ margin: 0 }}>
-        Paused for your review. Approve to continue, or tell the {st.agent ?? 'agent'} what to change and it will redo this step.
+        Held for inspection. Approve to continue, or tell the {st.agent ?? 'agent'} what to change and it will redo this step.
       </p>
       {doc && <div className="doc-preview"><div className="doc-name">{file}</div><Markdown source={doc} /></div>}
       {plan && (

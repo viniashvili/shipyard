@@ -4,7 +4,7 @@ import { api, navigate, useFetch } from '../api.ts';
 import { Action, ErrorNote, Tabs } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { NewTaskButton, Topbar } from '../App.tsx';
-import { Kanban } from './Board.tsx';
+import { DockBanner, Kanban } from './Board.tsx';
 import { LibraryEditor } from './Library.tsx';
 
 type Tab = 'board' | 'agents' | 'workflows' | 'settings';
@@ -39,7 +39,12 @@ export function ProjectPage({ id, tab }: { id: string; tab?: string }) {
       />
       <div className="scroll">
         {!project.exists && <div className="page"><div className="note bad">This folder no longer exists: {project.path}</div></div>}
-        {current === 'board' && <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />}
+        {current === 'board' && (
+          <>
+            {!ui.runs.some((r) => r.projectId === id) && <DockBanner projectId={id} />}
+            <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />
+          </>
+        )}
         {current === 'agents' && <div className="page"><LibraryEditor kind="agents" projectId={id} /></div>}
         {current === 'workflows' && <div className="page"><LibraryEditor kind="workflows" projectId={id} /></div>}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
