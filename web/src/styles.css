@@ -1,64 +1,40 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 
-/* Theming: <html data-theme="dark|light" data-template="tide|shipyard|harbor|slate|ember|meadow|graphite">.
-   Block A (:root, [data-theme=dark]) is Shipyard dark and holds every token; block B ([data-theme=light]) is
-   Shipyard light; the [data-template][data-theme] blocks override only skin tokens (surfaces, line, accent, radius,
-   display). Selectors are bare attributes so a preview element can re-scope a palette. Colour literals live only in
-   these blocks and in the html.desktop rules.
+/* One theme: graphite (near-black ground, neutral gray surfaces, silver accent), defined once on :root.
+   Surfaces are semi-transparent gray over a dark gradient (see "Graphite skin" below); without backdrop-filter they
+   fall back to the opaque tokens. Colour literals live only in :root and in the html.desktop rules.
 
-   Contrast: WCAG 2.x AA, >= 4.5:1 for text and for icons that carry meaning. Lines, grid and crop marks are
-   non-text decoration and intentionally subtle. Lowest ratio over the 5 original templates x dark/light (measured with a
-   script over the resolved values; figures truncated, never rounded up):
-     --text vs ground/window/sidebar/card/card-2  13.24 (harbor/dark, card-2)
-     --text-2 (same surfaces)                     7.00 (ember/light, sidebar)
-     --text-3 (same surfaces)                     4.60 (harbor/dark, card-2)
-     --accent as text vs card and window          4.85 (meadow/light, window)
-     --on-accent label on --accent                5.07 (meadow/light)
-     --on-accent label on --accent-hover          6.49 (shipyard/light)
-     --run vs card                                5.78 (shipyard/light, card)
-     --green vs card                              6.16 (shipyard/light, card)
-     --amber vs card                              5.92 (shipyard/light, card)
-     --red vs card                                5.25 (meadow/dark, card)
-     --violet vs card                             6.00 (meadow/dark, card)
-     --pink vs card                               5.88 (shipyard/light, card)
-     --*-fg log/diff text vs card (lowest of 5)   5.78 (run-fg shipyard/light)
-     --ag-* agent icons vs card (lowest of all)   5.11 (shipyard/light, ag-engineer)
-     --logo-hull vs sidebar                       11.26 (ember/light)
-   Graphite (6th template, measured separately; status/agent colours are the per-mode ones above, so the lowest
-   status figures over all templates still hold, graphite's own: red/dark 5.76, run/light 5.78):
-     --text 14.10 (dark) / 14.60 (light); --text-2 7.88 / 8.61; --text-3 6.48 / 6.37 (muted badge on gray tint >= 5.0) (lowest over 5 surfaces)
-     --accent as text vs card and window 12.12 / 14.02; --on-accent on --accent 13.31 / 14.89; on --accent-hover 16.69 / 10.44
-   Status colours also measure >= 5.47:1 against --window. Status, text and agent colours vary by mode only.
-   Tide (7th template, default; own text and status colours; measured over ground/window/sidebar/card/card-2/card-hover
-   and over the glass composites, taken over the brightest mesh point = all three glows stacked, the worst case):
-     --text 12.23 (dark) / 13.92 (light); --text-2 7.77 / 6.73; --text-3 5.35 / 5.29 (lowest over all surfaces and glass)
-     --accent as text vs card, window, glass  7.16 / 5.20; --on-accent on --accent 8.13 / 6.38; on --accent-hover 10.30 / 8.57
-     --run 6.23 / 5.26; --green 8.87 / 4.99; --amber 10.15 / 4.83; --red 5.47 / 4.86; --violet 6.47 / 4.99; --pink 6.60 / 4.79
-     --*-fg log/diff text vs card and --sunken  >= 7.65 (dark); light equals the status figures (>= 5.23 on --sunken)
-     badge text on its 6% tint (card or glass)  >= 5.46 (dark) / >= 5.16 (light)
-     --ag-* vs card 5.95 (dark, ag-integrator) / 5.11 (light, ag-engineer); --logo-hull vs sidebar 16.23 / 11.86
-     focus ring (--accent) vs window, card, glass  >= 7.31 (dark) / >= 5.77 (light), above the 3:1 floor
-   Light glass is more opaque (window/sidebar 90%, card 94%, dialog 96%) than dark (72/62/78/90%) to hold these figures.
-   Where backdrop-filter is unsupported (@supports not), Tide surfaces use the opaque tokens, the same values measured
-   against ground/window/sidebar/card above, so the floors hold without glass. */
+   Contrast: WCAG 2.x AA, >= 4.5:1 for text and for icons that carry meaning; focus ring >= 3:1. Lines are non-text
+   decoration and intentionally subtle. Measured with a script over the resolved values; glass surfaces composited over
+   the lightest point of the background (ground plus the brightest glow), figures truncated, never rounded up.
+   Lowest over ground/window/sidebar/card/card-2/card-hover and the glass composites:
+     --text 13.7; --text-2 7.7; --text-3 6.3 (muted badge on gray tint >= 5.0)
+     --accent as text vs card, window and glass 11.0; --on-accent on --accent 13.3; on --accent-hover 16.6
+     --run 9.0; --green 8.3; --amber 11.7; --red 5.2 (status colours vs card, window and glass)
+     --*-fg log/diff text vs card >= 8.1
+     badge text on its 6% tint >= 5.4
+     --ag-* agent icons vs card >= 6.6; --logo-hull vs sidebar >= 15
+     focus ring (--accent) vs window, card and glass >= 10.9 (accent 11.0)
+   run (cyan), ok (green), warn (amber) and bad (red) differ in hue from each other and from the gray accent. */
 
-/* Block A: Shipyard dark. Original variables are literal (byte-identical to the pre-theming :root). */
-:root, [data-theme='dark'] {
-  --ground: #0a111c;
-  --window: #0d1522;
-  --sidebar: #090f19;
-  --card: #111b2b;
-  --card-2: #16223a;
-  --card-hover: #16233a;
-  --field: rgba(160, 190, 230, 0.05);
-  --line: rgba(150, 185, 230, 0.14);
-  --line-2: rgba(150, 185, 230, 0.26);
-  --text: #e6edf7;
-  --text-2: #a2b3cb;
-  --text-3: #7b8da6;
-  --accent: #ff8a24;
-  --accent-soft: rgba(255, 138, 36, 0.16);
+:root {
+  --ground: #0b0b0c;
+  --window: #101011;
+  --sidebar: #080809;
+  --card: #171718;
+  --card-2: #1e1e20;
+  --card-hover: #202022;
+  --field: rgba(200, 200, 205, 0.05);
+  --line: rgba(200, 200, 205, 0.14);
+  --line-2: rgba(200, 200, 205, 0.26);
+  --text: #ececed;
+  --text-2: #b2b2b6;
+  --text-3: #a1a1a8;
+  --accent: #d4d4d8;
+  --accent-soft: rgba(212, 212, 216, 0.14);
+  --accent-hover: #ececef;
+  --on-accent: #0b0b0c;
   --run: #4fd1e8;
   --blue: var(--run);
   --red: #ff5470;
@@ -66,16 +42,14 @@
   --green: #45d27c;
   --violet: #a78bfa;
   --pink: #f472b6;
-  --radius: 3px;
+  --radius: 7px;
   --font: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
-  --display: var(--mono);
+  --display: var(--font);
   color-scheme: dark;
 
-  --on-accent: #0a111c;
-  --accent-hover: #ff9d47;
-  --line-rgb: 150, 185, 230;
-  --ink-rgb: 160, 190, 230;
+  --line-rgb: 200, 200, 205;
+  --ink-rgb: 200, 200, 205;
   --tint-xs: rgba(var(--ink-rgb), 0.03);
   --tint-sm: rgba(var(--ink-rgb), 0.05);
   --tint: rgba(var(--ink-rgb), 0.07);
@@ -83,12 +57,9 @@
   --sunken: rgba(0, 0, 0, 0.35);
   --sunken-2: rgba(0, 0, 0, 0.3);
   --sunken-3: rgba(0, 0, 0, 0.18);
-  --grid: rgba(var(--line-rgb), 0.05);
-  --grid-2: rgba(var(--line-rgb), 0.025);
-  --crop: color-mix(in srgb, var(--accent) 60%, transparent);
-  --select: color-mix(in srgb, var(--accent) 35%, transparent);
+  --select: rgba(var(--ink-rgb), 0.3);
   --scroll-thumb: rgba(var(--line-rgb), 0.18);
-  --scrim: rgba(5, 9, 16, 0.72);
+  --scrim: rgba(4, 4, 5, 0.7);
   --shadow: rgba(0, 0, 0, 0.5);
   --switch-off: rgba(255, 255, 255, 0.14);
   --switch-knob: #ececef;
@@ -97,10 +68,10 @@
   --red-fg: #ff9aaa;
   --green-fg: #7be3a4;
   --violet-fg: #c4b5fd;
-  --logo-a: #ff8a24;
+  --logo-a: #d4d4d8;
   --logo-b: #4fd1e8;
   --logo-c: #45d27c;
-  --logo-hull: #e6edf7;
+  --logo-hull: #ececed;
   --ag-lead: #f5b740;
   --ag-pm: #f472b6;
   --ag-designer: #c084fc;
@@ -118,234 +89,8 @@
   --ag-f5: #a78bfa;
   --ag-f6: #38d1c6;
   --ag-f7: #ff8a5c;
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a2b3cb' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-}
-
-/* Block B: Shipyard light. Complete palette; must stay after block A. */
-[data-theme='light'] {
-  --ground: #f2f5fa;
-  --window: #f8fafd;
-  --sidebar: #e9eef6;
-  --card: #ffffff;
-  --card-2: #eef2f8;
-  --card-hover: #e8eef7;
-  --field: rgba(15, 40, 90, 0.04);
-  --line: rgba(15, 40, 90, 0.12);
-  --line-2: rgba(15, 40, 90, 0.22);
-  --text: #0f1b2d;
-  --text-2: #3b4d66;
-  --text-3: #4a5c74;
-  --accent: #c2410c;
-  --accent-soft: rgba(194, 65, 12, 0.12);
-  --run: #0a6f86;
-  --blue: var(--run);
-  --red: #c0203f;
-  --amber: #8a5a00;
-  --green: #12703c;
-  --violet: #6d43d6;
-  --pink: #b8286f;
-  --radius: 3px;
-  --font: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
-  --display: var(--mono);
-  color-scheme: light;
-
-  --on-accent: #ffffff;
-  --accent-hover: #a8380a;
-  --line-rgb: 15, 40, 90;
-  --ink-rgb: 15, 40, 90;
-  --tint-xs: rgba(var(--ink-rgb), 0.03);
-  --tint-sm: rgba(var(--ink-rgb), 0.04);
-  --tint: rgba(var(--ink-rgb), 0.06);
-  --tint-hover: rgba(var(--ink-rgb), 0.1);
-  --sunken: rgba(var(--ink-rgb), 0.07);
-  --sunken-2: rgba(var(--ink-rgb), 0.05);
-  --sunken-3: rgba(var(--ink-rgb), 0.035);
-  --grid: rgba(var(--line-rgb), 0.07);
-  --grid-2: rgba(var(--line-rgb), 0.035);
-  --crop: color-mix(in srgb, var(--accent) 60%, transparent);
-  --select: color-mix(in srgb, var(--accent) 22%, transparent);
-  --scroll-thumb: rgba(var(--line-rgb), 0.28);
-  --scrim: rgba(20, 30, 50, 0.45);
-  --shadow: rgba(15, 30, 60, 0.25);
-  --switch-off: rgba(15, 40, 90, 0.28);
-  --switch-knob: #ffffff;
-  --run-fg: var(--run);
-  --amber-fg: var(--amber);
-  --red-fg: var(--red);
-  --green-fg: var(--green);
-  --violet-fg: var(--violet);
-  --logo-a: #c2410c;
-  --logo-b: #0e7490;
-  --logo-c: #15803d;
-  --logo-hull: #1f2d44;
-  --ag-lead: #8a5a00;
-  --ag-pm: #b8286f;
-  --ag-designer: #7e3fc4;
-  --ag-architect: #1f5fbf;
-  --ag-backend: #b8450f;
-  --ag-frontend: #0b7a72;
-  --ag-engineer: #4d7a0a;
-  --ag-integrator: #6d43d6;
-  --ag-tester: #12703c;
-  --ag-reviewer: #8a5a00;
-  --ag-f1: #1f5fbf;
-  --ag-f2: #b8286f;
-  --ag-f3: #12703c;
-  --ag-f4: #8a5a00;
-  --ag-f5: #6d43d6;
-  --ag-f6: #0b7a72;
-  --ag-f7: #b8450f;
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233b4d66' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-}
-
-/* Template blocks: only skin tokens (surfaces, line, accent, radius, display). Status/text/agent colours stay per mode. */
-[data-template='shipyard'][data-theme='dark'] { --radius: 3px; --display: var(--mono); }
-[data-template='shipyard'][data-theme='light'] { --radius: 3px; --display: var(--mono); }
-
-[data-template='harbor'][data-theme='dark'] {
-  --ground: #08141a; --window: #0b1a21; --sidebar: #071218; --card: #0f202a; --card-2: #122630; --card-hover: #132731;
-  --field: rgba(150, 205, 215, 0.05);
-  --line: rgba(140, 200, 210, 0.14);
-  --line-2: rgba(140, 200, 210, 0.26);
-  --accent: #2dd4bf; --accent-soft: rgba(45, 212, 191, 0.16); --accent-hover: #5eead4; --on-accent: #04201c;
-  --line-rgb: 140, 200, 210; --ink-rgb: 150, 205, 215;
-  --radius: 4px; --display: var(--mono);
-}
-[data-template='harbor'][data-theme='light'] {
-  --ground: #eef6f6; --window: #f6fbfb; --sidebar: #e3eff0; --card: #ffffff; --card-2: #e9f3f4; --card-hover: #e1eef0;
-  --field: rgba(10, 70, 80, 0.04);
-  --line: rgba(10, 70, 80, 0.12);
-  --line-2: rgba(10, 70, 80, 0.22);
-  --accent: #0f766e; --accent-soft: rgba(15, 118, 110, 0.12); --accent-hover: #0b5f58; --on-accent: #ffffff;
-  --line-rgb: 10, 70, 80; --ink-rgb: 10, 70, 80;
-  --radius: 4px; --display: var(--mono);
-}
-
-[data-template='slate'][data-theme='dark'] {
-  --ground: #101114; --window: #14151a; --sidebar: #0d0e11; --card: #1a1c22; --card-2: #1f222a; --card-hover: #20232b;
-  --field: rgba(175, 180, 205, 0.05);
-  --line: rgba(170, 175, 200, 0.14);
-  --line-2: rgba(170, 175, 200, 0.26);
-  --accent: #8b7cf6; --accent-soft: rgba(139, 124, 246, 0.16); --accent-hover: #a094f8; --on-accent: #0a0c18;
-  --line-rgb: 170, 175, 200; --ink-rgb: 175, 180, 205;
-  --radius: 6px; --display: var(--font);
-}
-[data-template='slate'][data-theme='light'] {
-  --ground: #f3f3f6; --window: #f9f9fb; --sidebar: #eaeaf0; --card: #ffffff; --card-2: #efeff4; --card-hover: #e9e9f0;
-  --field: rgba(30, 30, 70, 0.04);
-  --line: rgba(30, 30, 70, 0.12);
-  --line-2: rgba(30, 30, 70, 0.22);
-  --accent: #6d3fd6; --accent-soft: rgba(109, 63, 214, 0.12); --accent-hover: #5b32b8; --on-accent: #ffffff;
-  --line-rgb: 30, 30, 70; --ink-rgb: 30, 30, 70;
-  --radius: 6px; --display: var(--font);
-}
-
-[data-template='ember'][data-theme='dark'] {
-  --ground: #14100d; --window: #1a1511; --sidebar: #110d0a; --card: #221a15; --card-2: #29201a; --card-hover: #2a211b;
-  --field: rgba(235, 195, 165, 0.05);
-  --line: rgba(230, 190, 160, 0.2);
-  --line-2: rgba(230, 190, 160, 0.34);
-  --accent: #ff6b57; --accent-soft: rgba(255, 107, 87, 0.16); --accent-hover: #ff8576; --on-accent: #1a0a07;
-  --line-rgb: 230, 190, 160; --ink-rgb: 235, 195, 165;
-  --radius: 2px; --display: var(--mono);
-}
-[data-template='ember'][data-theme='light'] {
-  --ground: #f8f2ee; --window: #fcf8f5; --sidebar: #f0e6df; --card: #ffffff; --card-2: #f6ede7; --card-hover: #f1e6de;
-  --field: rgba(90, 45, 20, 0.04);
-  --line: rgba(90, 45, 20, 0.17);
-  --line-2: rgba(90, 45, 20, 0.3);
-  --accent: #c2341f; --accent-soft: rgba(194, 52, 31, 0.12); --accent-hover: #a52b19; --on-accent: #ffffff;
-  --line-rgb: 90, 45, 20; --ink-rgb: 90, 45, 20;
-  --radius: 2px; --display: var(--mono);
-}
-
-[data-template='meadow'][data-theme='dark'] {
-  --ground: #0b140e; --window: #0f1a12; --sidebar: #09120b; --card: #14231a; --card-2: #15271b; --card-hover: #16281c;
-  --field: rgba(165, 215, 175, 0.05);
-  --line: rgba(160, 210, 170, 0.11);
-  --line-2: rgba(160, 210, 170, 0.22);
-  --accent: #9be15d; --accent-soft: rgba(155, 225, 93, 0.16); --accent-hover: #b2eb7e; --on-accent: #0a1a08;
-  --line-rgb: 160, 210, 170; --ink-rgb: 165, 215, 175;
-  --radius: 5px; --display: var(--mono);
-}
-[data-template='meadow'][data-theme='light'] {
-  --ground: #f0f6ee; --window: #f7fbf5; --sidebar: #e5efe1; --card: #ffffff; --card-2: #ecf3e8; --card-hover: #e4eede;
-  --field: rgba(20, 70, 30, 0.04);
-  --line: rgba(20, 70, 30, 0.09);
-  --line-2: rgba(20, 70, 30, 0.19);
-  --accent: #1a7f37; --accent-soft: rgba(26, 127, 55, 0.12); --accent-hover: #146b2d; --on-accent: #ffffff;
-  --line-rgb: 20, 70, 30; --ink-rgb: 20, 70, 30;
-  --radius: 5px; --display: var(--mono);
-}
-
-[data-template='graphite'][data-theme='dark'] {
-  --ground: #0b0b0c; --window: #101011; --sidebar: #080809; --card: #171718; --card-2: #1e1e20; --card-hover: #202022;
-  --field: rgba(200, 200, 205, 0.05);
-  --line: rgba(200, 200, 205, 0.14);
-  --line-2: rgba(200, 200, 205, 0.26);
-  --text: #ececed; --text-2: #b2b2b6; --text-3: #a1a1a8;
-  --accent: #d4d4d8; --accent-soft: rgba(212, 212, 216, 0.14); --accent-hover: #ececef; --on-accent: #0b0b0c;
-  --line-rgb: 200, 200, 205; --ink-rgb: 200, 200, 205;
-  --radius: 3px; --display: var(--mono);
-}
-[data-template='graphite'][data-theme='light'] {
-  --ground: #f2f2f3; --window: #f8f8f8; --sidebar: #e9e9ea; --card: #ffffff; --card-2: #efeff0; --card-hover: #e8e8e9;
-  --field: rgba(24, 24, 27, 0.04);
-  --line: rgba(24, 24, 27, 0.13);
-  --line-2: rgba(24, 24, 27, 0.24);
-  --text: #18181b; --text-2: #3f3f46; --text-3: #52525b;
-  --accent: #27272a; --accent-soft: rgba(39, 39, 42, 0.1); --accent-hover: #3f3f46; --on-accent: #ffffff;
-  --line-rgb: 24, 24, 27; --ink-rgb: 24, 24, 27;
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233f3f46' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --radius: 3px; --display: var(--mono);
-}
-
-/* Tide: teal-blue accent, soft glass. Complete palette (surfaces, text, status, logo, scrim, shadow, chevron) plus the
-   Tide-only --glow, --mesh-1/2/3 and --glass-* (surface opacity inside @supports backdrop-filter). */
-[data-template='tide'][data-theme='dark'] {
-  --ground: #08111f; --window: #0c1830; --sidebar: #091327; --card: #11203c; --card-2: #162a4a; --card-hover: #172c4d;
-  --field: rgba(150, 200, 240, 0.06);
-  --line: rgba(140, 190, 235, 0.16);
-  --line-2: rgba(140, 190, 235, 0.28);
-  --text: #e8f1fb; --text-2: #b0c3dc; --text-3: #8aa2c4;
-  --accent: #4cc3d9; --accent-soft: rgba(76, 195, 217, 0.16); --accent-hover: #7ad8e8; --on-accent: #03202a;
-  --line-rgb: 140, 190, 235; --ink-rgb: 150, 200, 240;
-  --run: #7fa6ff; --blue: var(--run); --run-fg: #a9c3ff;
-  --green: #5fe08a; --green-fg: #8cecaa;
-  --amber: #ffcf5c; --amber-fg: #ffdc8a;
-  --red: #ff6b8a; --red-fg: #ffa3b6;
-  --violet: #b49cff; --violet-fg: #cfc0ff;
-  --pink: #f58ac4;
-  --logo-a: #4cc3d9; --logo-b: #7fa6ff; --logo-c: #6ee7b0; --logo-hull: #e8f1fb;
-  --scrim: rgba(4, 10, 22, 0.62); --shadow: rgba(0, 6, 20, 0.55);
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b0c3dc' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --radius: 10px; --display: var(--font);
-  --glow: rgba(76, 195, 217, 0.38);
-  --mesh-1: rgba(32, 200, 214, 0.2); --mesh-2: rgba(80, 120, 255, 0.18); --mesh-3: rgba(150, 120, 250, 0.12);
-  --glass-win: 72%; --glass-side: 62%; --glass-card: 78%; --glass-dialog: 90%;
-}
-[data-template='tide'][data-theme='light'] {
-  --ground: #eaf3fa; --window: #f4f9fd; --sidebar: #e1edf7; --card: #ffffff; --card-2: #edf4fb; --card-hover: #e4eff9;
-  --field: rgba(20, 70, 120, 0.05);
-  --line: rgba(20, 70, 120, 0.14);
-  --line-2: rgba(20, 70, 120, 0.24);
-  --text: #0c1c33; --text-2: #3a506b; --text-3: #4a6078;
-  --accent: #086785; --accent-soft: rgba(8, 103, 133, 0.12); --accent-hover: #065270; --on-accent: #ffffff;
-  --line-rgb: 20, 70, 120; --ink-rgb: 20, 70, 120;
-  --run: #2456c9; --blue: var(--run); --run-fg: var(--run);
-  --green: #17703f; --green-fg: var(--green);
-  --amber: #8a5a00; --amber-fg: var(--amber);
-  --red: #c0203f; --red-fg: var(--red);
-  --violet: #6d43d6; --violet-fg: var(--violet);
-  --pink: #b8286f;
-  --logo-a: #086785; --logo-b: #2456c9; --logo-c: #17703f; --logo-hull: #1a2b4a;
-  --scrim: rgba(14, 40, 70, 0.35); --shadow: rgba(20, 60, 110, 0.22);
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233a506b' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --radius: 10px; --display: var(--font);
-  --glow: rgba(8, 103, 133, 0.28);
-  --mesh-1: rgba(40, 190, 210, 0.22); --mesh-2: rgba(90, 140, 255, 0.18); --mesh-3: rgba(170, 140, 255, 0.14);
-  --glass-win: 90%; --glass-side: 90%; --glass-card: 94%; --glass-dialog: 96%;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b2b2b6' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --glass-win: 82%; --glass-side: 72%; --glass-card: 80%; --glass-task: 86%; --glass-dialog: 88%;
 }
 
 * { box-sizing: border-box; }
@@ -357,13 +102,10 @@ body {
   letter-spacing: -0.006em;
   -webkit-font-smoothing: antialiased;
   background-color: var(--ground);
-  /* Drafting grid: 96px major, 16px minor. */
   background-image:
-    linear-gradient(var(--grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px),
-    linear-gradient(var(--grid-2) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-2) 1px, transparent 1px);
-  background-size: 96px 96px, 96px 96px, 16px 16px, 16px 16px;
+    radial-gradient(900px 600px at 8% -10%, rgba(150, 150, 165, 0.09), transparent 65%),
+    radial-gradient(800px 560px at 100% 105%, rgba(120, 125, 140, 0.08), transparent 65%),
+    linear-gradient(180deg, #121214, var(--ground));
   background-attachment: fixed;
   overflow: hidden;
 }
@@ -375,7 +117,6 @@ h2 { font-size: 14px; }
 h3 { font-size: 13.5px; }
 code, .mono { font-family: var(--mono); font-size: 12px; letter-spacing: 0; }
 code { background: var(--tint); padding: 1px 5px; border-radius: calc(var(--radius) - 1px); }
-[data-template='meadow'][data-theme='dark'] .hint code { color: var(--text-2); }
 ::selection { background: var(--select); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: calc(var(--radius) - 1px); border: 3px solid transparent; background-clip: padding-box; }
@@ -389,14 +130,10 @@ code { background: var(--tint); padding: 1px 5px; border-radius: calc(var(--radi
   display: grid; grid-template-columns: 248px minmax(0, 1fr);
   background: var(--window);
   border: 1px solid var(--line-2);
-  border-radius: 4px;
-  box-shadow: none;
+  border-radius: 8px;
+  box-shadow: 0 24px 64px -28px var(--shadow);
   overflow: hidden;
 }
-/* Crop marks, like a drawing sheet. */
-.window::before, .window::after { content: ''; position: absolute; width: 12px; height: 12px; pointer-events: none; z-index: 2; }
-.window::before { top: 3px; left: 3px; border-top: 1px solid var(--crop); border-left: 1px solid var(--crop); }
-.window::after { bottom: 3px; right: 3px; border-bottom: 1px solid var(--crop); border-right: 1px solid var(--crop); }
 .sidebar {
   background: var(--sidebar);
   border-right: 1px solid var(--line);
@@ -578,7 +315,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .convo { max-width: 920px; margin: 0 auto; width: 100%; padding: 26px 24px 80px; display: flex; flex-direction: column; gap: 18px; }
 .bubble {
   align-self: flex-end; max-width: 78%; background: var(--tint); border: 1px solid var(--line);
-  border-radius: 4px; padding: 12px 18px; white-space: pre-wrap; word-break: break-word; font-size: 14px;
+  border-radius: var(--radius); padding: 12px 18px; white-space: pre-wrap; word-break: break-word; font-size: 14px;
 }
 .meta-line { color: var(--text-3); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .meta-line b { color: var(--text-2); font-weight: 550; }
@@ -679,7 +416,7 @@ details > summary { cursor: pointer; }
 /* ---------------------------------------------------------------- overlays */
 .overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: grid; place-items: start center; padding: 12vh 16px 16px; animation: fade 0.12s; }
 @keyframes fade { from { opacity: 0; } }
-.dialog { width: min(640px, 100%); background: var(--card); border: 1px solid var(--line-2); border-radius: 4px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 80%, transparent); overflow: hidden; animation: pop 0.14s ease-out; }
+.dialog { width: min(640px, 100%); background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 80%, transparent); overflow: hidden; animation: pop 0.14s ease-out; }
 .dialog.wide { width: min(920px, 100%); }
 @keyframes pop { from { transform: translateY(6px) scale(0.99); opacity: 0; } }
 .dialog-head { font-family: var(--display); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
@@ -800,12 +537,12 @@ details > summary { cursor: pointer; }
 .chat-dismissed { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-new { position: absolute; left: 50%; bottom: 128px; transform: translateX(-50%); box-shadow: 0 4px 16px color-mix(in srgb, var(--shadow) 80%, transparent); z-index: 2; }
 .chat-composer { max-width: 920px; width: 100%; margin: 0 auto; padding: 8px 24px 16px; min-width: 0; }
-.chat-composer-card { border-radius: 14px; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+.chat-composer-card { border-radius: var(--radius); padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
 .chat-composer .composer { min-height: 44px; max-height: 200px; }
 .chat-composer-foot { flex-wrap: wrap; gap: 6px 12px; }
 .tool-group { font-size: 12.5px; min-width: 0; }
 .tool-group .disclose { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool-list { margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; max-height: 200px; }
+.tool-list { margin-top: 6px; border: 1px solid var(--line); border-radius: var(--radius); max-height: 200px; }
 .tool-list .log-line { grid-template-columns: 1fr; }
 .caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: text-bottom; background: var(--text-2); animation: blink 1s steps(2) infinite; }
 @keyframes blink { to { opacity: 0; } }
@@ -847,113 +584,31 @@ details > summary { cursor: pointer; }
   .tcard, .tcard::before, .tcard::after, .sidebar { transition: none; }
 }
 
-/* ---------------------------------------------------------------- Tide skin (all rules scoped to [data-template='tide']) */
-/* Mesh background instead of the drafting grid. html.desktop body (higher specificity) stays transparent. */
-[data-template='tide'] body {
-  background-color: var(--ground);
-  background-image:
-    radial-gradient(900px 620px at 10% -8%, var(--mesh-1), transparent 62%),
-    radial-gradient(820px 600px at 96% 8%, var(--mesh-2), transparent 62%),
-    radial-gradient(760px 620px at 68% 112%, var(--mesh-3), transparent 62%),
-    linear-gradient(180deg, color-mix(in srgb, var(--ground) 88%, var(--mesh-2)), var(--ground));
-  background-size: auto;
-  background-attachment: fixed;
-}
+/* ---------------------------------------------------------------- Graphite skin: translucent gray surfaces */
+.side-bottom { margin-top: auto; }
 
-/* Shell: rounded, no crop marks. */
-[data-template='tide'] .window {
-  border-radius: 14px; border-color: var(--line-2);
-  box-shadow: 0 30px 80px -30px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.08);
-}
-[data-template='tide'] .window::before, [data-template='tide'] .window::after,
-[data-template='tide'] .tcard::before, [data-template='tide'] .tcard::after { display: none; }
-
-/* Radii: 12px surfaces, 10px inner. */
-[data-template='tide'] :is(.card, .block, .tcard, .dialog, .tpl-card, .doc-preview, .diff, .log.tall, .code-block, .markdown pre, .note) { border-radius: 12px; }
-[data-template='tide'] .dialog { border-radius: 14px; border-color: var(--line-2); box-shadow: 0 30px 80px -24px var(--shadow), 0 0 0 1px rgba(var(--line-rgb), 0.2), inset 0 1px 0 rgba(var(--ink-rgb), 0.08); }
-[data-template='tide'] :is(.tool-list, .review-row.bulk, .col-empty, .dock-banner, input, select, textarea, .side-search) { border-radius: 10px; }
-[data-template='tide'] .bubble { border-radius: 14px; }
-[data-template='tide'] .palette-item, [data-template='tide'] .pick { border-radius: 12px; }
-[data-template='tide'] .card, [data-template='tide'] .block, [data-template='tide'] .tcard { box-shadow: 0 10px 28px -16px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.07); }
-[data-template='tide'] .tcard:hover { border-color: rgba(var(--line-rgb), 0.4); box-shadow: 0 0 0 1px rgba(var(--line-rgb), 0.3), 0 12px 30px -14px var(--glow); }
-[data-template='tide'] .tcard.needs { border-color: color-mix(in srgb, var(--red) 70%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--red) 25%, transparent); }
-[data-template='tide'] .block.needs .block-head { background: color-mix(in srgb, var(--amber) 10%, transparent); }
-
-/* Pills and circles. */
-[data-template='tide'] :is(.btn, .chip, .badge, .count-pill, .seg, .seg button, .side-item) { border-radius: 999px; }
-[data-template='tide'] :is(.icon-btn, .agent-ico, .agent-ico.lg, .col-head .sq) { border-radius: 50%; }
-[data-template='tide'] .btn { letter-spacing: 0; }
-[data-template='tide'] .btn.light { box-shadow: 0 6px 18px -8px var(--glow); }
-[data-template='tide'] .btn:disabled { box-shadow: none; }
-[data-template='tide'] .review-row input { border-radius: 10px; }
-[data-template='tide'] .logo rect { rx: 4px; }
-[data-template='tide'] .logo { shape-rendering: geometricPrecision; }
-[data-template='tide'] .col-head .count::before, [data-template='tide'] .col-head .count::after { content: ''; }
-
-/* Sentence case, sans outside code. */
-[data-template='tide'] :is(.card > h2, .dialog-head, .col-head, .side-section, .table th) { text-transform: none; letter-spacing: 0.01em; }
-[data-template='tide'] .badge { text-transform: none; letter-spacing: 0.01em; }
-[data-template='tide'] :is(.col-empty, .dock-banner, .hull-name, .hull-agent, .block-row .sub, .agent-action, .agent-run .sub, .tl-item .right) { font-family: var(--font); font-variant-numeric: tabular-nums; }
-
-/* Pipeline strips as pills, no connector, no running stripes. */
-[data-template='tide'] .hull { gap: 6px; }
-[data-template='tide'] .hull-seg { clip-path: none; margin-left: 0; border-radius: 999px; padding: 8px 18px; }
-[data-template='tide'] .hull-seg.running { background: color-mix(in srgb, var(--run) 16%, transparent); box-shadow: inset 0 0 12px -4px var(--run); animation: none; }
-[data-template='tide'] .hull-seg.awaiting { background: color-mix(in srgb, var(--amber) 12%, transparent); }
-[data-template='tide'] .stage-chip { border-radius: 999px; padding: 9px 18px; }
-[data-template='tide'] .stage-chip + .stage-chip::before { display: none; }
-
-/* Focus ring plus glow; glow on active and selected items. */
-[data-template='tide'] :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 5px var(--glow); }
-[data-template='tide'] :is(.agent-row, .chat-list-item .pick, .mode-seg button):focus-visible { outline-offset: -2px; box-shadow: inset 0 0 0 3px var(--glow); }
-[data-template='tide'] :is(input, select, textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 0 18px -2px var(--glow); }
-[data-template='tide'] :is(.composer, .palette-input input):focus { box-shadow: none; }
-[data-template='tide'] :is(.side-item.active, .pick.active, .palette-item.active) { background: var(--accent-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 16px -4px var(--glow); }
-[data-template='tide'] .seg button.active { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent), 0 0 12px -3px var(--glow); }
-[data-template='tide'] .tpl-card[aria-checked='true'] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 22px -6px var(--glow); }
-
-/* Appearance previews: scoped on the preview element so other templates' previews are unchanged. */
-.tpl-preview[data-template='tide'] {
-  border-radius: 12px; background-color: var(--window);
-  background-image:
-    radial-gradient(120px 90px at 8% 0%, var(--mesh-1), transparent 70%),
-    radial-gradient(110px 80px at 100% 20%, var(--mesh-2), transparent 70%),
-    radial-gradient(110px 80px at 70% 110%, var(--mesh-3), transparent 70%);
-}
-.tpl-preview[data-template='tide'] .tp-side { background: color-mix(in srgb, var(--sidebar) 80%, transparent); }
-.tpl-preview[data-template='tide'] .tp-side i { border-radius: 999px; }
-.tpl-preview[data-template='tide'] .tp-side i:first-child { box-shadow: 0 0 0 1px var(--accent); }
-.tpl-preview[data-template='tide'] .tp-card { border-radius: 10px; }
-.tpl-preview[data-template='tide'] :is(.tp-btn, .tp-chip) { border-radius: 999px; }
-
-/* Glass only where backdrop-filter works; otherwise the opaque tokens above apply. */
+/* Soft borders and shadows on every surface; glass only where backdrop-filter works, otherwise the opaque tokens apply. */
+.card, .block, .tcard { box-shadow: 0 8px 24px -14px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.05); }
+.dialog { border-color: var(--line-2); box-shadow: 0 24px 64px -20px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.06); }
+.tcard.needs { border-color: color-mix(in srgb, var(--red) 70%, transparent); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  [data-template='tide'] .window { background: color-mix(in srgb, var(--window) var(--glass-win), transparent); }
-  [data-template='tide'] .sidebar { background: color-mix(in srgb, var(--sidebar) var(--glass-side), transparent); }
-  [data-template='tide'] .card, [data-template='tide'] .block {
+  .window { background: color-mix(in srgb, var(--window) var(--glass-win), transparent); }
+  .sidebar { background: color-mix(in srgb, var(--sidebar) var(--glass-side), transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  .card, .block {
     background: color-mix(in srgb, var(--card) var(--glass-card), transparent);
-    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
   }
-  [data-template='tide'] .tcard:not(.needs) { background: color-mix(in srgb, var(--card) 92%, transparent); }
-  [data-template='tide'] .tcard:not(.needs):hover { background: color-mix(in srgb, var(--card-hover) 92%, transparent); }
-  [data-template='tide'] .dialog {
+  .tcard:not(.needs) { background: color-mix(in srgb, var(--card) var(--glass-task), transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  .tcard:not(.needs):hover { background: color-mix(in srgb, var(--card-hover) var(--glass-task), transparent); }
+  .dialog {
     background: color-mix(in srgb, var(--card) var(--glass-dialog), transparent);
-    -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   }
-  [data-template='tide'] .overlay { -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
-}
-
-/* Mobile: repeat overrides that the Tide rules above would out-specify. */
-@media (max-width: 760px) {
-  [data-template='tide'] .window { border-radius: 0; border: none; box-shadow: none; }
-  [data-template='tide'] .sidebar { background: var(--sidebar); }
-  [data-template='tide'] .hull-seg { flex: 1 1 140px; margin-left: 0; clip-path: none; }
-  [data-template='tide'] .window.nav-open .sidebar { box-shadow: 20px 0 60px var(--shadow); }
+  .overlay { -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
 }
 
 /* ---------------------------------------------------------------- desktop app (Electron, native vibrancy) */
 html.desktop body { background: transparent; background-image: none; }
-html.desktop .window::before, html.desktop .window::after { display: none; }
 html.desktop .window {
   inset: 0; border: none; border-radius: 0; box-shadow: none;
   background: rgba(16, 16, 19, 0.6);
@@ -974,12 +629,6 @@ html.desktop .topbar { user-select: none; }
 html.desktop .drag-strip { display: block; position: absolute; top: 0; left: 0; right: 0; height: 44px; }
 html.desktop .overlay { background: rgba(0, 0, 0, 0.35); }
 
-/* Light-mode counterparts of the translucent desktop surfaces above (best effort). */
-html.desktop[data-theme='light'] .window { background: rgba(248, 250, 253, 0.7); }
-html.desktop[data-theme='light'] .sidebar { background: rgba(15, 40, 90, 0.06); }
-html.desktop[data-theme='light'] .overlay { background: rgba(20, 30, 50, 0.3); }
-html.desktop[data-theme='light'] .followup-box { background: linear-gradient(to top, rgba(248, 250, 253, 0.96) 70%, transparent); }
-
 /* ---------------------------------------------------------------- criterion review */
 .review-row { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .review-row input { flex: 1; min-width: 200px; padding: 5px 10px; font-size: 12.5px; }
@@ -996,4 +645,4 @@ html.desktop .followup-box { background: linear-gradient(to top, rgba(22, 22, 25
   .topbar-actions .seg { flex: none; }
 }
 
-.review-row.bulk { margin-top: 0; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: 10px; }
+.review-row.bulk { margin-top: 0; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: var(--radius); }

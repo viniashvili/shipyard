@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Palette, Plus, Search } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
 import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run } from './api.ts';
 import { DryDock, Link } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
@@ -11,7 +11,6 @@ import { AgentsPage } from './pages/Agents.tsx';
 import { LibraryPage } from './pages/Library.tsx';
 import { NewTaskDialog, AddProjectDialog } from './pages/Dialogs.tsx';
 import { Palette as CommandPalette } from './pages/Palette.tsx';
-import { AppearancePage } from './pages/Appearance.tsx';
 import { upsert } from './util.ts';
 import { Logo } from './Logo.tsx';
 
@@ -62,7 +61,6 @@ export function App() {
   else if (section === 'runs' && id) page = <RunPage id={id} />;
   else if (section === 'agents') page = <AgentsPage />;
   else if (section === 'library') page = <LibraryPage />;
-  else if (section === 'appearance') page = <AppearancePage />;
   else page = <BoardPage />;
 
   return (
@@ -137,9 +135,6 @@ function Sidebar({ section, id, connected }: { section?: string; id?: string; co
       )}
 
       <div className="side-bottom">
-        <Link to="/appearance" className={`side-item ${section === 'appearance' ? 'active' : ''}`} aria-current={section === 'appearance' ? 'page' : undefined}>
-          <Palette size={15} /><span className="label">Appearance</span>
-        </Link>
         <div className="side-foot">
           <span className="dot" style={{ background: connected ? 'var(--green)' : 'var(--amber)' }} />
           {connected ? 'Live' : 'Reconnecting…'}
