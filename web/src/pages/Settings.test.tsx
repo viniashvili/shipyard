@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { SettingsPage, usd } from './Settings.tsx';
+import { SettingsPage } from './Settings.tsx';
 import { landingTarget } from '../App.tsx';
 import { UiContext, type Ui } from '../ui.tsx';
 import { ToastHost } from '../components.tsx';
@@ -26,13 +26,6 @@ const connections = {
   github: { ghInstalled: true, authenticated: true, source: 'gh', account: 'octo' },
 };
 
-const usage = {
-  today: { costUsd: 0.0123, calls: 2, runs: 1 }, last7Days: { costUsd: 1.5, calls: 5, runs: 2 }, allTime: { costUsd: 12.5, calls: 20, runs: 6 },
-  byAgent: [{ name: 'engineer', costUsd: 10, calls: 12 }, { name: 'chat', costUsd: 2.5, calls: 8 }],
-  byModel: [{ name: 'sonnet', costUsd: 10, calls: 12 }, { name: 'chat', costUsd: 2.5, calls: 8 }],
-  creditsAvailable: false, creditsNote: "Remaining credits aren't available: the CLI reports no balance.",
-};
-
 type Handler = (body: any) => { status?: number; json: unknown } | Promise<{ status?: number; json: unknown }>;
 let routes: Record<string, Handler>;
 let calls: { key: string; body: any }[];
@@ -43,7 +36,6 @@ beforeEach(() => {
     'GET /api/settings/modes': () => ({ json: modes }),
     'GET /api/library': () => ({ json: library }),
     'GET /api/connections': () => ({ json: connections }),
-    'GET /api/usage': () => ({ json: usage }),
     'PUT /api/settings': (b) => ({ json: { ...base, ...b } }),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -76,9 +68,10 @@ describe('SettingsPage', () => {
     expect(screen.getByText('5 agents · 4 workflows')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: 'Settings groups' });
-    expect(Array.from(nav.querySelectorAll('a')).map((a) => a.textContent)).toEqual(['General', 'Workspace', 'Connections', 'Usage']);
+    expect(Array.from(nav.querySelectorAll('a')).map((a) => a.textContent)).toEqual(['General', 'Workspace', 'Connections']);
     expect(nav.querySelector('[aria-current="page"]')?.textContent).toBe('Workspace');
-    expect(nav.querySelector('a[href="/settings/usage"]')).not.toBeNull();
+    expect(nav.querySelectorAll('a')).toHaveLength(3);
+    expect(screen.queryByText('Usage')).toBeNull();
   });
 
   it('shows one group at a time and falls back to General', () => {
@@ -108,37 +101,10 @@ describe('SettingsPage', () => {
     expect(puts()[1].body).toEqual({ maxParallelRuns: 12 });
   });
 
-  it('renders usage numbers, the breakdown and the credits note', async () => {
+  it('shows General for a stale /settings/usage link', () => {
     mount(base, 'usage');
-    expect(await screen.findByText('$0.0123')).toBeInTheDocument();
-    expect(screen.getByText('$1.50')).toBeInTheDocument();
-    expect(screen.getByText('$12.50')).toBeInTheDocument();
-    expect(screen.getAllByText('engineer').length).toBe(1);
-    expect(screen.getByText(/Credits remaining:/)).toBeInTheDocument();
-    expect(screen.getByText(/the CLI reports no balance/)).toBeInTheDocument();
-  });
-
-  it('shows zeros and an empty state for a workspace with no spend', async () => {
-    const z = { costUsd: 0, calls: 0, runs: 0 };
-    routes['GET /api/usage'] = () => ({ json: { ...usage, today: z, last7Days: z, allTime: z, byAgent: [], byModel: [] } });
-    mount(base, 'usage');
-    expect(await screen.findByText(/No spend yet/)).toBeInTheDocument();
-    expect(screen.getAllByText('$0.00')).toHaveLength(3);
-  });
-
-  it('keeps other groups working when usage fails, and Retry reloads it', async () => {
-    let fail = true;
-    routes['GET /api/usage'] = () => (fail ? { status: 500, json: { error: 'boom' } } : { json: usage });
-    mount(base, 'usage');
-    expect(await screen.findByText(/Couldn't load usage: boom/)).toBeInTheDocument();
-    expect(screen.getByRole('navigation', { name: 'Settings groups' })).toBeInTheDocument();
-    fail = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('$12.50')).toBeInTheDocument();
-  });
-
-  it('formats USD with 2 to 4 decimals', () => {
-    expect([usd(0), usd(12.5), usd(0.0123), usd(0.5)]).toEqual(['$0.00', '$12.50', '$0.0123', '$0.5000']);
+    expect(screen.getByRole('heading', { name: 'Appearance' })).toBeInTheDocument();
+    expect(screen.queryByText(/credits|spend/i)).toBeNull();
   });
 
   it('picks the landing page', () => {
@@ -226,7 +192,25 @@ describe('SettingsPage', () => {
     expect(await screen.findByText('Connected')).toBeInTheDocument();
     expect(screen.getByText('Connected via gh')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
-    expect(await screen.findByText(/Connection works \(1\.8 s/)).toBeInTheDocument();
+    expect(await screen.findByText(/Connection works \(1\.8 s, Claude subscription\)/)).toBeInTheDocument();
+  });
+
+  it('signed out: shows claude auth login and never mentions an API key', async () => {
+    routes['GET /api/connections'] = () => ({ json: { ...connections, claude: { installed: true, version: '2.0.0', authenticated: false, authMethod: 'none' } } });
+    mount(base, 'connections');
+    expect(await screen.findByText('Not signed in')).toBeInTheDocument();
+    expect(screen.getByText('claude auth login')).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/api key/i);
+  });
+
+  it('shows a Claude warning as a warning note, not an error, and stays Connected', async () => {
+    const warning = 'ANTHROPIC_API_KEY is set in your environment. Shipyard ignores it and uses your Claude subscription login.';
+    routes['GET /api/connections'] = () => ({ json: { ...connections, claude: { ...connections.claude, warning } } });
+    mount(base, 'connections');
+    const note = await screen.findByText(warning);
+    expect(note.closest('.note.warn')).not.toBeNull();
+    expect(note.closest('.note.bad')).toBeNull();
+    expect(screen.getByText('Connected')).toBeInTheDocument();
   });
 
   it('shows a load error with Retry when settings are missing', async () => {

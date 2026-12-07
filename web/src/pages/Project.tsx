@@ -85,7 +85,7 @@ function ChatSettings({ projectId, value, loaded, onSaved, compact }: { projectI
         <input type="checkbox" role="switch" checked={auto} disabled={!loaded} onChange={(e) => toggle(e.target.checked)} />
         <span>
           <b>Start proposals automatically</b>
-          <span className="hint" style={{ display: 'block' }}>When on, the assistant's proposed runs start immediately without asking. They cost money.</span>
+          <span className="hint" style={{ display: 'block' }}>When on, the assistant's proposed runs start immediately without asking.</span>
         </span>
       </label>
       <CompactSettings projectId={projectId} enabled={compact.enabled} threshold={compact.threshold} loaded={loaded} onSaved={onSaved} />
@@ -109,7 +109,7 @@ function Settings({ projectId, name, path }: { projectId: string; name: string; 
         compact={{ enabled: !!cfg.data?.chatAutoCompact, threshold: cfg.data?.chatCompactThreshold ?? DEFAULT_COMPACT_THRESHOLD }} />
       <section className="card stack">
         <div className="row"><h2>config.yaml</h2><span className="spacer" /><span className="hint mono">.orchestrator/config.yaml</span></div>
-        <p className="hint">Project notes every agent sees, test command, default workflow, per-agent models, budget and parallelism.</p>
+        <p className="hint">Project notes every agent sees, test command, default workflow, per-agent models and parallelism.</p>
         <textarea className="code" rows={24} value={raw} onChange={(e) => { setRaw(e.target.value); setSaved(false); dirty.current = true; }} spellCheck={false} />
         <div className="row">
           <Action kind="primary" onRun={async () => { await api('PUT', `/projects/${projectId}/config`, { raw }); dirty.current = false; setSaved(true); cfg.reload(); }}>Save</Action>

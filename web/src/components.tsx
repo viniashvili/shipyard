@@ -258,8 +258,6 @@ export function ToastHost() {
   return <div className="toasts" role="status" aria-live="polite">{list.map((t) => <ToastView key={t.id} t={t} />)}</div>;
 }
 
-export const money = (n: number) => `$${n.toFixed(n < 1 ? 3 : 2)}`;
-
 export function ago(iso: string) {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 60) return 'now';
