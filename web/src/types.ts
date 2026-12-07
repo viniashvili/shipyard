@@ -252,3 +252,17 @@ export type ChatEvent =
   | { kind: 'message'; message: ChatMessage }
   | { kind: 'chat'; chat: ChatSummary }
   | { kind: 'done'; messageId: string; stopped: boolean; costUsd: number; error?: string };
+
+export interface GeneratedAgent {
+  name: string;
+  description: string;
+  model: string;
+  effort?: string;
+  tools: string[];
+  maxBudgetUsd?: number;
+  prompt: string;
+}
+
+export type GenerateResult =
+  | { kind: 'agent'; agent: GeneratedAgent }
+  | { kind: 'workflow'; raw: string; workflow: { name: string; description: string; stages: unknown[] }; missingAgents: string[] };

@@ -94,7 +94,6 @@ export function LibraryPickerDialog({ kind, projectId, onClose, onAdded, focusFa
       }
     >
       <div className="stack picker-body">
-        <p className="hint">Pick the ones this project should use. The originals stay in the library and are never changed.</p>
         <input
           ref={search}
           type="search"
