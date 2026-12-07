@@ -14,6 +14,7 @@ import { Palette as CommandPalette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
 import { Welcome } from './pages/Welcome.tsx';
 import { Logo } from './Logo.tsx';
+import { applyAppearance, normalizeAppearance } from './appearance.ts';
 
 export function App() {
   const path = usePath();
@@ -58,6 +59,9 @@ export function App() {
     settings: settings.data ?? null,
     setSettings: (s: Settings) => settings.setData(s),
   }), [projects.data, runsQ.data, projects.reload, settings.data]);
+
+  // Before any early return so the loading and Welcome screens get the saved look too.
+  useEffect(() => { if (settings.data) applyAppearance(normalizeAppearance(settings.data)); }, [settings.data]);
 
   // A failed settings load must never lock existing users out: show the app and say so.
   useEffect(() => {
