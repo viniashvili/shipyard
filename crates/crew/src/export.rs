@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_yaml::Value;
 
-use crate::library::{agent_to_markdown, load_agents};
+use crate::library::{agent_to_markdown, load_project_agents};
 use crate::types::Project;
 
 #[derive(Serialize)]
@@ -21,7 +21,7 @@ pub fn export_claude_agents(project: &Project, overwrite: bool) -> Result<Export
     let dir = Path::new(&project.path).join(".claude").join("agents");
     fs::create_dir_all(&dir)?;
     let (mut written, mut skipped) = (vec![], vec![]);
-    for a in load_agents(Some(&project.path)).values() {
+    for a in load_project_agents(project).values() {
         let file = dir.join(format!("{}.md", a.name));
         if file.exists() && !overwrite {
             skipped.push(a.name.clone());

@@ -44,6 +44,9 @@ settingSources: project
 
 # Context fill in percent (50-95) at which auto-compact runs.
 # chatCompactThreshold: 80
+
+# Agents turned off for this project (built-in, global or project), e.g. [reviewer]
+# disabledAgents: []
 "#;
 
 pub const DEFAULT_COMPACT_THRESHOLD: u32 = 80;
@@ -155,6 +158,40 @@ pub fn set_config_key(raw: &str, key: &str, value: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// Replace (or append) top-level `key:` with a one-line flow list, e.g. `disabledAgents: ["a", "b"]`.
+/// The old value's continuation lines (indented or `- ` lines right after `key:`) are removed too;
+/// every other line, including comments, stays.
+pub fn set_config_list(raw: &str, key: &str, items: &[String]) -> String {
+    let prefix = format!("{key}:");
+    let quoted: Vec<String> = items.iter().map(|i| serde_json::to_string(i).unwrap_or_default()).collect();
+    let new_line = format!("{key}: [{}]", quoted.join(", "));
+    let mut out: Vec<String> = vec![];
+    let mut replaced = false;
+    let mut skipping = false;
+    for l in raw.lines() {
+        if skipping {
+            if l.starts_with(' ') || l.starts_with('\t') || l.starts_with("- ") || l == "-" {
+                continue;
+            }
+            skipping = false;
+        }
+        if !replaced && l.starts_with(&prefix) {
+            replaced = true;
+            skipping = true;
+            out.push(new_line.clone());
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !replaced {
+        while out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.pop();
+        }
+        out.push(new_line);
+    }
+    out.join("\n") + "\n"
+}
+
 pub fn exists(project: &Project) -> bool {
     Path::new(&project.path).is_dir()
 }
@@ -203,5 +240,43 @@ mod tests {
         assert_eq!(cfg.chat_auto_compact, Some(true));
         assert_eq!(cfg.chat_compact_threshold, Some(65));
         assert_eq!(compact_threshold(&cfg), 65);
+    }
+
+    #[test]
+    fn set_config_list_replaces_appends_and_clears() {
+        let items = vec!["a".to_string(), "b c".to_string()];
+        let out = set_config_list("# n\nbudgetUsd: 1\ndisabledAgents: [x]\nmodels: {}\n", "disabledAgents", &items);
+        assert_eq!(out, "# n\nbudgetUsd: 1\ndisabledAgents: [\"a\", \"b c\"]\nmodels: {}\n");
+        let out = set_config_list("# n\n# disabledAgents: []\nbudgetUsd: 1\n\n", "disabledAgents", &items);
+        assert_eq!(out, "# n\n# disabledAgents: []\nbudgetUsd: 1\ndisabledAgents: [\"a\", \"b c\"]\n");
+        let out = set_config_list("disabledAgents:\n  - x\n  - y\nbudgetUsd: 1\n", "disabledAgents", &items);
+        assert_eq!(out, "disabledAgents: [\"a\", \"b c\"]\nbudgetUsd: 1\n");
+        let out = set_config_list("disabledAgents:\n- x\n# tail\n", "disabledAgents", &[]);
+        assert_eq!(out, "disabledAgents: []\n# tail\n");
+        let cfg: ProjectConfig = serde_yaml::from_str(&set_config_list(DEFAULT_CONFIG_YAML, "disabledAgents", &items)).unwrap();
+        assert_eq!(cfg.disabled_agents(), items.as_slice());
+    }
+
+    #[test]
+    fn disabled_agents_config_parses_and_rejects_non_lists() {
+        let cfg: ProjectConfig = serde_yaml::from_str("disabledAgents: [reviewer, qa]\n").unwrap();
+        assert_eq!(cfg.disabled_agents(), ["reviewer", "qa"]);
+        assert!(serde_yaml::from_str::<ProjectConfig>("budgetUsd: 1\n").unwrap().disabled_agents().is_empty());
+        assert!(serde_yaml::from_str::<ProjectConfig>("disabledAgents:\n").unwrap().disabled_agents().is_empty());
+        let v: Value = serde_yaml::from_str("disabledAgents: x\n").unwrap();
+        assert!(serde_yaml::from_value::<ProjectConfig>(v).is_err());
+        let default: Option<ProjectConfig> = serde_yaml::from_str(DEFAULT_CONFIG_YAML).unwrap();
+        assert!(default.unwrap().disabled_agents().is_empty());
+    }
+
+    #[test]
+    fn save_config_raw_rejects_a_scalar_disabled_agents() {
+        let dir = std::env::temp_dir().join(format!("shipyard-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let p = Project { id: "t".into(), name: "t".into(), path: dir.display().to_string(), added_at: String::new() };
+        let err = save_config_raw(&p, "disabledAgents: x\n").unwrap_err().to_string();
+        assert!(err.contains("invalid setting"), "{err}");
+        assert!(!dir.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
