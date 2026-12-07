@@ -118,6 +118,7 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/export-claude", post(export_claude))
         .route("/library", get(get_library))
         .route("/library/generate", post(generate_def))
+        .route("/library/revise", post(revise_def))
         .route("/library/agents", put(put_agent))
         .route("/library/agents/{name}", delete(delete_agent))
         .route("/library/agents/{name}/raw", get(agent_raw))
@@ -381,6 +382,17 @@ async fn generate_def(Json(b): Json<generate::GenerateRequest>) -> ApiResult {
     // A client disconnect drops this future, which cancels the model call and kills claude.
     let _stop = cancel.clone().drop_guard();
     to_json(generate::generate(b.kind, &description, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
+}
+
+async fn revise_def(Json(b): Json<generate::ReviseRequest>) -> ApiResult {
+    let instruction = generate::validate_instruction(&b.instruction)?;
+    let model = generate::validate_model(b.model.as_deref())?;
+    let project = b.project_id.as_deref().map(projects::get_project).transpose()?;
+    let current = generate::find_current(b.kind, &b.name, project.as_ref())?;
+    let ctx = generate::context_for(b.kind, project.as_ref(), model);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _stop = cancel.clone().drop_guard();
+    to_json(generate::revise(&current, &instruction, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
 }
 
 async fn get_library(Query(q): Query<Scope>) -> ApiResult {
