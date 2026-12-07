@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { ProjectRow, Run } from './api.ts';
+import type { ProjectRow, Run, Settings } from './api.ts';
 
 export interface Ui {
   projects: ProjectRow[];
@@ -9,6 +9,9 @@ export interface Ui {
   addProject: () => void;
   openPalette: () => void;
   toggleNav: () => void;
+  /** null until loaded (or if loading failed). */
+  settings: Settings | null;
+  setSettings: (s: Settings) => void;
 }
 
 export const UiContext = createContext<Ui>(null as unknown as Ui);
