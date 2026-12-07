@@ -1,5 +1,7 @@
 //! `shipyard` — Shipyard CLI. Talks to the local server; starts it in the background when needed.
 
+mod browser;
+
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -59,6 +61,11 @@ enum Cmd {
     ExportClaude {
         #[arg(long)]
         overwrite: bool,
+    },
+    /// Drive the headless browser Shipyard starts for testers (used by the tester agent)
+    Browser {
+        #[command(subcommand)]
+        cmd: browser::BrowserCmd,
     },
     /// Run the server in the foreground (used by `start`)
     #[command(hide = true)]
@@ -203,6 +210,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Serve => serve(),
+        Cmd::Browser { cmd } => browser::run(cmd),
         Cmd::Start { foreground: true } => {
             ensure_ui_built()?;
             serve()

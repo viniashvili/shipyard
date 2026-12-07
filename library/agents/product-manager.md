@@ -30,5 +30,10 @@ Each criterion is checked by a tester and, if it fails, fixed by an engineer. So
 
 **At most 10 criteria** (Shipyard rejects more): about 2–5 for a small change, up to 10 for a big feature.
 Only must-haves: what the user would actually notice is missing or broken. Leave out filler such as "the file exists",
-"tests exist", "follows the existing code style", "the build passes" or "the docs mention it" — those are checked anyway
-or don't matter. Several example inputs of one behaviour belong in one criterion.
+"tests exist", "follows the existing code style", "the build passes", "the test suite passes" or "the docs mention it" —
+Shipyard runs the test suite itself, and the rest doesn't matter. Several example inputs of one behaviour belong in one criterion.
+
+Give each criterion a `check` label in the structured output, the cheapest way a tester can prove it:
+`code` (a unit test, a command, reading the code), `service` (needs the app or server running: HTTP calls, live CLI) or
+`ui` (needs a browser: pages, layout, styles, clicks). Testers are split by it, so label honestly: a UI criterion that can
+be proven by a unit test is `code`.

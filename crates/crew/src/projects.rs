@@ -18,8 +18,16 @@ pub const DEFAULT_CONFIG_YAML: &str = r#"# Shipyard — per-project settings.
 # Facts every agent should know about this project (stack, conventions, gotchas).
 context: |
 
-# Command agents should use to run the test suite (optional).
+# Command that runs the test suite (optional). Shipyard runs it once per verification round for all testers.
 testCommand:
+
+# Command that starts the app for verification (optional), e.g.  npm run dev -- --port $PORT
+# Shipyard runs it with a free port in $PORT (or {PORT}) so testers share one running app.
+# previewCommand:
+
+# Path prefixes that count as UI, e.g. [web/]. Browser checks only run when a change touches them.
+# Without it, UI file types count (.tsx, .jsx, .vue, .svelte, .css, .html, …).
+# uiPaths: []
 
 # Workflow used when you don't pick one: auto | feature | bugfix | quick | <your own>
 defaultWorkflow: auto

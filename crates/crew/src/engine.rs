@@ -16,6 +16,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::checks::{self, Kind};
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
@@ -50,6 +51,35 @@ struct Ctx {
     token: CancellationToken,
 }
 
+/// One tester's share of a verification round.
+struct TesterPlan {
+    ids: Vec<String>,
+    /// Prompt sections for this tester: the suite result, the app and browser, or "check with code".
+    extra: String,
+    env: Vec<(String, String)>,
+}
+
+/// The testers' plans plus the app and browser started for them; dropping it stops those.
+struct Prepared {
+    plans: Vec<TesterPlan>,
+    _procs: Vec<checks::Proc>,
+}
+
+fn browser_help(bin: &str) -> String {
+    format!(
+        "# Browser\nA headless Chrome (1440×1000) is already running for you. Drive it with `{bin} browser <command>`; \
+         the page stays open between commands:\n\
+         - `open <url or /path>`: load a page (a /path is relative to the app's URL) and wait until it's loaded\n\
+         - `text [selector]`: the visible text of the page or of an element\n\
+         - `style <selector> [property…]`: computed styles, size and position of the first match\n\
+         - `eval '<js>'`: run JavaScript in the page and print the result as JSON (e.g. count elements, read attributes)\n\
+         - `click <selector>`, `type <selector> <text>`, `key <Tab|Enter|Escape|ArrowDown|…> [--shift]`\n\
+         - `viewport <width> <height>`; `media prefers-color-scheme=dark` (or prefers-reduced-motion=reduce; `media` alone resets)\n\
+         - `shot [file.png] [--full]`: a screenshot; look at it with Read only for criteria about how something looks\n\
+         Prefer `text`, `style` and `eval` (exact and fast) over screenshots. Don't start another Chrome."
+    )
+}
+
 #[derive(Clone)]
 struct InvokeOpts {
     agent: String,
@@ -59,6 +89,8 @@ struct InvokeOpts {
     cwd: PathBuf,
     prompt: String,
     schema: Option<Value>,
+    /// Extra environment for this agent only.
+    env: Vec<(String, String)>,
 }
 
 pub struct Engine {
@@ -690,6 +722,7 @@ impl Engine {
                     label: "Triage request".into(),
                     cwd: worktree,
                     schema: Some(schemas::triage(&names, &optional)),
+                    env: vec![],
                     prompt: format!(
                         "# Request\n{prompt}\n\n# Workflows you can choose from\n{list}\n\nPick the workflow and list the optional stages to skip (only ones marked optional). Return structured output."
                     ),
@@ -754,6 +787,7 @@ impl Engine {
                         cwd: worktree.clone(),
                         prompt: self.stage_prompt(ctx, Some(def), extra),
                         schema: schema.clone(),
+                        env: vec![],
                     },
                 )
                 .await?;
@@ -931,6 +965,7 @@ impl Engine {
                             cwd: wt.clone(),
                             prompt: self.stage_prompt(&ctx, None, extra),
                             schema: None,
+                            env: vec![],
                         },
                     )
                     .await?;
@@ -992,6 +1027,7 @@ impl Engine {
                     label: format!("resolve conflicts: {}", task.id),
                     cwd: run_worktree.to_path_buf(),
                     schema: None,
+                    env: vec![],
                     prompt: self.stage_prompt(
                         ctx,
                         None,
@@ -1082,9 +1118,10 @@ impl Engine {
                  Never mark a correct implementation `fail` because the criterion is wrong."
             );
             if round > 1 && !passed.is_empty() {
+                let regression = if ctx.config.test_command.is_some() { "Shipyard's test-suite run below is the regression check" } else { "Run the project's existing test suite once as a regression check" };
                 ask.push_str(&format!(
                     "\n\nThese criteria passed in an earlier round and are NOT being re-checked: {passed}. \
-                     Run the project's existing test suite once as a regression check. If it shows a regression related to one of them, \
+                     {regression}. If it shows a regression related to one of them, \
                      you may also return that criterion with `fail` and the evidence, so it goes back to the fix agent."
                 ));
             }
@@ -1092,8 +1129,10 @@ impl Engine {
                 ask.push_str(&format!("\n\nAlready decided by the user — do not verify these:\n{}", decided.join("\n")));
             }
             let id_list: Vec<String> = ids.split(", ").map(String::from).collect();
-            let groups = tester_groups(&id_list, ctx.config.parallel_verify_from.unwrap_or(8) as usize);
-            let (structured, summary) = self.run_testers(ctx, def, round, &checker, &worktree, &ask, &groups).await?;
+            let prepared = self.prepare_checks(ctx, def, round, &worktree, &id_list).await?;
+            let tested = self.run_testers(ctx, def, round, &checker, &worktree, &ask, &prepared.plans).await;
+            drop(prepared); // stop the app and browser before any fixing
+            let (structured, summary) = tested?;
             let (failing, review) = self.update(&ctx.run, |r| {
                 apply_verdict(r, &structured, true);
                 stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
@@ -1135,6 +1174,7 @@ impl Engine {
                         label: format!("fix #{round}"),
                         cwd: worktree.clone(),
                         schema: None,
+                        env: vec![],
                         prompt: self.stage_prompt(
                             ctx,
                             None,
@@ -1156,18 +1196,143 @@ impl Engine {
         }
     }
 
+    /// Before the testers start: run the test suite once, start the app and a browser if some criteria need them
+    /// (and the change touches the UI), and split the criteria between testers by how they are checked.
+    async fn prepare_checks(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef, round: u32, worktree: &Path, ids: &[String]) -> Result<Prepared> {
+        let (kinds, base) = {
+            let r = ctx.run.lock();
+            let kinds: Vec<(String, Kind)> = ids.iter().map(|id| (id.clone(), r.criteria.iter().find(|c| &c.id == id).map(checks::kind_of).unwrap_or(Kind::Code))).collect();
+            let base = follow_up_of(&def.id).and_then(|n| r.follow_ups.iter().find(|f| f.n == n).map(|f| f.start_commit.clone())).unwrap_or_else(|| r.base_commit.clone());
+            (kinds, base)
+        };
+        let ui = checks::touches_ui(&checks::changed_files(worktree, &base).await, ctx.config.ui_paths.as_deref());
+        let skipped_ui = !ui && kinds.iter().any(|(_, k)| *k == Kind::Ui);
+        // No UI files changed: UI criteria are about data the UI already shows, so they're checked without a browser.
+        let kinds: Vec<(String, Kind)> = kinds.into_iter().map(|(id, k)| (id, if k == Kind::Ui && !ui { Kind::Service } else { k })).collect();
+        let wants_browser = kinds.iter().any(|(_, k)| *k == Kind::Ui);
+        let groups = checks::tester_groups(&kinds, ctx.config.parallel_verify_from.unwrap_or(8) as usize);
+        let wants_app = groups.iter().any(|g| g.app);
+
+        let logs = self.store.dir(&ctx.run_id)?.join("logs");
+        let tag = format!("{}-{round}", def.id);
+        let env = vec![("CARGO_TARGET_DIR".to_string(), shared_cargo_target(&ctx.project.id).display().to_string())];
+        let set = |c: &Option<String>| c.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(String::from);
+        let (test_cmd, preview_cmd) = (set(&ctx.config.test_command), set(&ctx.config.preview_command).filter(|_| wants_app));
+        let suite = async {
+            match &test_cmd {
+                Some(cmd) => checks::run_suite(cmd, worktree, &env, &logs.join(format!("{tag}-suite.log")), &ctx.token).await,
+                None => None,
+            }
+        };
+        let preview = async {
+            match &preview_cmd {
+                Some(cmd) => Some(checks::start_preview(cmd, worktree, &env, &logs.join(format!("{tag}-app.log")), &ctx.token).await),
+                None => None,
+            }
+        };
+        let browser = async { if wants_browser { Some(checks::start_browser(&logs.join(format!("{tag}-chrome.log"))).await) } else { None } };
+        let started = Instant::now();
+        let (suite, preview, browser) = tokio::join!(suite, preview, browser);
+        if ctx.token.is_cancelled() {
+            bail!("cancelled");
+        }
+
+        let mut notes = vec![];
+        let mut procs = vec![];
+        let (mut app_parts, mut app_env) = (vec![], vec![]);
+        if skipped_ui {
+            notes.push("no UI files changed, so no browser checks".to_string());
+            app_parts.push("No UI files changed in this change, so don't open a browser: check the UI-related criteria through the API, the code and tests.".to_string());
+        }
+        match preview {
+            Some(Ok((proc, port))) => {
+                notes.push(format!("app running at http://127.0.0.1:{port}"));
+                app_parts.push(format!(
+                    "# The app\nShipyard started the app from this worktree at http://127.0.0.1:{port} (`previewCommand`). \
+                     Use it for your checks; don't start another copy of it and don't stop it."
+                ));
+                app_env.push(("SHIPYARD_APP_URL".to_string(), format!("http://127.0.0.1:{port}")));
+                procs.push(proc);
+            }
+            Some(Err(e)) => {
+                notes.push("the app didn't start (previewCommand)".into());
+                app_parts.push(format!("# The app\nShipyard couldn't start the app with `previewCommand`: {e}\nIf a criterion needs it running, start it yourself."));
+            }
+            None => {}
+        }
+        match browser {
+            Some(Ok((proc, port))) => {
+                notes.push("browser ready".into());
+                app_parts.push(browser_help(&checks::cli_bin()));
+                app_env.push(("SHIPYARD_CDP_PORT".to_string(), port.to_string()));
+                procs.push(proc);
+            }
+            Some(Err(e)) => {
+                notes.push(format!("no browser ({})", e.lines().next().unwrap_or_default()));
+                app_parts.push(format!("No browser was prepared ({}): take screenshots with headless Chrome as described in your instructions.", e.lines().next().unwrap_or_default()));
+            }
+            None => {}
+        }
+        let suite_note = match &suite {
+            Some(s) => {
+                notes.push(format!("test suite {} in {}s", if s.ok { "passed" } else { "FAILED" }, s.secs));
+                if s.ok {
+                    format!("# Test suite\nShipyard already ran the test suite (`{}`) on this version and it passed. Don't run the full suite again; run only the specific tests your criteria need.", s.command)
+                } else {
+                    format!(
+                        "# Test suite\nShipyard already ran the test suite (`{}`) on this version and it FAILED. End of its output:\n```\n{}\n```\n\
+                         Report each regression as `fail` on the most related of your criteria. Don't run the full suite again; run only the specific tests you need.",
+                        s.command, s.tail
+                    )
+                }
+            }
+            None => String::new(),
+        };
+        if !notes.is_empty() {
+            self.info(&ctx.run_id, format!("Prepared verification in {}s: {}.", started.elapsed().as_secs(), notes.join(", ")));
+        }
+
+        let k = groups.len();
+        // Without a test command, exactly one tester runs the full suite: a code-only one if there is one.
+        let suite_runner = if suite.is_some() || k == 1 { None } else { Some(groups.iter().position(|g| !g.app).unwrap_or(0)) };
+        let plans = groups
+            .into_iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let mut parts = vec![suite_note.clone()];
+                match suite_runner {
+                    Some(r) if r == i => parts.push("Run the project's full test suite once as a regression check.".into()),
+                    Some(_) => parts.push("Another tester runs the full test suite: don't run it.".into()),
+                    None => {}
+                }
+                if g.app {
+                    parts.extend(app_parts.iter().cloned());
+                } else if k > 1 {
+                    parts.push("# How to check\nYour criteria can be proven with code: unit tests, commands and reading the code. Don't start the app, a server or a browser.".into());
+                }
+                TesterPlan { ids: g.ids, extra: parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"), env: if g.app { app_env.clone() } else { vec![] } }
+            })
+            .collect();
+        Ok(Prepared { plans, _procs: procs })
+    }
+
     /// Run the tester (or several in parallel, one per group of criteria) and merge their verdicts.
     #[allow(clippy::too_many_arguments)]
     async fn run_testers(
-        self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef, round: u32, checker: &str, worktree: &Path, ask: &str, groups: &[Vec<String>],
+        self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef, round: u32, checker: &str, worktree: &Path, ask: &str, plans: &[TesterPlan],
     ) -> Result<(Option<Value>, String)> {
-        let k = groups.len();
+        let k = plans.len();
         if k > 1 {
-            self.info(&ctx.run_id, format!("Verifying {} criteria with {k} testers in parallel.", groups.iter().map(Vec::len).sum::<usize>()));
+            self.info(&ctx.run_id, format!("Verifying {} criteria with {k} testers in parallel.", plans.iter().map(|p| p.ids.len()).sum::<usize>()));
         }
-        let runs = groups.iter().enumerate().map(|(i, group)| {
+        let runs = plans.iter().enumerate().map(|(i, plan)| {
             let n = i + 1;
+            let group = &plan.ids;
             let mut prompt = ask.replace("{IDS}", &group.join(", "));
+            if !plan.extra.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&plan.extra);
+            }
             if k > 1 {
                 let base = 4400 + 100 * n;
                 prompt.push_str(&format!(
@@ -1188,6 +1353,7 @@ impl Engine {
                 label,
                 cwd: worktree.to_path_buf(),
                 schema: Some(schemas::verdict()),
+                env: plan.env.clone(),
                 prompt: self.stage_prompt(ctx, Some(def), vec![prompt]),
             };
             async move {
@@ -1419,7 +1585,7 @@ impl Engine {
             cancel,
             on_activity,
             on_spawn,
-            env: vec![("CARGO_TARGET_DIR".into(), shared_cargo_target(&ctx.project.id).display().to_string())],
+            env: [vec![("CARGO_TARGET_DIR".into(), shared_cargo_target(&ctx.project.id).display().to_string())], o.env].concat(),
         })
         .await;
         drop(global_permit);
@@ -1552,11 +1718,11 @@ fn follow_up_marker(n: u32) -> String {
 
 /// Append the PM's new criteria after the existing ones. Returns problems; changes nothing if any.
 pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>, max_new: usize) -> Vec<String> {
-    let texts: Vec<String> = out
+    let texts: Vec<(String, Option<String>)> = out
         .as_ref()
         .and_then(|o| o.get("acceptanceCriteria"))
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|c| c.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(String::from)).collect())
+        .map(|a| a.iter().filter_map(|c| Some((c.get("text")?.as_str()?.trim().to_string(), check_of(c))).filter(|(t, _)| !t.is_empty())).collect())
         .unwrap_or_default();
     if texts.is_empty() {
         return vec!["no new acceptance criteria returned".into()];
@@ -1581,7 +1747,7 @@ pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>, max_new:
     }
     let ids = next_criterion_ids(&r.criteria, texts.len());
     let new_ids = ids.join(", ");
-    r.criteria.extend(ids.into_iter().zip(texts).map(|(id, text)| Criterion::new(id, text, vec![follow_up_marker(n)])));
+    r.criteria.extend(ids.into_iter().zip(texts).map(|(id, (text, check))| Criterion { check, ..Criterion::new(id, text, vec![follow_up_marker(n)]) }));
     for (id, reason) in &superseded {
         // Never override a decision the user made; only verifier-owned criteria can be superseded.
         if let Some(c) = r.criteria.iter_mut().find(|c| &c.id == id && c.reviewed.is_none()) {
@@ -1698,10 +1864,15 @@ fn apply_criteria(r: &mut Run, out: &Option<Value>, max: usize) -> Vec<String> {
                 id = format!("{id}-{}", i + 1);
                 seen.insert(id.clone());
             }
-            Criterion::new(id, c.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), vec![])
+            Criterion { check: check_of(c), ..Criterion::new(id, c.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), vec![]) }
         })
         .collect();
     problems
+}
+
+/// The `check` label of a criterion in an agent's output, if it is a known one.
+fn check_of(c: &Value) -> Option<String> {
+    c.get("check").and_then(Value::as_str).map(str::to_lowercase).filter(|k| ["code", "service", "ui"].contains(&k.as_str()))
 }
 
 fn task_slug(s: &str) -> String {
@@ -1859,16 +2030,6 @@ fn apply_verdict(r: &mut Run, out: &Option<Value>, partial: bool) {
     }
 }
 
-/// Split criteria between parallel testers: one tester below `from` criteria, otherwise 2–3
-/// testers with contiguous groups (specs list related criteria together).
-fn tester_groups(ids: &[String], from: usize) -> Vec<Vec<String>> {
-    if from == 0 || ids.len() < from.max(2) {
-        return vec![ids.to_vec()];
-    }
-    let k = ids.len().div_ceil(6).clamp(2, 3);
-    let size = ids.len().div_ceil(k);
-    ids.chunks(size).map(|c| c.to_vec()).collect()
-}
 
 /// Resolve every open criterion without the user: wrong criteria are dropped, everything else is marked
 /// "not verified" (status waived, reviewed = "auto") with the tester's evidence. Returns the ids.
@@ -2211,16 +2372,6 @@ mod tests {
     }
 
 
-    #[test]
-    fn tester_groups_split_only_big_verifications() {
-        let ids = |n: usize| (1..=n).map(|i| format!("AC-{i}")).collect::<Vec<_>>();
-        assert_eq!(tester_groups(&ids(7), 8).len(), 1);
-        assert_eq!(tester_groups(&ids(8), 8).len(), 2);
-        let g = tester_groups(&ids(26), 8);
-        assert_eq!(g.len(), 3);
-        assert_eq!(g.iter().map(Vec::len).sum::<usize>(), 26);
-        assert_eq!(tester_groups(&ids(40), 0).len(), 1);
-    }
 
 
     #[test]

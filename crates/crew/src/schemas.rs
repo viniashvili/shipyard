@@ -13,9 +13,14 @@ pub fn criteria() -> Value {
                     "type": "object",
                     "properties": {
                         "id": { "type": "string", "description": "AC-1, AC-2, …" },
-                        "text": { "type": "string", "description": "Observable, testable statement" }
+                        "text": { "type": "string", "description": "Observable, testable statement" },
+                        "check": {
+                            "type": "string",
+                            "enum": ["code", "service", "ui"],
+                            "description": "How a tester proves it: code = unit tests, a command or reading code; service = needs the app/server running (HTTP requests, CLI against a live server); ui = needs a browser (pages, layout, styles, clicks)"
+                        }
                     },
-                    "required": ["id", "text"]
+                    "required": ["id", "text", "check"]
                 }
             },
             "summary": { "type": "string" }
@@ -35,9 +40,14 @@ pub fn follow_up_criteria() -> Value {
                     "type": "object",
                     "properties": {
                         "id": { "type": "string", "description": "ignored; ids are assigned by the orchestrator" },
-                        "text": { "type": "string", "description": "Observable, testable statement" }
+                        "text": { "type": "string", "description": "Observable, testable statement" },
+                        "check": {
+                            "type": "string",
+                            "enum": ["code", "service", "ui"],
+                            "description": "How a tester proves it: code = unit tests, a command or reading code; service = needs the app/server running (HTTP requests, CLI against a live server); ui = needs a browser (pages, layout, styles, clicks)"
+                        }
                     },
-                    "required": ["text"]
+                    "required": ["text", "check"]
                 }
             },
             "large": { "type": "boolean", "description": "true only if the change needs several independent parallel tasks" },

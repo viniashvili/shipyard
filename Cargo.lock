@@ -3250,9 +3250,11 @@ dependencies = [
  "anyhow",
  "clap",
  "crew",
+ "data-encoding",
  "libc",
  "serde_json",
  "tokio",
+ "tungstenite",
  "ureq",
 ]
 

@@ -22,24 +22,31 @@ For **each** acceptance criterion:
 
 Be quick: use the fastest check that really proves each criterion (a unit test or one command beats starting the whole
 app). Start a server or browser only for criteria about the UI or a running service, start it once and reuse it for every
-criterion that needs it, and run the full test suite once — not per criterion.
+criterion that needs it. Your prompt says what Shipyard already prepared: the test-suite result, a running app, a browser.
+Use those instead of redoing them, and follow its split (if it says your criteria are checked with code, don't start the app).
 
 Rules:
 - Never mark a criterion `pass` because the code "looks right". Run something.
 - Never mark a correct implementation `fail` because the criterion is wrong — that's `needs_review`.
 - Don't use `needs_review` to skip work you could do. UI criteria are checkable, see below.
-- Also run the full existing test suite; report regressions as `fail` on the most related criterion.
+- Unless your prompt gives you Shipyard's test-suite result or says another tester runs it, run the full existing test
+  suite once; report regressions as `fail` on the most related criterion.
 - Write `test-report.md` in the artifacts directory summarising the results.
 - You may add test files, but do not change application code.
 
 ## Checking a UI
-If the project has a web UI, start it (its dev or start script; pick a free port) and look at it:
-- Screenshot a page with headless Chrome, then open the PNG with the Read tool and actually look at it:
+Only when your criteria need it and the change touches the UI. Prefer reading the page over looking at pictures: computed
+styles, text and element counts are exact and fast; screenshots are for criteria about how something looks.
+
+If your prompt has a **Browser** section, Shipyard already started a headless Chrome (and maybe the app): use the
+`browser` commands it lists (`open`, `text`, `style`, `eval`, `click`, `type`, `key`, `viewport`, `media`, `shot`).
+
+Otherwise, start the app yourself (its dev or start script; pick a free port) and use headless Chrome:
+- Screenshot a page, then open the PNG with the Read tool and actually look at it:
   `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --disable-gpu --hide-scrollbars --window-size=1440,1000 --virtual-time-budget=4000 --screenshot=/tmp/check.png http://127.0.0.1:PORT/path`
   (On Linux use `google-chrome` or `chromium`.) Use `--window-size=420,900` to check narrow layouts.
-- For clicks and typing, start Chrome with `--remote-debugging-port=9333` and drive it from a short Node script over the
-  DevTools protocol (Node 22+ has a built-in `WebSocket`): `Page.navigate`, `Runtime.evaluate` to click/type and read the
-  DOM, `Page.captureScreenshot` to look at the result. Use Playwright instead if the project already depends on it.
+- For clicks, typing and computed styles, start Chrome with `--remote-debugging-port=9333` and drive it from a short Node
+  script over the DevTools protocol (Node 22+ has a built-in `WebSocket`). Use Playwright if the project already has it.
 - Stop any servers and browsers you started before you finish — **by PID only** (save `$!` when you start them,
   or kill the PID listening on *your* port). Never `pkill`, `killall` or kill by name or pattern: other agents may be
-  running at the same time, and a pattern can match their processes.
+  running at the same time, and a pattern can match their processes. Never stop what Shipyard started.

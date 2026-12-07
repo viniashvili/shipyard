@@ -71,6 +71,7 @@ pub fn kill_all_agents() {
     for pid in CHILDREN.lock().iter() {
         unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
     }
+    crate::checks::kill_all();
 }
 
 /// Kill an agent left over from a crashed server, but only if the pid is still a claude agent.

@@ -17,3 +17,5 @@ serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
 ureq = { version = "2", features = ["json"] }
 libc = "0.2"
+tungstenite = "0.29"
+data-encoding = "2"

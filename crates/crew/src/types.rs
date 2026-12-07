@@ -120,6 +120,12 @@ pub struct ProjectConfig {
     pub review_mode: Option<String>,
     /// Most acceptance criteria a spec may have (default 10); follow-ups add at most half of it.
     pub max_criteria: Option<u32>,
+    /// Starts the app for verification, e.g. `npm run dev -- --port $PORT`. Shipyard runs it in the run's worktree
+    /// with a free port in `$PORT` (also substituted for `{PORT}`), waits for the port, and gives the tester its URL.
+    pub preview_command: Option<String>,
+    /// Paths (prefixes) that count as UI, e.g. [web/]. Absent = files with UI extensions (.tsx, .css, .vue, …).
+    /// Browser checks only happen when the change touches one of them.
+    pub ui_paths: Option<Vec<String>>,
     /// Passed to `claude --setting-sources`. Default "project".
     pub setting_sources: Option<String>,
     pub permission_mode: Option<String>,
@@ -191,11 +197,14 @@ pub struct Criterion {
     /// Why the tester marked it needs_review: "not_run", "needs_human" or "criterion_wrong".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_reason: Option<String>,
+    /// How it is checked: "code" (tests, commands, reading code), "service" (needs the app running) or "ui" (needs a browser).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 impl Criterion {
     pub fn new(id: String, text: String, covered_by: Vec<String>) -> Self {
-        Self { id, text, status: CriterionStatus::Pending, evidence: None, covered_by, reviewed: None, review_note: None, review_reason: None }
+        Self { id, text, status: CriterionStatus::Pending, evidence: None, covered_by, reviewed: None, review_note: None, review_reason: None, check: None }
     }
 
     /// Counts toward completion: verified, confirmed by the user, or waived by the user.

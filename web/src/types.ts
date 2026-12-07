@@ -54,6 +54,10 @@ export interface ProjectConfig {
   /** Passed to `claude --setting-sources`. Default "project". */
   settingSources?: string;
   permissionMode?: string;
+  /** Starts the app for verification; Shipyard gives it a free port in $PORT / {PORT}. */
+  previewCommand?: string;
+  /** Path prefixes that count as UI; browser checks only run when a change touches them. */
+  uiPaths?: string[];
   /** Start the lead's chat proposals immediately. Absent = false. */
   chatAutoStart?: boolean;
 }
@@ -79,6 +83,8 @@ export interface Criterion {
   reviewNote?: string;
   /** Why the tester wants a person: not_run, needs_human or criterion_wrong. */
   reviewReason?: 'not_run' | 'needs_human' | 'criterion_wrong';
+  /** How the tester checks it: code (tests, commands), service (app running) or ui (browser). */
+  check?: 'code' | 'service' | 'ui';
 }
 
 /** Passed, confirmed by you, or waived by you. */

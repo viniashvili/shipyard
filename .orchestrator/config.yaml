@@ -17,8 +17,14 @@ context: |
   Check the UI with headless Chrome against port 4399. Stop the server when done.
   src-tauri needs its bundled CLI to compile; test with `cargo test -p crew`, not the whole workspace.
 
-# Command agents should use to run the test suite (optional).
+# Command that runs the test suite (optional). Shipyard runs it once per verification round for all testers.
 testCommand: cargo test -p crew && npm run typecheck
+
+# Starts a throwaway Shipyard from the worktree for verification (scratch data dir, free port from Shipyard).
+previewCommand: npm install --no-audit --no-fund --prefer-offline --silent && npm run build --silent && ORCH_HOME=$(mktemp -d) cargo run -q -p shipyard-cli -- serve
+
+# The UI lives in web/: browser checks only when a change touches it.
+uiPaths: [web/]
 
 # Workflow used when you don't pick one: auto | feature | bugfix | quick | <your own>
 defaultWorkflow: auto
@@ -34,3 +40,4 @@ maxParallelAgents: 3
 
 # Which Claude Code settings agents load: "project" keeps your personal plugins/hooks out.
 settingSources: project
+disabledAgents: []

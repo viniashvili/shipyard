@@ -431,6 +431,7 @@ function Criteria({ run }: { run: Run }) {
             <span className="ico"><StatusIcon status={c.status} size={17} /></span>
             <div className="text">
               {c.text}<span className="tag">{c.id}</span>
+              {c.check && c.check !== 'code' && <span className="tag" title="How the tester checks it">{c.check === 'ui' ? 'browser' : 'live app'}</span>}
               {REVIEW_TAG[c.status] && (
                 <span className={`tag c-${c.reviewed === 'auto' ? 'amber' : c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>
                   {c.reviewed === 'auto' ? 'not verified — check it' : c.reviewed === 'superseded' ? 'superseded by a follow-up'

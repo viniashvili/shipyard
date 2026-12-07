@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod chat;
+pub mod checks;
 pub mod claude;
 pub mod engine;
 pub mod error;
