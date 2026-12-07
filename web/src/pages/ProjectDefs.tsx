@@ -8,14 +8,11 @@ import { modelLabel } from '../models.ts';
 import { navigate } from '../api.ts';
 import { AgentForm, WorkflowForm, workflowAgents } from './Library.tsx';
 import { LibraryPickerDialog } from './LibraryPicker.tsx';
+import { GenerateStart } from './GenerateStart.tsx';
+import type { GenerateResult } from '../types.ts';
 
 type Def = AgentDef | WorkflowDef;
-type Mode = { t: 'view' } | { t: 'new' } | { t: 'edit' } | { t: 'customize' };
-
-const EMPTY_COPY: Record<DefKind, string> = {
-  agents: 'This project starts empty. Chat and tasks still work — they use a default generalist — but adding agents lets you split work between specialists like an engineer, tester and reviewer.',
-  workflows: 'Workflows chain agents into a pipeline (spec → build → verify). Without one, tasks run as a single build step with the default generalist.',
-};
+type Mode = { t: 'view' } | { t: 'new'; phase: 'start' | 'form'; generated?: GenerateResult } | { t: 'edit' } | { t: 'customize' };
 
 /** A project's enabled agents or workflows: empty state, list + detail, add from library, create, remove with undo. */
 export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: string }) {
@@ -97,7 +94,7 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
       {lib.data && <span className="muted">{items.length} in this project</span>}
       <span className="spacer" />
       <button className="btn" disabled={!lib.data} onClick={() => setPicker(true)}><LibraryIcon size={14} /> Add from library</button>
-      <button className="btn light" disabled={!lib.data} onClick={() => select('', { t: 'new' })}><Plus size={14} /> Create new</button>
+      <button className="btn light" disabled={!lib.data} onClick={() => select('', { t: 'new', phase: 'start' })}><Plus size={14} /> Create new</button>
     </div>
   );
 
@@ -113,18 +110,16 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
       <div className="card defs-empty">
         <DryDock size="sm" />
         <h3>{kind === 'agents' ? 'No agents yet' : 'No workflows yet'}</h3>
-        <p>{EMPTY_COPY[kind]}</p>
         {kind === 'workflows' && agents.length === 0 && (
-          <div className="note info row wrap">
-            Add agents first — workflows can only use agents added to this project.
+          <div className="row wrap" style={{ justifyContent: 'center' }}>
+            <span>Add agents first</span>
             <button className="btn small" onClick={() => navigate(`/projects/${projectId}/agents/definitions`)}>Go to Agents</button>
           </div>
         )}
         <div className="row wrap" style={{ justifyContent: 'center' }}>
           <button className="btn light" onClick={() => setPicker(true)}><LibraryIcon size={14} /> Add from library</button>
-          <button className="btn" onClick={() => select('', { t: 'new' })}><Plus size={14} /> Create new</button>
+          <button className="btn" onClick={() => select('', { t: 'new', phase: 'start' })}><Plus size={14} /> Create new</button>
         </div>
-        <p className="hint">Built-in and global items are a shared catalog; adding one to a project never changes the original.</p>
       </div>
     );
   } else {
@@ -139,12 +134,16 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
       const props = {
         projectId, onCancel: cancel, onDirty: (d: boolean) => { dirty.current = d; },
       };
-      detail = kind === 'agents' ? (
-        <AgentForm key={`${mode.t}-${selected}`} {...props} existingNames={existing} agent={mode.t === 'edit' ? current as AgentDef : undefined}
+      const gen = mode.t === 'new' ? mode.generated : undefined;
+      detail = mode.t === 'new' && mode.phase === 'start' ? (
+        <GenerateStart key="gen-start" kind={noun} projectId={projectId} onCancel={cancel}
+          onGenerated={(g) => setMode({ t: 'new', phase: 'form', generated: g })} onManual={() => setMode({ t: 'new', phase: 'form' })} />
+      ) : kind === 'agents' ? (
+        <AgentForm key={`${mode.t}-${selected}-${mode.t === 'new' ? mode.phase : ''}`} generated={gen?.kind === 'agent' ? gen.agent : undefined} {...props} existingNames={existing} agent={mode.t === 'edit' ? current as AgentDef : undefined}
           prefill={mode.t === 'customize' ? current as AgentDef : undefined} customize={mode.t === 'customize'}
           onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} />
       ) : (
-        <WorkflowForm key={`${mode.t}-${selected}`} {...props} existingNames={existing} agentNames={agentNames} onAddAgent={addAgent}
+        <WorkflowForm key={`${mode.t}-${selected}-${mode.t === 'new' ? mode.phase : ''}`} generated={gen?.kind === 'workflow' ? gen : undefined} {...props} existingNames={existing} agentNames={agentNames} onAddAgent={addAgent}
           workflow={mode.t === 'edit' ? current as WorkflowDef : undefined} prefill={mode.t === 'customize' ? current as WorkflowDef : undefined}
           customize={mode.t === 'customize'} onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} />
       );
@@ -177,7 +176,7 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
           {kind === 'agents' ? <AgentSummary agent={current as AgentDef} /> : <WorkflowSummary workflow={current as WorkflowDef} />}
         </div>
       );
-    } else detail = <p className="muted">Select an item.</p>;
+    } else detail = null;
 
     body = (
       <div className={`split defs ${showDetail ? 'show-detail' : ''}`}>

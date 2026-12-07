@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Library as LibraryIcon, Plus, Workflow, X } from 'lucide-react';
 import { api, useFetch, type AgentDef, type Library, type WorkflowDef } from '../api.ts';
+import type { GenerateResult, GeneratedAgent } from '../types.ts';
+import { GenerateStart } from './GenerateStart.tsx';
 import { Action, Badge, ErrorNote, Tabs } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
 import { Topbar } from '../App.tsx';
@@ -18,9 +20,6 @@ export function LibraryPage() {
       />
       <div className="scroll">
         <div className="page">
-          <p className="hint">
-            Built-ins ship with the app. Anything you save here joins the catalog every project can add from; a project can override it by name in its own tabs.
-          </p>
           <LibraryEditor kind={tab} />
         </div>
       </div>
@@ -42,6 +41,8 @@ export const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-'
 export function LibraryEditor({ kind }: { kind: 'agents' | 'workflows' }) {
   const lib = useFetch<Library>('/library', [kind]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [newPhase, setNewPhase] = useState<'start' | 'form' | null>(null);
+  const [generated, setGenerated] = useState<GenerateResult>();
   const items: (AgentDef | WorkflowDef)[] = kind === 'agents' ? lib.data?.agents ?? [] : lib.data?.workflows ?? [];
   const current = items.find((i) => i.name === selected);
 
@@ -55,12 +56,12 @@ export function LibraryEditor({ kind }: { kind: 'agents' | 'workflows' }) {
         <div className="row">
           <h2>{kind === 'agents' ? 'Agents' : 'Workflows'}</h2>
           <span className="spacer" />
-          <button className="btn small" onClick={() => setSelected('')}><Plus size={13} /> New</button>
+          <button className="btn small" onClick={() => { setSelected(''); setNewPhase('start'); setGenerated(undefined); }}><Plus size={13} /> New</button>
         </div>
         <ul className="pick-list">
           {items.map((i) => (
             <li key={i.name}>
-              <button className={selected === i.name ? 'pick active' : 'pick'} onClick={() => setSelected(i.name)}>
+              <button className={selected === i.name ? 'pick active' : 'pick'} onClick={() => { setSelected(i.name); setNewPhase(null); }}>
                 {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'var(--accent-soft)', color: 'var(--run)' }}><Workflow size={13} /></span>}
                 <span className="pick-name">{i.name}</span>
                 <Badge value={i.source} />
@@ -77,14 +78,19 @@ export function LibraryEditor({ kind }: { kind: 'agents' | 'workflows' }) {
         ) : null}
       </div>
       <div className="card editor-card">
-        {selected === null ? (
-          <p className="muted">Select an item.</p>
+        {selected === null ? null : selected === '' && newPhase === 'start' ? (
+          <GenerateStart kind={kind === 'agents' ? 'agent' : 'workflow'}
+            onGenerated={(g) => { setGenerated(g); setNewPhase('form'); }} onManual={() => { setGenerated(undefined); setNewPhase('form'); }}
+            onCancel={() => { setSelected(items[0]?.name ?? null); setNewPhase(null); }} />
         ) : kind === 'agents' ? (
-          <AgentForm key={`${selected}-${current?.source}`} agent={current as AgentDef | undefined}
-            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
+          <AgentForm key={`${selected}-${current?.source}-${newPhase}`} agent={current as AgentDef | undefined}
+            generated={generated?.kind === 'agent' ? generated.agent : undefined}
+            onSaved={(name) => { setSelected(name); setNewPhase(null); setGenerated(undefined); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
         ) : (
-          <WorkflowForm key={`${selected}-${current?.source}`} workflow={current as WorkflowDef | undefined}
-            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
+          <WorkflowForm key={`${selected}-${current?.source}-${newPhase}`} workflow={current as WorkflowDef | undefined}
+            agentNames={lib.data?.agents.map((a) => a.name)}
+            generated={generated?.kind === 'workflow' ? generated : undefined}
+            onSaved={(name) => { setSelected(name); setNewPhase(null); setGenerated(undefined); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
         )}
       </div>
     </div>
@@ -102,14 +108,12 @@ function SourceLine({ item }: { item: AgentDef | WorkflowDef }) {
 
 function ModelField({ model, custom, onChange, error, onBlur }: { model: string; custom: boolean; onChange: (model: string, custom: boolean) => void; error?: string; onBlur?: () => void }) {
   const input = useRef<HTMLInputElement>(null);
-  const info = custom ? undefined : modelInfo(model);
   const option = (m: (typeof MODELS)[number]) => <option key={m.id} value={m.id}>{`${m.label} — ${m.id} — ${m.hint}`}</option>;
   return (
     <label className="field">
       <span>Model</span>
       <select
         value={custom ? CUSTOM : resolveModel(model)}
-        aria-describedby="model-hint"
         onChange={(e) => {
           if (e.target.value === CUSTOM) { onChange(model, true); setTimeout(() => input.current?.focus(), 0); }
           else onChange(e.target.value, false);
@@ -123,35 +127,22 @@ function ModelField({ model, custom, onChange, error, onBlur }: { model: string;
           onBlur={onBlur} aria-invalid={error ? true : undefined} aria-describedby={error ? 'model-err' : undefined} />
       )}
       {error && <small id="model-err" className="field-error">{error}</small>}
-      <small id="model-hint" className="hint">
-        {info ? <><span className="mono">{info.id}</span> · {info.hint}</> : 'Any model id the claude CLI accepts, e.g. claude-opus-4-1 or sonnet[1m].'}
-      </small>
     </label>
   );
 }
 
 function EffortField({ model, custom, effort, note, onChange }: { model: string; custom: boolean; effort: string; note: string; onChange: (v: string) => void }) {
-  const info = custom ? undefined : modelInfo(model);
   const supported = effortsFor(custom ? undefined : model);
-  const missing = EFFORT_LEVELS.filter((l) => !supported.includes(l));
-  let hint = '';
-  if (!info) hint = 'Custom model: all levels allowed; the CLI decides. Default leaves effort unset.';
-  else if (supported.length === 0) hint = `${info.label} doesn't support effort. The setting is ignored.`;
-  else if (missing.length) hint = `${info.label} doesn't support: ${missing.join(', ')}. Default leaves effort unset.`;
-  else hint = `${info.label} supports all effort levels. Default leaves effort unset.`;
   return (
     <>
       <label className="field">
-        <span>Effort <small>(how hard the agent thinks)</small></span>
-        <select value={effort} disabled={supported.length === 0} aria-describedby="effort-hint" onChange={(e) => onChange(e.target.value)}>
+        <span>Effort</span>
+        <select value={effort} disabled={supported.length === 0} onChange={(e) => onChange(e.target.value)}>
           <option value="">{defaultEffortLabel(custom ? undefined : model)}</option>
           {EFFORT_LEVELS.map((l) => <option key={l} value={l} disabled={!supported.includes(l) && l !== effort}>{l}</option>)}
         </select>
       </label>
-      <div>
-        <p id="effort-hint" className="hint">{hint}</p>
-        {note && <p role="status" className="hint">{note}</p>}
-      </div>
+      {note && <p role="status" className="hint">{note}</p>}
     </>
   );
 }
@@ -162,15 +153,15 @@ function FieldError({ id, error }: { id: string; error?: string }) {
 
 const confirmDiscard = (dirty: boolean) => !dirty || window.confirm('Discard changes?');
 
-export function AgentForm({ agent, prefill, projectId, existingNames = [], onSaved, onCancel, onDeleted, onDirty, customize }: {
-  agent?: AgentDef; prefill?: AgentDef; projectId?: string;
+export function AgentForm({ agent, prefill, generated, projectId, existingNames = [], onSaved, onCancel, onDeleted, onDirty, customize }: {
+  agent?: AgentDef; prefill?: AgentDef; generated?: GeneratedAgent; projectId?: string;
   /** Names already used in this project (project items and added library items), for the duplicate check. */
   existingNames?: string[];
   onSaved: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void;
   /** Shows the single "this creates a project version" note. */
   customize?: boolean;
 }) {
-  const init = agent ?? prefill;
+  const init = agent ?? prefill ?? generated;
   const layer: Layer = projectId ? 'project' : 'global';
   const [name, setName] = useState(init?.name ?? '');
   const [description, setDescription] = useState(init?.description ?? '');
@@ -189,10 +180,12 @@ export function AgentForm({ agent, prefill, projectId, existingNames = [], onSav
   const form = useRef<HTMLFormElement>(null);
   const id = useId();
   const extraTools = tools.filter((t) => !TOOLS.includes(t));
-  const nameLocked = !!init;
+  const nameLocked = !!(agent ?? prefill);
 
   const snapshot = JSON.stringify([name, description, model, effort, tools, budget, prompt]);
-  const initial = useRef(snapshot);
+  // a generated form is compared against a blank new one, so it starts dirty
+  const initial = useRef(generated && !agent && !prefill ? JSON.stringify(['', '', 'sonnet', '', PRESETS[1][1], '', '']) : snapshot);
+  useEffect(() => { if (generated) form.current?.querySelector<HTMLElement>('input')?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = snapshot !== initial.current;
   useEffect(() => onDirty?.(dirty), [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -256,8 +249,6 @@ export function AgentForm({ agent, prefill, projectId, existingNames = [], onSav
         {agent && <Badge value={agent.source} />}
       </div>
       {agent && !customize && <SourceLine item={agent} />}
-      {customize && <p className="note info">This creates a project version named {init?.name} that replaces the library one in this project only. The library item isn't changed.</p>}
-      {!projectId && agent?.source === 'builtin' && <p className="note info">Built-in items can't be edited in place. Saving creates a global version that overrides it.</p>}
 
       <fieldset className="group">
         <legend>Basics</legend>
@@ -265,17 +256,15 @@ export function AgentForm({ agent, prefill, projectId, existingNames = [], onSav
           <label htmlFor={`${id}-name`}><span>Name</span></label>
           <input id={`${id}-name`} value={name} readOnly={nameLocked} placeholder="data-engineer" autoComplete="off"
             onChange={(e) => setName(e.target.value)} onBlur={() => touch('name')}
-            aria-invalid={shown('name') ? true : undefined} aria-describedby={`${id}-name-help ${shown('name') ? `${id}-name-err` : ''}`} />
+            aria-invalid={shown('name') ? true : undefined} aria-describedby={shown('name') ? `${id}-name-err` : undefined} />
           <FieldError id={`${id}-name-err`} error={shown('name')} />
           {shown('name') && suggestion && suggestion !== trimmed && !nameLocked && (
             <span><button type="button" className="btn small" onClick={() => setName(suggestion)}>Use “{suggestion}”</button></span>
           )}
-          <small id={`${id}-name-help`} className="hint">Lowercase letters, numbers and dashes.</small>
         </div>
         <div className="field">
           <label htmlFor={`${id}-desc`}><span>Description</span></label>
-          <input id={`${id}-desc`} value={description} onChange={(e) => setDescription(e.target.value)} aria-describedby={`${id}-desc-help`} />
-          <small id={`${id}-desc-help`} className="hint">Shown to the assistant and planner so they pick the right agent.</small>
+          <input id={`${id}-desc`} value={description} onChange={(e) => setDescription(e.target.value)} />
         </div>
       </fieldset>
 
@@ -310,9 +299,7 @@ export function AgentForm({ agent, prefill, projectId, existingNames = [], onSav
         <input aria-label="Add custom tool" placeholder="Add custom tool, e.g. mcp__github__create_issue (Enter)" value={toolDraft}
           onChange={(e) => setToolDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomTool(); } }} onBlur={addCustomTool} />
-        {tools.length === 0
-          ? <p className="note warn">No tools selected: this agent can only reply with text.</p>
-          : <small className="hint">Agents can only use the tools you turn on.</small>}
+        {tools.length === 0 && <p className="note warn">No tools selected: this agent can only reply with text.</p>}
       </fieldset>
 
       <details className="group">
@@ -328,7 +315,7 @@ export function AgentForm({ agent, prefill, projectId, existingNames = [], onSav
       <fieldset className="group">
         <legend>Role prompt</legend>
         <div className="field">
-          <label htmlFor={`${id}-prompt`} className="hint">What this agent is and how it should work. Markdown is fine.</label>
+          <label htmlFor={`${id}-prompt`}><span>Prompt</span></label>
           <textarea id={`${id}-prompt`} className="code prompt" rows={20} value={prompt} spellCheck={false} placeholder="You are a careful backend engineer…"
             onChange={(e) => setPrompt(e.target.value)} onBlur={() => touch('prompt')}
             aria-invalid={shown('prompt') ? true : undefined} aria-describedby={shown('prompt') ? `${id}-prompt-err` : undefined} />
@@ -354,41 +341,33 @@ export function AgentForm({ agent, prefill, projectId, existingNames = [], onSav
 }
 
 const NEW_WORKFLOW = `name: my-workflow
-description: What this pipeline is for.
+description: Build a change.
 stages:
-  - id: spec
-    type: agent
-    agent: product-manager
-    produces: [spec.md]
-    output: criteria        # emits acceptance criteria — required before a verify stage
   - id: build
     type: agent
     agent: engineer
-  - id: verify
-    type: verify
-    agent: tester
-    fixAgent: engineer
-    maxIterations: 2
 `;
 
 /** Agent names a workflow's stages refer to. */
 export const workflowAgents = (w: { stages: { agent?: string; fixAgent?: string; type: string }[] }) =>
   [...new Set(w.stages.flatMap((s) => [s.agent, s.type === 'verify' ? s.fixAgent : undefined]).filter((a): a is string => !!a))];
 
-export function WorkflowForm({ workflow, prefill, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onCancel, onDeleted, onDirty, customize }: {
-  workflow?: WorkflowDef; prefill?: WorkflowDef; projectId?: string; existingNames?: string[];
+export function WorkflowForm({ workflow, prefill, generated, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onCancel, onDeleted, onDirty, customize }: {
+  workflow?: WorkflowDef; prefill?: WorkflowDef; generated?: { raw: string; missingAgents: string[] }; projectId?: string; existingNames?: string[];
   /** Agents enabled in the project; drives the "missing agents" warning. Omit on the global page. */
   agentNames?: string[]; onAddAgent?: (name: string) => Promise<unknown>;
   onSaved: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void; customize?: boolean;
 }) {
   const init = workflow ?? prefill;
-  const [raw, setRaw] = useState(init?.raw ?? NEW_WORKFLOW);
+  const [raw, setRaw] = useState(init?.raw ?? generated?.raw ?? NEW_WORKFLOW);
   const [check, setCheck] = useState<{ ok: boolean; error?: string; workflow?: WorkflowDef }>();
   const [busy, setBusy] = useState(false);
   const [serverError, setServerError] = useState<string>();
-  const initial = useRef(raw);
+  const initial = useRef(generated && !init ? NEW_WORKFLOW : raw);
   const dirty = raw !== initial.current;
+  const yaml = useRef<HTMLTextAreaElement>(null);
   useEffect(() => onDirty?.(dirty), [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (generated) yaml.current?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -423,11 +402,8 @@ export function WorkflowForm({ workflow, prefill, projectId, existingNames = [],
         {workflow && <Badge value={workflow.source} />}
       </div>
       {workflow && !customize && <SourceLine item={workflow} />}
-      {customize && <p className="note info">This creates a project version named {init?.name} that replaces the library one in this project only. The library item isn't changed.</p>}
-      {!projectId && workflow?.source === 'builtin' && <p className="note info">Built-in items can't be edited in place. Saving creates a global version that overrides it.</p>}
       <fieldset className="group">
         <legend>Definition</legend>
-        <p className="hint">Each stage names an agent.{projectId && ' Agents must be added to this project to run.'}</p>
         {stages.length > 0 && (
           <div className="pipeline" aria-label="Pipeline preview">
             {stages.map((s) => (
@@ -443,29 +419,16 @@ export function WorkflowForm({ workflow, prefill, projectId, existingNames = [],
             ))}
           </div>
         )}
-        <textarea className="code" rows={26} value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} aria-label="Workflow YAML"
+        <textarea ref={yaml} className="code" rows={26} value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} aria-label="Workflow YAML"
           aria-invalid={duplicate || (check && !check.ok) ? true : undefined} />
         {check && !check.ok && <ErrorNote error={check.error} />}
         {duplicate && <small className="field-error" role="alert">A workflow named “{wfName}” already exists in this project (edit it instead).</small>}
         {missing.length > 0 && (
           <div className="note warn stack">
-            <span>This workflow needs {missing.map((a) => `“${a}”`).join(', ')}, which {missing.length === 1 ? "isn't" : "aren't"} added to this project. Runs using it will fail.</span>
+            <span>This workflow needs {missing.map((a) => `“${a}”`).join(', ')}, which {missing.length === 1 ? "isn't" : "aren't"} {projectId ? 'added to this project' : 'in the library'}. Runs using it will fail.</span>
             {onAddAgent && <span className="row wrap">{missing.map((a) => <Action key={a} small onRun={() => onAddAgent(a)}>Add {a}</Action>)}</span>}
           </div>
         )}
-        <details className="hint">
-          <summary>Stage reference</summary>
-          <pre className="code-block">{`type: agent | fanout | verify
-agent: <agent name>            # agent and verify stages
-produces: [file.md]            # must exist in the artifacts dir afterwards
-output: criteria | tasks | verdict
-approval: true                 # pause for your approval after this stage
-optional: true                 # the assistant may skip it
-instructions: extra text for this step
-maxParallel: 3                 # fanout
-fixAgent: engineer             # verify: who fixes failures
-maxIterations: 3               # verify: rounds before giving up`}</pre>
-        </details>
       </fieldset>
       <ErrorNote error={serverError} />
       <div className="form-foot">
