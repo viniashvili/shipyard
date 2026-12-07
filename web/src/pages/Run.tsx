@@ -459,6 +459,12 @@ function ReviewGate({ run }: { run: Run }) {
   const failing = open.filter((c) => c.status === 'fail').length;
   const unsure = open.filter((c) => c.status !== 'fail').length;
   const [feedback, setFeedback] = useState('');
+  const [note, setNote] = useState('');
+  const bulk = (action: 'confirm' | 'waive') => async () => {
+    const verb = action === 'confirm' ? 'Confirm' : 'Waive';
+    if (!window.confirm(`${verb} all ${open.length} open criteria? You can undo each one afterwards.`)) return;
+    await api('POST', `/runs/${run.id}/criteria/review`, { action, note: note.trim() || undefined });
+  };
   return (
     <div className="stack">
       <p className="say" style={{ margin: 0 }}>
@@ -470,7 +476,14 @@ function ReviewGate({ run }: { run: Run }) {
               Or send the run back with feedback for another round of fixes.</>
           : <>Every criterion is decided. Complete verification to finish the run.</>}
       </p>
-      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="Feedback for another round of fixes (only needed to send it back)" />
+      {open.length > 1 && (
+        <div className="review-row bulk">
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note for all of them (optional), e.g. “checked the app myself”" />
+          <Action small onRun={bulk('confirm')}>Confirm all {open.length}</Action>
+          <Action small kind="ghost" onRun={bulk('waive')}>Waive all {open.length}</Action>
+        </div>
+      )}
+      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="Instructions for the engineer, to send it back for another round of fixes. To accept criteria, use Confirm instead." />
       <div className="row wrap">
         <Action kind="primary" disabled={open.length > 0} onRun={() => api('POST', `/runs/${run.id}/approve`)}>
           {open.length ? `Decide ${open.length} more to complete` : 'Complete verification'}
