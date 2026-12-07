@@ -498,7 +498,7 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn run_diff(&self, run_id: &str) -> Result<(String, String)> {
+    pub async fn run_diff(&self, run_id: &str) -> Result<git::Diff> {
         let snap = self.store.snapshot(run_id)?;
         let project = get_project(&snap.project_id)?;
         git::diff(Path::new(&project.path), &snap.base_commit, &snap.branch).await
