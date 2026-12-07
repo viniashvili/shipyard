@@ -26,7 +26,6 @@ use crate::library::{self, AgentInput, DefKind};
 use crate::paths::web_dist;
 use crate::projects;
 use crate::settings;
-use crate::usage;
 use crate::types::{Layer, Project};
 
 /// Native features only the desktop app can provide (folder picker, opening links).
@@ -123,7 +122,6 @@ pub fn router(state: AppState) -> Router {
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/reset", post(reset_settings))
         .route("/settings/modes", get(get_modes))
-        .route("/usage", get(get_usage))
         .route("/connections", get(get_connections))
         .route("/connections/claude/test", post(test_claude_connection))
         .route("/library", get(get_library))
@@ -151,7 +149,9 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/{id}/artifacts/{name}", get(get_artifact))
         .route("/runs/{id}/logs/{inv}", get(get_log))
         .route("/pick-folder", post(pick_folder))
-        .route("/open-external", post(open_external));
+        .route("/open-external", post(open_external))
+        // Unknown /api paths are 404s, never the SPA's index.html.
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))) });
 
     let dist = web_dist();
     let app = Router::new().nest("/api", api).route("/ws", get(ws)).route("/mcp", post(crate::mcp::handler));
@@ -423,12 +423,6 @@ async fn get_modes() -> ApiResult {
     Ok(Json(library::mode_preview()))
 }
 
-/// Spend so far, from the cost already recorded on runs and chats. Makes no model call.
-async fn get_usage(State(s): State<AppState>) -> ApiResult {
-    let runs = s.engine.store.list(None);
-    to_json(usage::aggregate(&runs, &s.chats.all(), chrono::Utc::now(), usage::local_day_start(chrono::Utc::now())))
-}
-
 /// Connection routes always answer 200: problems are part of the payload.
 async fn get_connections() -> ApiResult {
     to_json(connections::status(&connections::Probe::from_env()).await)
@@ -492,7 +486,7 @@ async fn agent_raw(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> Ap
     let agents = library::load_agents(q.project_path()?.as_deref());
     let a = agents.get(&name).ok_or_else(|| anyhow::anyhow!("not found"))?;
     let tools = serde_yaml::Value::Sequence(a.tools.iter().map(|t| serde_yaml::Value::String(t.clone())).collect());
-    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, a.max_budget_usd, &a.prompt) })))
+    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.prompt) })))
 }
 
 #[derive(Deserialize)]

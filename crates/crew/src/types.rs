@@ -31,8 +31,6 @@ pub struct AgentDef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub tools: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_budget_usd: Option<f64>,
     pub prompt: String,
     pub source: Layer,
     pub path: String,
@@ -109,7 +107,6 @@ pub struct ProjectConfig {
     pub default_workflow: Option<String>,
     /// Per-agent model override, e.g. { architect: opus }.
     pub models: Option<IndexMap<String, String>>,
-    pub budget_usd: Option<f64>,
     pub max_parallel_agents: Option<u32>,
     /// Split verification across parallel testers from this many criteria (default 8; 0 = never).
     pub parallel_verify_from: Option<u32>,
@@ -314,8 +311,6 @@ pub struct Invocation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_usd: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -380,8 +375,6 @@ pub struct Run {
     pub criteria: Vec<Criterion>,
     #[serde(default)]
     pub invocations: Vec<Invocation>,
-    #[serde(default)]
-    pub cost_usd: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
