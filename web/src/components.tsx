@@ -133,3 +133,38 @@ export function duration(from?: string, to?: string) {
   const s = Math.max(0, ((to ? new Date(to) : new Date()).getTime() - new Date(from).getTime()) / 1000);
   return s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
 }
+
+/** Empty dry-dock line art for empty states. Inline SVG, no external assets. */
+export function DryDock({ size = 'lg', className = '' }: { size?: 'lg' | 'sm'; className?: string }) {
+  return (
+    <svg
+      className={`dry-dock ${size === 'sm' ? 'sm' : ''} ${className}`.trim()}
+      viewBox="0 0 220 120"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      role="presentation"
+    >
+      {/* dock walls, stepped */}
+      <path d="M6 40h34v14h22v14h18v36" />
+      <path d="M214 40h-34v14h-22v14h-18v36" />
+      <path d="M6 40v76h208V40" opacity=".35" />
+      {/* keel-block cradle */}
+      <path d="M92 108h36M100 108v-6M110 108v-6M120 108v-6" strokeDasharray="3 3" />
+      {/* gantry crane */}
+      <path d="M150 40V8h50v32M150 16h50M138 8h24" />
+      <path d="M176 16v6" />
+      {/* waterlines */}
+      <path d="M96 84h28M102 92h16" strokeDasharray="4 3" />
+      {/* dimension ticks */}
+      <path d="M62 78v6M62 81h18M80 78v6M84 118v-4M136 118v-4M84 116h52" opacity=".6" />
+      <g className="dry-dock-accent">
+        <path d="M176 22v26M176 48a4 4 0 1 1-4 4" />
+        <path d="M88 100h44" />
+      </g>
+    </svg>
+  );
+}

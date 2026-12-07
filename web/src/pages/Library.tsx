@@ -53,7 +53,7 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
           {items.map((i) => (
             <li key={i.name}>
               <button className={selected === i.name ? 'pick active' : 'pick'} onClick={() => setSelected(i.name)}>
-                {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'rgba(94,163,255,.13)', color: 'var(--blue)' }}><Workflow size={13} /></span>}
+                {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'var(--accent-soft)', color: 'var(--run)' }}><Workflow size={13} /></span>}
                 <span className="pick-name">{i.name}</span>
                 <Badge value={i.source} />
                 <span className="pick-desc">{i.description}</span>
@@ -224,7 +224,7 @@ function WorkflowForm({ workflow, projectId, onSaved, onDeleted }: {
               <small>{s.type === 'fanout' ? `parallel tasks ×${s.maxParallel ?? 3}` : s.agent}{s.type === 'verify' ? ` ↺ ${s.fixAgent ?? 'engineer'}` : ''}</small>
               <span className="chip-flags">
                 {s.output && <i>{s.output}</i>}
-                {s.approval && <i>approval</i>}
+                {s.approval && <i>inspection</i>}
                 {s.optional && <i>optional</i>}
               </span>
             </div>

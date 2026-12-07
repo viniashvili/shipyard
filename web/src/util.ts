@@ -9,3 +9,5 @@ export function upsert(list: Run[], run: Run) {
 }
 
 export const firstLine = (s: string) => s.split('\n')[0];
+
+export const shortId = (id: string) => `SY-${id.slice(0, 4).toUpperCase()}`;

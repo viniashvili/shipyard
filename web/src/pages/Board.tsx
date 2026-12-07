@@ -1,18 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Folder, GitBranch, LayoutGrid, Users } from 'lucide-react';
 import { navigate, type Run } from '../api.ts';
-import { ago } from '../components.tsx';
+import { DryDock, ago } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { NewTaskButton, Topbar } from '../App.tsx';
-import { firstLine } from '../util.ts';
-import { Logo } from '../Logo.tsx';
+import { firstLine, shortId } from '../util.ts';
 
 const COLUMNS = [
-  { id: 'working', label: 'Working', color: 'var(--blue)' },
-  { id: 'needs', label: 'Needs you', color: 'var(--red)' },
-  { id: 'ready', label: 'Ready to merge', color: 'var(--green)' },
-  { id: 'done', label: 'Done', color: 'var(--violet)' },
+  { id: 'working', label: 'On the slipway', color: 'var(--run)' },
+  { id: 'needs', label: 'Awaiting inspection', color: 'var(--red)' },
+  { id: 'ready', label: 'Ready to launch', color: 'var(--green)' },
+  { id: 'done', label: 'Launched', color: 'var(--violet)' },
 ] as const;
 
 export function BoardPage() {
@@ -21,9 +20,22 @@ export function BoardPage() {
     <>
       <Topbar icon={<LayoutGrid size={17} className="muted" />} title="Board" sub="all projects" actions={<NewTaskButton />} />
       <div className="scroll">
-        {ui.projects.length ? <Kanban runs={ui.runs} showProject /> : <Welcome />}
+        {ui.projects.length ? <>
+            {!ui.runs.length && <DockBanner />}
+            <Kanban runs={ui.runs} showProject />
+          </> : <Welcome />}
       </div>
     </>
+  );
+}
+
+export function DockBanner({ projectId }: { projectId?: string }) {
+  return (
+    <div className="dock-banner">
+      <DryDock size="sm" />
+      <span>Nothing on the slipway yet.</span>
+      <NewTaskButton projectId={projectId} />
+    </div>
   );
 }
 
@@ -31,12 +43,9 @@ function Welcome() {
   const ui = useUi();
   return (
     <div className="empty">
-      <Logo size={64} />
-      <h2>Add a project to get started</h2>
-      <p className="muted" style={{ maxWidth: 460, margin: 0 }}>
-        Point it at any folder. A lead agent triages each task, a product manager writes acceptance criteria, engineers build
-        in parallel worktrees, and a tester verifies everything before you merge.
-      </p>
+      <DryDock />
+      <h2>The dry dock is empty</h2>
+      <p className="muted">Add a project folder to lay your first keel.</p>
       <button className="btn light" onClick={ui.addProject}>Add project</button>
       <p className="hint">or run <code>shipyard init</code> inside the folder</p>
     </div>
@@ -63,7 +72,7 @@ export function Kanban({ runs, showProject }: { runs: Run[]; showProject?: boole
           </div>
           <div className="col-body">
             {grouped[c.id].map((r) => <RunCard key={r.id} run={r} showProject={showProject} />)}
-            {!grouped[c.id].length && <div className="col-empty">{c.id === 'needs' ? 'Nothing needs you.' : 'Empty'}</div>}
+            {!grouped[c.id].length && <div className="col-empty">{c.id === 'needs' ? 'No inspections pending.' : 'Empty'}</div>}
           </div>
         </section>
       ))}
@@ -97,6 +106,7 @@ export function RunCard({ run, showProject }: { run: Run; showProject?: boolean 
     <article className={`tcard ${s.column === 'needs' ? 'needs' : ''}`} onClick={() => navigate(`/runs/${run.id}`)} tabIndex={0}
       onKeyDown={(e) => e.key === 'Enter' && navigate(`/runs/${run.id}`)}>
       <div className="tcard-body">
+        <span className="tcard-id mono">{shortId(run.id)}</span>
         {current?.agent ? <AgentIcon name={current.agent} /> : <span className="agent-ico" style={{ background: 'rgba(255,255,255,.06)' }}><StatusIcon status={run.merged ? 'done' : run.status} size={13} /></span>}
         <div className="tcard-title">{firstLine(run.prompt)}</div>
         {showProject && project && (
