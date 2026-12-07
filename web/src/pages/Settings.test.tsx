@@ -224,11 +224,11 @@ describe('SettingsPage', () => {
     const tree = (g: string) => <UiContext.Provider value={ui}><SettingsPage group={g} /></UiContext.Provider>;
     const { container, rerender } = render(tree('general'));
     const nav = container.querySelector('.settings-nav');
-    const scroll = container.querySelector('.settings-scroll') as HTMLElement;
+    const scroll = container.querySelector('.settings-body') as HTMLElement;
     scroll.scrollTo = vi.fn() as never;
     rerender(tree('connections'));
     expect(container.querySelector('.settings-nav')).toBe(nav);
-    expect(container.querySelector('.settings-scroll')).toBe(scroll);
+    expect(container.querySelector('.settings-body')).toBe(scroll);
     expect(scroll.scrollTo).toHaveBeenCalledWith({ top: 0 });
     expect(container.querySelector('.conn-list')).not.toBeNull();
   });
