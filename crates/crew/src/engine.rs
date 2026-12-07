@@ -672,7 +672,7 @@ impl Engine {
                 match def.output {
                     Some(OutputKind::Criteria) => p.extend(apply_criteria(r, &res.structured)),
                     Some(OutputKind::Tasks) => p.extend(apply_tasks(r, &ctx.agents, &res.structured, scope)),
-                    Some(OutputKind::Verdict) => apply_verdict(r, &res.structured),
+                    Some(OutputKind::Verdict) => apply_verdict(r, &res.structured, false),
                     Some(OutputKind::Followup) => {
                         let n = scope.unwrap_or_default();
                         p.extend(append_criteria(r, n, &res.structured));
@@ -930,21 +930,28 @@ impl Engine {
         let worktree = PathBuf::from(&ctx.run.lock().worktree);
         let checker = def.agent.clone().unwrap_or_default();
         loop {
-            let (round, ids, decided) = self.update(&ctx.run, |r| {
+            let (round, ids, passed, decided) = self.update(&ctx.run, |r| {
                 let st = stage_mut(r, &def.id);
                 let round = st.iterations.unwrap_or(0) + 1;
                 st.iterations = Some(round);
-                // The user's review decisions stick; everything else is checked again.
-                for c in r.criteria.iter_mut().filter(|c| c.reviewed.is_none()) {
+                // The user's review decisions stick. Round 1 checks everything else; later rounds
+                // only re-check what is not passing, so earlier passes keep their status and evidence.
+                let selected = select_for_round(&r.criteria, round);
+                for c in r.criteria.iter_mut().filter(|c| selected.contains(&c.id)) {
                     c.status = CriterionStatus::Pending;
                 }
-                let ids: Vec<&str> = r.criteria.iter().filter(|c| c.reviewed.is_none()).map(|c| c.id.as_str()).collect();
+                let ids: Vec<&str> = selected.iter().map(String::as_str).collect();
+                let passed: Vec<&str> = if round > 1 {
+                    r.criteria.iter().filter(|c| c.reviewed.is_none() && c.status == CriterionStatus::Pass).map(|c| c.id.as_str()).collect()
+                } else {
+                    vec![]
+                };
                 let decided: Vec<String> = r
                     .criteria
                     .iter()
                     .filter_map(|c| c.reviewed.as_ref().map(|how| format!("- {} ({how} by the user{})", c.id, c.review_note.as_ref().map(|n| format!(": {n}")).unwrap_or_default())))
                     .collect();
-                (round, ids.join(", "), decided)
+                (round, ids.join(", "), passed.join(", "), decided)
             });
             if ids.is_empty() {
                 return Ok(false);
@@ -956,6 +963,13 @@ impl Engine {
                  (contradicts the request, wrong maths, demands something no code can do). Say exactly what a human should check, or why it's wrong. \
                  Never mark a correct implementation `fail` because the criterion is wrong."
             );
+            if round > 1 && !passed.is_empty() {
+                ask.push_str(&format!(
+                    "\n\nThese criteria passed in an earlier round and are NOT being re-checked: {passed}. \
+                     Run the project's existing test suite once as a regression check. If it shows a regression related to one of them, \
+                     you may also return that criterion with `fail` and the evidence, so it goes back to the fix agent."
+                ));
+            }
             if !decided.is_empty() {
                 ask.push_str(&format!("\n\nAlready decided by the user — do not verify these:\n{}", decided.join("\n")));
             }
@@ -978,7 +992,7 @@ impl Engine {
             }
             let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
             let (failing, review) = self.update(&ctx.run, |r| {
-                apply_verdict(r, &res.structured);
+                apply_verdict(r, &res.structured, true);
                 stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
                 let failing: Vec<Criterion> = r.criteria.iter().filter(|c| c.status == CriterionStatus::Fail).cloned().collect();
                 let review = r.criteria.iter().filter(|c| c.status == CriterionStatus::NeedsReview).count();
@@ -1561,11 +1575,23 @@ fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Va
     problems
 }
 
-fn apply_verdict(r: &mut Run, out: &Option<Value>) {
+/// Ids of the criteria the tester must check this round: round 1 takes every criterion the user
+/// hasn't decided; later rounds only those not passing (fail, needs review, stray pending).
+fn select_for_round(criteria: &[Criterion], round: u32) -> Vec<String> {
+    criteria
+        .iter()
+        .filter(|c| c.reviewed.is_none() && (round <= 1 || c.status != CriterionStatus::Pass))
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+/// With `partial`, criteria that are not Pending (not selected this round) and have no verdict keep their status.
+fn apply_verdict(r: &mut Run, out: &Option<Value>, partial: bool) {
     let verdicts = out.as_ref().and_then(|o| o.get("criteria")).and_then(Value::as_array).cloned().unwrap_or_default();
     for c in r.criteria.iter_mut().filter(|c| c.reviewed.is_none()) {
         let v = verdicts.iter().find(|v| v.get("id").and_then(Value::as_str).is_some_and(|id| id.to_uppercase() == c.id));
         match v {
+            None if partial && c.status != CriterionStatus::Pending => {}
             None => {
                 c.status = CriterionStatus::Fail;
                 c.evidence = Some("no verdict returned by the verifier for this criterion".into());
@@ -1738,11 +1764,62 @@ mod tests {
             { "id": "AC-2", "status": "needs_review", "evidence": "check the UI" },
             { "id": "AC-3", "status": "fail", "evidence": "ignored: user waived it" }
         ]}));
-        apply_verdict(&mut r, &out);
+        apply_verdict(&mut r, &out, true);
         assert_eq!(r.criteria[0].status, CriterionStatus::Pass);
         assert_eq!(r.criteria[1].status, CriterionStatus::NeedsReview);
         assert_eq!(r.criteria[2].status, CriterionStatus::Waived);
         assert!(r.criteria[0].resolved() && !r.criteria[1].resolved() && r.criteria[2].resolved());
+    }
+
+    fn mixed() -> Vec<Criterion> {
+        vec![
+            crit("AC-1", CriterionStatus::Pass),
+            crit("AC-2", CriterionStatus::Fail),
+            crit("AC-3", CriterionStatus::NeedsReview),
+            crit("AC-4", CriterionStatus::Pending),
+            Criterion { status: CriterionStatus::Pass, reviewed: Some("confirmed".into()), ..Criterion::new("AC-5".into(), "t".into(), vec![]) },
+            Criterion { status: CriterionStatus::Waived, reviewed: Some("waived".into()), ..Criterion::new("AC-6".into(), "t".into(), vec![]) },
+        ]
+    }
+
+    #[test]
+    fn round_one_selects_all_undecided() {
+        assert_eq!(select_for_round(&mixed(), 1), ["AC-1", "AC-2", "AC-3", "AC-4"]);
+    }
+
+    #[test]
+    fn later_rounds_skip_passed_and_user_decided() {
+        for round in [2, 3] {
+            assert_eq!(select_for_round(&mixed(), round), ["AC-2", "AC-3", "AC-4"]);
+        }
+        let all_pass = vec![crit("AC-1", CriterionStatus::Pass)];
+        assert!(select_for_round(&all_pass, 2).is_empty());
+    }
+
+    #[test]
+    fn partial_verdict_keeps_unlisted_and_regression_reenters() {
+        let mut r = run();
+        r.criteria = mixed();
+        let selected = select_for_round(&r.criteria, 2);
+        for c in r.criteria.iter_mut().filter(|c| selected.contains(&c.id)) {
+            c.status = CriterionStatus::Pending;
+        }
+        r.criteria[0].evidence = Some("old evidence".into());
+        let out = Some(json!({ "criteria": [{ "id": "AC-2", "status": "pass", "evidence": "fixed" }] }));
+        apply_verdict(&mut r, &out, true);
+        assert_eq!((r.criteria[0].status, r.criteria[0].evidence.as_deref()), (CriterionStatus::Pass, Some("old evidence")));
+        assert_eq!(r.criteria[1].status, CriterionStatus::Pass);
+        // selected but unlisted -> fail
+        assert_eq!(r.criteria[2].status, CriterionStatus::Fail);
+        assert_eq!(r.criteria[3].status, CriterionStatus::Fail);
+        // user-decided untouched
+        assert_eq!((r.criteria[4].status, r.criteria[5].status), (CriterionStatus::Pass, CriterionStatus::Waived));
+
+        // regression: an earlier-passed criterion marked fail is picked up next round
+        let out = Some(json!({ "criteria": [{ "id": "AC-1", "status": "fail", "evidence": "suite broke" }] }));
+        apply_verdict(&mut r, &out, true);
+        assert_eq!((r.criteria[0].status, r.criteria[0].evidence.as_deref()), (CriterionStatus::Fail, Some("suite broke")));
+        assert!(select_for_round(&r.criteria, 3).contains(&"AC-1".to_string()));
     }
 
 }
