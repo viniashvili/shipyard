@@ -12,7 +12,8 @@ use serde_yaml::Value;
 use crate::frontmatter;
 use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir, slugify};
 use crate::models::{is_effort_level, validate_effort};
-use crate::types::{AgentDef, Layer, OutputKind, StageDef, StageType, WorkflowDef};
+use crate::projects;
+use crate::types::{AgentDef, Layer, OutputKind, Project, ProjectConfig, StageDef, StageType, WorkflowDef};
 
 const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
 
@@ -68,7 +69,63 @@ fn agent_from_markdown(src: &str, file: &Path, source: Layer) -> AgentDef {
         source,
         path: file.display().to_string(),
         overrides: vec![],
+        disabled: false,
     }
+}
+
+/// Drop agents whose name is in `disabled`. Order of the rest is unchanged.
+pub fn without_disabled(agents: IndexMap<String, AgentDef>, disabled: &[String]) -> IndexMap<String, AgentDef> {
+    agents.into_iter().filter(|(name, _)| !disabled.contains(name)).collect()
+}
+
+/// Set `disabled = true` on the listed names; every agent is kept.
+pub fn mark_disabled(mut agents: IndexMap<String, AgentDef>, disabled: &[String]) -> IndexMap<String, AgentDef> {
+    for a in agents.values_mut() {
+        a.disabled = disabled.contains(&a.name);
+    }
+    agents
+}
+
+/// Project-aware resolution: all layers minus the project's `disabledAgents`.
+pub fn load_project_agents(project: &Project) -> IndexMap<String, AgentDef> {
+    let cfg = projects::load_config(project);
+    without_disabled(load_agents(Some(&project.path)), cfg.disabled_agents())
+}
+
+/// First agent of the workflow (a stage's `agent`, then its `fixAgent`) that is disabled.
+pub fn workflow_disabled_agent(wf: &WorkflowDef, disabled: &[String]) -> Option<String> {
+    wf.stages
+        .iter()
+        .flat_map(|s| [s.agent.as_ref(), s.fix_agent.as_ref()])
+        .flatten()
+        .find(|a| disabled.contains(a))
+        .cloned()
+}
+
+/// Add or remove `name` in the project's `disabledAgents` and write config.yaml. Idempotent; disabling
+/// an unknown agent fails and leaves the config untouched. Returns the new list.
+pub fn set_agent_disabled(project: &Project, name: &str, disabled: bool) -> Result<Vec<String>> {
+    let raw = projects::read_config_raw(project);
+    let parsed: Value = serde_yaml::from_str(&raw).map_err(|e| anyhow!("invalid YAML in config.yaml: {e}"))?;
+    let cfg: ProjectConfig = match parsed {
+        Value::Null => ProjectConfig::default(),
+        v => serde_yaml::from_value(v).map_err(|e| anyhow!("invalid setting in config.yaml: {e}"))?,
+    };
+    let mut list: Vec<String> = cfg.disabled_agents().to_vec();
+    if disabled {
+        if !load_agents(Some(&project.path)).contains_key(name) {
+            bail!("no agent named \"{name}\"");
+        }
+        if !list.iter().any(|n| n == name) {
+            list.push(name.to_string());
+        }
+    } else {
+        list.retain(|n| n != name);
+    }
+    if list.as_slice() != cfg.disabled_agents() {
+        projects::save_config_raw(project, &projects::set_config_list(&raw, "disabledAgents", &list))?;
+    }
+    Ok(list)
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -320,5 +377,137 @@ mod tests {
         let agents = load_agents(None);
         assert!(!agents.is_empty());
         assert!(agents.values().all(|a| a.effort.is_none()));
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("shipyard-disable-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn names(m: &IndexMap<String, AgentDef>) -> Vec<String> {
+        m.keys().cloned().collect()
+    }
+
+    fn fake(name: &str, source: Layer) -> AgentDef {
+        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: "p".into(), source, path: String::new(), overrides: vec![], disabled: false }
+    }
+
+    fn project_at(dir: &Path) -> Project {
+        Project { id: "t".into(), name: "t".into(), path: dir.display().to_string(), added_at: String::new() }
+    }
+
+    fn disabled_in(p: &Project) -> Vec<String> {
+        projects::load_config(p).disabled_agents().to_vec()
+    }
+
+    #[test]
+    fn disabling_a_builtin_hides_only_it_and_enabling_restores_it() {
+        let dir = tmp("builtin");
+        let all = load_agents(Some(dir.to_str().unwrap()));
+        assert!(all.contains_key("reviewer"));
+        let off = without_disabled(all.clone(), &["reviewer".to_string()]);
+        assert!(!off.contains_key("reviewer"));
+        assert_eq!(off.len(), all.len() - 1);
+        for (n, a) in &off {
+            assert_eq!(a.prompt, all[n].prompt);
+            assert_eq!(a.source, all[n].source);
+        }
+        assert_eq!(names(&without_disabled(all.clone(), &[])), names(&all));
+        let back = without_disabled(all.clone(), &[]);
+        assert_eq!(back["reviewer"].source, all["reviewer"].source);
+        assert_eq!(back["reviewer"].prompt, all["reviewer"].prompt);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabling_project_and_global_agents() {
+        let dir = tmp("layers");
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::write(dir.join(".orchestrator/agents/zed.md"), "---\nname: zed\n---\nhi").unwrap();
+        let all = load_agents(Some(dir.to_str().unwrap()));
+        assert_eq!(all["zed"].source, Layer::Project);
+        assert!(!without_disabled(all, &["zed".to_string()]).contains_key("zed"));
+
+        let mut m = IndexMap::new();
+        m.insert("g".to_string(), fake("g", Layer::Global));
+        m.insert("b".to_string(), fake("b", Layer::Builtin));
+        let off = without_disabled(m, &["g".to_string()]);
+        assert_eq!(names(&off), ["b"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabling_an_overridden_builtin_hides_the_name_entirely() {
+        let dir = tmp("override");
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::write(dir.join(".orchestrator/agents/reviewer.md"), "---\nname: reviewer\n---\nmine").unwrap();
+        let all = load_agents(Some(dir.to_str().unwrap()));
+        assert_eq!(all["reviewer"].source, Layer::Project);
+        let off = without_disabled(all, &["reviewer".to_string()]);
+        assert!(!off.contains_key("reviewer"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mark_disabled_flags_only_listed_names() {
+        let mut m = IndexMap::new();
+        m.insert("a".to_string(), fake("a", Layer::Builtin));
+        m.insert("b".to_string(), fake("b", Layer::Builtin));
+        let m = mark_disabled(m, &["b".to_string(), "nope".to_string()]);
+        assert_eq!(m.len(), 2);
+        assert!(!m["a"].disabled && m["b"].disabled);
+    }
+
+    #[test]
+    fn workflow_disabled_agent_checks_agent_and_fix_agent() {
+        let wf = parse_workflow("name: w\nstages:\n  - id: a\n    type: agent\n    agent: architect\n  - id: b\n    type: agent\n    agent: engineer\n    fixAgent: reviewer\n").unwrap();
+        let def = WorkflowDef { name: wf.name, description: String::new(), stages: wf.stages, source: Layer::Builtin, path: String::new(), overrides: vec![], raw: String::new() };
+        assert_eq!(workflow_disabled_agent(&def, &[]), None);
+        assert_eq!(workflow_disabled_agent(&def, &["architect".to_string()]).as_deref(), Some("architect"));
+        assert_eq!(workflow_disabled_agent(&def, &["reviewer".to_string()]).as_deref(), Some("reviewer"));
+        assert_eq!(workflow_disabled_agent(&def, &["other".to_string()]), None);
+    }
+
+    #[test]
+    fn set_agent_disabled_writes_idempotently_and_keeps_the_rest() {
+        let dir = tmp("set");
+        fs::create_dir_all(dir.join(".orchestrator")).unwrap();
+        let cfg = dir.join(".orchestrator/config.yaml");
+        fs::write(&cfg, "# my note\nbudgetUsd: 5\n# disabledAgents: []\n").unwrap();
+        let p = project_at(&dir);
+
+        assert_eq!(set_agent_disabled(&p, "reviewer", true).unwrap(), ["reviewer"]);
+        assert_eq!(set_agent_disabled(&p, "reviewer", true).unwrap(), ["reviewer"]);
+        let text = fs::read_to_string(&cfg).unwrap();
+        assert!(text.contains("# my note") && text.contains("budgetUsd: 5") && text.contains("# disabledAgents: []"));
+        assert_eq!(text.matches("disabledAgents: [").count(), 2, "{text}");
+        assert_eq!(disabled_in(&p), ["reviewer"]);
+        assert!(!load_project_agents(&p).contains_key("reviewer"));
+
+        assert_eq!(set_agent_disabled(&p, "architect", true).unwrap(), ["reviewer", "architect"]);
+        assert_eq!(set_agent_disabled(&p, "reviewer", false).unwrap(), ["architect"]);
+        assert!(load_project_agents(&p).contains_key("reviewer"));
+
+        let before = fs::read(&cfg).unwrap();
+        assert_eq!(set_agent_disabled(&p, "reviewer", false).unwrap(), ["architect"]);
+        assert_eq!(fs::read(&cfg).unwrap(), before, "no-op must not rewrite");
+
+        let err = set_agent_disabled(&p, "ghost", true).unwrap_err().to_string();
+        assert_eq!(err, "no agent named \"ghost\"");
+        assert_eq!(fs::read(&cfg).unwrap(), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_agent_disabled_never_overwrites_a_broken_config() {
+        let dir = tmp("broken");
+        fs::create_dir_all(dir.join(".orchestrator")).unwrap();
+        let cfg = dir.join(".orchestrator/config.yaml");
+        fs::write(&cfg, "budgetUsd: [oops\n").unwrap();
+        assert!(set_agent_disabled(&project_at(&dir), "reviewer", true).is_err());
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "budgetUsd: [oops\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

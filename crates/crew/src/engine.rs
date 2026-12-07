@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
-use crate::library::{load_agents, load_workflows};
+use crate::library::{load_agents, load_workflows, without_disabled, workflow_disabled_agent};
 use crate::models::effective_effort;
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
@@ -129,6 +129,12 @@ impl Engine {
         let requested = workflow.filter(|w| !w.is_empty()).or(config.default_workflow.clone()).unwrap_or_else(|| "auto".into());
         if requested != "auto" && !load_workflows(Some(&project.path)).0.contains_key(&requested) {
             bail!("unknown workflow \"{requested}\"");
+        }
+        if requested != "auto"
+            && let Some(wf) = load_workflows(Some(&project.path)).0.get(&requested)
+            && let Some(a) = workflow_disabled_agent(wf, config.disabled_agents())
+        {
+            bail!("workflow \"{requested}\" uses disabled agent \"{a}\"");
         }
         let prompt = prompt.trim();
         if prompt.is_empty() {
@@ -515,7 +521,7 @@ impl Engine {
         let slots = Arc::new(Semaphore::new(config.max_parallel_agents.unwrap_or(3).max(1) as usize));
         Ok(Ctx {
             run_id: run_id.to_string(),
-            agents: load_agents(Some(&project.path)),
+            agents: without_disabled(load_agents(Some(&project.path)), config.disabled_agents()),
             workflows: load_workflows(Some(&project.path)).0,
             run,
             project,
@@ -628,13 +634,19 @@ impl Engine {
             }
             (r.requested_workflow.clone(), r.prompt.clone(), PathBuf::from(&r.worktree))
         };
+        let disabled = ctx.config.disabled_agents();
         let candidates: Vec<&WorkflowDef> = if requested == "auto" {
-            ctx.workflows.values().collect()
+            ctx.workflows.values().filter(|w| workflow_disabled_agent(w, disabled).is_none()).collect()
         } else {
-            vec![ctx.workflows.get(&requested).ok_or_else(|| StopRun(format!("workflow \"{requested}\" no longer exists")))?]
+            let wf = ctx.workflows.get(&requested).ok_or_else(|| StopRun(format!("workflow \"{requested}\" no longer exists")))?;
+            if let Some(a) = workflow_disabled_agent(wf, disabled) {
+                return Err(StopRun(format!("workflow \"{requested}\" uses disabled agent \"{a}\"")).into());
+            }
+            vec![wf]
         };
         if candidates.is_empty() {
-            return Err(StopRun("no workflows are defined".into()).into());
+            let msg = if ctx.workflows.is_empty() { "no workflows are defined" } else { "every workflow uses a disabled agent" };
+            return Err(StopRun(msg.into()).into());
         }
         let mut optional: Vec<String> = vec![];
         for s in candidates.iter().flat_map(|w| w.stages.iter()).filter(|s| s.is_optional()) {
@@ -689,7 +701,7 @@ impl Engine {
         }
         let out = res.structured.unwrap_or(Value::Null);
         let picked = out.get("workflow").and_then(Value::as_str).unwrap_or_default();
-        let chosen = ctx.workflows.get(picked).unwrap_or(candidates[0]);
+        let chosen = candidates.iter().find(|w| w.name == picked).copied().unwrap_or(candidates[0]);
         let allowed: HashSet<&str> = chosen.stages.iter().filter(|s| s.is_optional()).map(|s| s.id.as_str()).collect();
         let skip: Vec<String> = out
             .get("skipStages")
@@ -1324,7 +1336,7 @@ impl Engine {
     }
 
     async fn invoke(self: &Arc<Self>, ctx: &Arc<Ctx>, o: InvokeOpts) -> Result<AgentResult> {
-        let agent = ctx.agents.get(&o.agent).cloned().ok_or_else(|| anyhow!("agent \"{}\" is not defined", o.agent))?;
+        let agent = resolve_agent(&ctx.agents, ctx.config.disabled_agents(), &o.agent)?;
         if let Some((_, msg)) = self.stop_reason.lock().get(&ctx.run_id).cloned() {
             return Err(StopRun(msg).into());
         }
@@ -1705,6 +1717,14 @@ fn task_slug(s: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+/// Look up an agent for a stage; a disabled one is reported as such rather than as missing.
+fn resolve_agent(agents: &IndexMap<String, AgentDef>, disabled: &[String], name: &str) -> Result<AgentDef> {
+    if disabled.iter().any(|d| d == name) {
+        bail!("agent \"{name}\" is disabled for this project");
+    }
+    agents.get(name).cloned().ok_or_else(|| anyhow!("agent \"{name}\" is not defined"))
 }
 
 fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Value>, scope: Option<u32>) -> Vec<String> {
@@ -2103,7 +2123,7 @@ mod tests {
         assert_eq!(new_criteria(&r, 1), ["AC-2"]);
         let agents: IndexMap<String, AgentDef> = IndexMap::from([(
             "engineer".to_string(),
-            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] },
+            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![], disabled: false },
         )]);
         let task = |id: &str, deps: Vec<&str>, covers: Vec<&str>| json!({ "id": id, "title": id, "description": "d", "agent": "engineer", "dependsOn": deps, "covers": covers });
         let uncovered = Some(json!({ "tasks": [task("a", vec![], vec!["AC-1"])] }));
@@ -2247,4 +2267,29 @@ mod tests {
         assert_eq!(apply_criteria(&mut r, &eleven, 10).len(), 1, "more than 10 criteria are rejected");
     }
 
+    #[test]
+    fn resolve_agent_reports_disabled_missing_and_ok() {
+        let agents = IndexMap::from([(
+            "engineer".to_string(),
+            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![], disabled: false },
+        )]);
+        assert_eq!(resolve_agent(&agents, &[], "engineer").unwrap().name, "engineer");
+        let e = resolve_agent(&agents, &["engineer".to_string()], "engineer").unwrap_err().to_string();
+        assert_eq!(e, "agent \"engineer\" is disabled for this project");
+        let e = resolve_agent(&agents, &[], "ghost").unwrap_err().to_string();
+        assert_eq!(e, "agent \"ghost\" is not defined");
+    }
+
+    #[test]
+    fn apply_tasks_rejects_a_task_for_a_disabled_agent() {
+        let mut r = run();
+        let all = IndexMap::from([(
+            "engineer".to_string(),
+            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![], disabled: false },
+        )]);
+        let filtered = crate::library::without_disabled(all, &["engineer".to_string()]);
+        let out = Some(json!({ "tasks": [{ "id": "a", "title": "a", "description": "d", "agent": "engineer", "dependsOn": [] }] }));
+        let problems = apply_tasks(&mut r, &filtered, &out, None);
+        assert!(problems.iter().any(|p| p.contains("uses unknown agent \"engineer\"")), "{problems:?}");
+    }
 }

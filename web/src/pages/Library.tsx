@@ -53,10 +53,12 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
         <ul className="pick-list">
           {items.map((i) => (
             <li key={i.name}>
-              <button className={selected === i.name ? 'pick active' : 'pick'} onClick={() => setSelected(i.name)}>
+              <button className={`${selected === i.name ? 'pick active' : 'pick'}${projectId && (i as AgentDef).disabled ? ' disabled' : ''}`} onClick={() => setSelected(i.name)}>
                 {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'var(--accent-soft)', color: 'var(--run)' }}><Workflow size={13} /></span>}
                 <span className="pick-name">{i.name}</span>
-                <Badge value={i.source} />
+                {kind === 'agents' && projectId && (i as AgentDef).disabled
+                  ? <span className="pick-badges"><Badge value={i.source} /><Badge value="disabled" /></span>
+                  : <Badge value={i.source} />}
                 <span className="pick-desc">{i.description}</span>
               </button>
             </li>
@@ -73,7 +75,8 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
           <p className="muted">Select an item.</p>
         ) : kind === 'agents' ? (
           <AgentForm key={`${selected}-${current?.source}`} agent={current as AgentDef | undefined} projectId={projectId}
-            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
+            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }}
+            onToggled={() => lib.reload()} />
         ) : (
           <WorkflowForm key={`${selected}-${current?.source}`} workflow={current as WorkflowDef | undefined} projectId={projectId}
             onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
@@ -159,8 +162,8 @@ function EffortField({ model, custom, effort, note, onChange }: { model: string;
   );
 }
 
-function AgentForm({ agent, projectId, onSaved, onDeleted }: {
-  agent?: AgentDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void;
+function AgentForm({ agent, projectId, onSaved, onDeleted, onToggled }: {
+  agent?: AgentDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void; onToggled: () => void;
 }) {
   const [name, setName] = useState(agent?.name ?? '');
   const [description, setDescription] = useState(agent?.description ?? '');
@@ -191,11 +194,27 @@ function AgentForm({ agent, projectId, onSaved, onDeleted }: {
     onSaved(name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
   };
 
+  const canToggle = !!(projectId && agent);
+  const toggle = async () => {
+    await api('POST', `/projects/${projectId}/agents/${agent!.name}/${agent!.disabled ? 'enable' : 'disable'}`);
+    onToggled();
+  };
+
   return (
     <div className="stack">
-      <h2>{agent ? agent.name : 'New agent'}</h2>
+      <div className="row">
+        <h2>{agent ? agent.name : 'New agent'}</h2>
+        {canToggle && agent!.disabled && <Badge value="disabled" />}
+      </div>
+      {canToggle && agent!.disabled && (
+        <div className="note warn row" role="status">
+          <span>This agent is disabled for this project. It isn't offered to the lead or planner, can't be used in workflows, and isn't exported to <code>.claude/agents</code>. Runs whose workflow uses it will fail.</span>
+          <span className="spacer" />
+          <Action kind="primary" small onRun={toggle}>Enable</Action>
+        </div>
+      )}
       {agent && <SourceLine item={agent} />}
-      {agent?.source === 'builtin' && <p className="note info">Built-in agents can't be edited in place. Saving creates your own copy that overrides it.</p>}
+      {agent?.source === 'builtin' && <p className="note info">Built-in agents can't be edited in place. Saving creates your own copy that overrides it.{projectId && ' Use “Disable for this project” to turn it off instead.'}</p>}
       <div className="grid-2">
         <label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder="data-engineer" /></label>
         <ModelField model={model} custom={custom} onChange={changeModel} />
@@ -231,6 +250,9 @@ function AgentForm({ agent, projectId, onSaved, onDeleted }: {
       <div className="row wrap">
         <LayerPicker value={layer} onChange={setLayer} projectId={projectId} />
         <span className="spacer" />
+        {canToggle && (agent!.disabled
+          ? <Action kind="primary" onRun={toggle}>Enable</Action>
+          : <span title="Hides this agent in this project only. You can enable it again any time."><Action onRun={toggle}>{agent!.source === 'builtin' ? 'Disable for this project' : 'Disable'}</Action></span>)}
         {agent && agent.source !== 'builtin' && (agent.source === 'global' || projectId) && (
           <Action kind="danger" confirm={`Delete the ${agent.source} version of ${agent.name}?${agent.overrides.length ? ` The ${agent.overrides.at(-1)} version will be used again.` : ''}`}
             onRun={async () => { await api('DELETE', `/library/agents/${agent.name}?layer=${agent.source}${projectId ? `&project=${projectId}` : ''}`); onDeleted(); }}>
