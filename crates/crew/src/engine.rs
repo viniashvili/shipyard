@@ -1026,9 +1026,12 @@ impl Engine {
                 let st = stage_mut(r, &def.id);
                 let round = st.iterations.unwrap_or(0) + 1;
                 st.iterations = Some(round);
+                let already = std::mem::take(&mut st.partial_verdicts);
                 // The user's review decisions stick. Round 1 checks everything else; later rounds
                 // only re-check what is not passing, so earlier passes keep their status and evidence.
-                let selected = select_for_round(&r.criteria, round);
+                let mut selected = select_for_round(&r.criteria, round);
+                // Resuming after a tester crashed: keep the verdicts the other testers already gave.
+                selected.retain(|id| !already.contains(id));
                 for c in r.criteria.iter_mut().filter(|c| selected.contains(&c.id)) {
                     c.status = CriterionStatus::Pending;
                 }
@@ -1176,16 +1179,36 @@ impl Engine {
         });
         let results = futures_util::future::join_all(runs).await;
         let (mut verdicts, mut summaries) = (vec![], vec![]);
+        let mut failure: Option<anyhow::Error> = None;
         for (i, res) in results.into_iter().enumerate() {
-            let res = res?;
-            if !res.ok {
-                bail!("{checker}{} failed: {}", if k > 1 { format!(" (tester {})", i + 1) } else { String::new() }, res.error.unwrap_or_default());
-            }
+            let res = match res {
+                Ok(r) if r.ok => r,
+                Ok(r) => {
+                    failure.get_or_insert(anyhow!("{checker}{} failed: {}", if k > 1 { format!(" (tester {})", i + 1) } else { String::new() }, r.error.unwrap_or_default()));
+                    continue;
+                }
+                Err(e) => {
+                    failure.get_or_insert(e);
+                    continue;
+                }
+            };
             if let Some(list) = res.structured.as_ref().and_then(|o| o.get("criteria")).and_then(Value::as_array) {
                 verdicts.extend(list.iter().cloned());
             }
             let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
             summaries.push(if k > 1 { format!("Tester {}: {summary}", i + 1) } else { summary });
+        }
+        if let Some(e) = failure {
+            // Keep what the testers that finished found, so a resume only re-checks the rest.
+            let saved = self.update(&ctx.run, |r| {
+                let ids = apply_verdicts_for(r, &verdicts);
+                stage_mut(r, &def.id).partial_verdicts = ids.clone();
+                ids.len()
+            });
+            if saved > 0 {
+                self.info(&ctx.run_id, format!("Kept {saved} verdicts from the testers that finished; resuming will only re-check the rest."));
+            }
+            return Err(e);
         }
         Ok((Some(serde_json::json!({ "criteria": verdicts })), summaries.join("\n\n")))
     }
@@ -1490,7 +1513,7 @@ fn sync_stages(r: &mut Run, wf: &WorkflowDef) {
 }
 
 fn new_stage(def: &StageDef, status: StageStatus) -> StageState {
-    StageState { id: def.id.clone(), kind: def.kind, agent: def.agent.clone(), status, started_at: None, ended_at: None, error: None, feedback: vec![], iterations: None, summary: None, awaiting_since: None }
+    StageState { id: def.id.clone(), kind: def.kind, agent: def.agent.clone(), status, started_at: None, ended_at: None, error: None, feedback: vec![], iterations: None, summary: None, awaiting_since: None, partial_verdicts: vec![] }
 }
 
 /// The follow-up number encoded in a stage id like `follow-up-2-build`.
@@ -1835,6 +1858,20 @@ fn tester_groups(ids: &[String], from: usize) -> Vec<Vec<String>> {
     ids.chunks(size).map(|c| c.to_vec()).collect()
 }
 
+/// Apply only the verdicts given (no "missing verdict" failures); returns the ids that got one.
+fn apply_verdicts_for(r: &mut Run, verdicts: &[Value]) -> Vec<String> {
+    let given: Vec<String> = verdicts.iter().filter_map(|v| v.get("id").and_then(Value::as_str)).map(str::to_uppercase).collect();
+    let mut only = r.clone();
+    only.criteria.retain(|c| given.contains(&c.id));
+    apply_verdict(&mut only, &Some(serde_json::json!({ "criteria": verdicts })), false);
+    for c in only.criteria {
+        if let Some(slot) = r.criteria.iter_mut().find(|x| x.id == c.id) {
+            *slot = c;
+        }
+    }
+    r.criteria.iter().filter(|c| given.contains(&c.id) && c.reviewed.is_none()).map(|c| c.id.clone()).collect()
+}
+
 /// The agent process was terminated by a signal (SIGTERM/SIGKILL), not by its own failure.
 fn killed_by_signal(res: &AgentResult) -> bool {
     res.error.as_deref().is_some_and(|e| e.starts_with("claude exited with code 143") || e.starts_with("claude exited with code 137"))
@@ -2153,6 +2190,18 @@ mod tests {
         assert_eq!(g.len(), 3);
         assert_eq!(g.iter().map(Vec::len).sum::<usize>(), 26);
         assert_eq!(tester_groups(&ids(40), 0).len(), 1);
+    }
+
+
+    #[test]
+    fn crashed_tester_keeps_other_testers_verdicts() {
+        let mut r = run();
+        r.criteria = vec![crit("AC-1", CriterionStatus::Pending), crit("AC-2", CriterionStatus::Pending), crit("AC-3", CriterionStatus::Pending)];
+        let ids = apply_verdicts_for(&mut r, &[json!({ "id": "AC-1", "status": "pass", "evidence": "ok" }), json!({ "id": "AC-2", "status": "fail", "evidence": "x" })]);
+        assert_eq!(ids, vec!["AC-1", "AC-2"]);
+        assert_eq!(r.criteria[0].status, CriterionStatus::Pass);
+        assert_eq!(r.criteria[1].status, CriterionStatus::Fail);
+        assert_eq!(r.criteria[2].status, CriterionStatus::Pending, "no verdict from the crashed tester: untouched");
     }
 
 }

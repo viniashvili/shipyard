@@ -252,6 +252,10 @@ pub struct StageState {
     /// When the stage started waiting for the user (approval or review); None while agents work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting_since: Option<String>,
+    /// Criteria that already got a verdict in an interrupted verification attempt; the next
+    /// attempt skips them instead of starting over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial_verdicts: Vec<String>,
     #[serde(default)]
     pub feedback: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
