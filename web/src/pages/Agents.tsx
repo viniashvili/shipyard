@@ -6,6 +6,7 @@ import { AgentIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
+import { modelLabel } from '../models.ts';
 import type { Invocation } from '../types.ts';
 
 const stageName = (id: string) => {
@@ -107,7 +108,7 @@ function AgentRow({ row, action, showProject }: { row: Row; action: string; show
       >
         <AgentIcon name={inv.agent} size="lg" />
         <div className="agent-main">
-          <div className="agent-name">{inv.agent} <span className="mono small muted">{inv.model}{inv.effort ? ` · ${inv.effort}` : ''}</span></div>
+          <div className="agent-name">{inv.agent} <span className="mono small muted">{modelLabel(inv.model)}{inv.effort ? ` · ${inv.effort}` : ''}</span></div>
           <div className="sub agent-action">{action}</div>
           <div className="sub agent-where">{showProject && `${project} · `}{firstLine(run.prompt)} · {where}</div>
         </div>

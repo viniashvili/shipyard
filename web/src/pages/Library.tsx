@@ -4,7 +4,7 @@ import { api, useFetch, type AgentDef, type Library, type WorkflowDef } from '..
 import { Action, Badge, ErrorNote, Tabs } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
 import { Topbar } from '../App.tsx';
-import { CUSTOM, EFFORT_LEVELS, type Effort, MODELS, effortsFor, modelInfo, modelLabel } from '../models.ts';
+import { CUSTOM, defaultEffortLabel, resolveModel, EFFORT_LEVELS, type Effort, MODELS, effortsFor, modelInfo, modelLabel } from '../models.ts';
 
 export function LibraryPage() {
   const [tab, setTab] = useState<'agents' | 'workflows'>('agents');
@@ -113,15 +113,14 @@ function ModelField({ model, custom, onChange }: { model: string; custom: boolea
     <label className="field">
       <span>Model</span>
       <select
-        value={custom ? CUSTOM : model}
+        value={custom ? CUSTOM : resolveModel(model)}
         aria-describedby="model-hint"
         onChange={(e) => {
           if (e.target.value === CUSTOM) { onChange(model, true); setTimeout(() => input.current?.focus(), 0); }
           else onChange(e.target.value, false);
         }}
       >
-        <optgroup label="Models">{MODELS.filter((m) => m.kind === 'model').map(option)}</optgroup>
-        <optgroup label="Latest aliases">{MODELS.filter((m) => m.kind === 'alias').map(option)}</optgroup>
+        {MODELS.map(option)}
         <option value={CUSTOM}>Custom…</option>
       </select>
       {custom && (
@@ -138,22 +137,22 @@ function EffortField({ model, custom, effort, note, onChange }: { model: string;
   const info = custom ? undefined : modelInfo(model);
   const supported = effortsFor(custom ? undefined : model);
   const missing = EFFORT_LEVELS.filter((l) => !supported.includes(l));
-  let hint = 'Default leaves effort unset, so the CLI picks.';
-  if (!info) hint = 'Custom model: all levels allowed; the CLI decides.';
+  let hint = '';
+  if (!info) hint = 'Custom model: all levels allowed; the CLI decides. Default leaves effort unset.';
   else if (supported.length === 0) hint = `${info.label} doesn't support effort. The setting is ignored.`;
-  else if (missing.length) hint = `${info.label} doesn't support: ${missing.join(', ')}.`;
-  else hint = `${info.label} supports all effort levels.`;
+  else if (missing.length) hint = `${info.label} doesn't support: ${missing.join(', ')}. Default leaves effort unset.`;
+  else hint = `${info.label} supports all effort levels. Default leaves effort unset.`;
   return (
     <>
       <label className="field">
         <span>Effort <small>(how hard the agent thinks)</small></span>
         <select value={effort} disabled={supported.length === 0} aria-describedby="effort-hint" onChange={(e) => onChange(e.target.value)}>
-          <option value="">Default</option>
+          <option value="">{defaultEffortLabel(custom ? undefined : model)}</option>
           {EFFORT_LEVELS.map((l) => <option key={l} value={l} disabled={!supported.includes(l) && l !== effort}>{l}</option>)}
         </select>
       </label>
       <div>
-        <p id="effort-hint" className="hint">{hint} Default leaves effort unset, so the CLI picks.</p>
+        <p id="effort-hint" className="hint">{hint}</p>
         {note && <p role="status" className="hint">{note}</p>}
       </div>
     </>

@@ -10,22 +10,35 @@ export interface ModelInfo {
   id: string;
   label: string;
   hint: string;
-  kind: 'model' | 'alias';
   efforts: Effort[];
+  /** Level Claude Code uses when effort is unset; absent when not documented. */
+  defaultEffort?: Effort;
 }
 
 export const MODELS: ModelInfo[] = [
-  { id: 'claude-fable-5-1', label: 'Fable 5.1', hint: 'most capable', kind: 'model', efforts: ALL },
-  { id: 'claude-opus-5-5', label: 'Opus 5.5', hint: 'strong all-rounder', kind: 'model', efforts: ALL },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', hint: 'balanced', kind: 'model', efforts: ALL },
-  { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', hint: 'fastest and cheapest', kind: 'model', efforts: [] },
-  { id: 'opus', label: 'Opus', hint: 'latest alias · strong all-rounder', kind: 'alias', efforts: ALL },
-  { id: 'sonnet', label: 'Sonnet', hint: 'latest alias · balanced', kind: 'alias', efforts: ALL },
-  { id: 'haiku', label: 'Haiku', hint: 'latest alias · fastest and cheapest', kind: 'alias', efforts: [] },
+  { id: 'claude-fable-5-1', label: 'Fable 5.1', hint: 'most capable', efforts: ALL },
+  { id: 'claude-opus-5-5', label: 'Opus 5.5', hint: 'strong all-rounder', efforts: ALL, defaultEffort: 'medium' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', hint: 'balanced', efforts: ALL, defaultEffort: 'medium' },
+  { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5', hint: 'fastest and cheapest', efforts: [] },
 ];
 
 /** Select value only, never saved. */
 export const CUSTOM = '__custom__';
-export const modelInfo = (id?: string) => MODELS.find((m) => m.id === id);
+/** Short CLI aliases map to the model they resolve to. They are not listed as options. */
+export const ALIASES: Record<string, string> = {
+  opus: 'claude-opus-5-5',
+  sonnet: 'claude-sonnet-5-5',
+  haiku: 'claude-haiku-4-5-20251001',
+};
+export const resolveModel = (id?: string) => (id && ALIASES[id]) || id;
+export const modelInfo = (id?: string) => { const r = resolveModel(id); return MODELS.find((m) => m.id === r); };
+export const defaultEffortFor = (id?: string): Effort | undefined => modelInfo(id)?.defaultEffort;
+/** Label for the unset effort option. Never guesses a level. */
+export const defaultEffortLabel = (id?: string): string => {
+  const info = modelInfo(id);
+  if (info && info.efforts.length === 0) return 'Default (not supported by this model)';
+  const d = defaultEffortFor(id);
+  return d ? `Default (${d})` : 'Default (set by Claude Code)';
+};
 export const effortsFor = (id?: string): Effort[] => modelInfo(id)?.efforts ?? EFFORT_LEVELS;
 export const modelLabel = (id?: string) => modelInfo(id)?.label ?? id ?? '';
