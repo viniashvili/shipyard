@@ -26,6 +26,10 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
     let store = Arc::new(Store::new());
     store.load();
     let engine = Engine::new(store);
+    {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.prune_merged_worktrees().await });
+    }
     let chats = ChatManager::new(engine.clone(), listener.local_addr()?.port());
     chats.load();
     let app = api::router(AppState { engine: engine.clone(), chats, desktop });

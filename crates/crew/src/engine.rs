@@ -436,6 +436,8 @@ impl Engine {
         let run = self.store.get(run_id)?;
         self.update(&run, |r| r.merged = Some(true));
         self.info(run_id, format!("Merged {} into {}.{}", snap.branch, snap.base_branch, if stashed && note.is_none() { " Your uncommitted changes were set aside and restored." } else { "" }));
+        // The work is in the base branch now: free the run's project copy (it's recreated for follow-ups).
+        git::remove_worktree(repo, Path::new(&snap.worktree)).await;
         if let Some(n) = &note {
             self.store.log(run_id, None, LogKind::Error, n.clone());
         }
@@ -523,6 +525,12 @@ impl Engine {
 
     async fn execute_inner(self: &Arc<Self>, run_id: &str, run: SharedRun, token: CancellationToken) -> Result<()> {
         let ctx = Arc::new(self.context(run_id, run, token)?);
+        // A merged run's project copy is freed; recreate it from the run's branch to keep working.
+        let (worktree, branch) = { let r = ctx.run.lock(); (PathBuf::from(&r.worktree), r.branch.clone()) };
+        if !worktree.exists() {
+            git::add_worktree(Path::new(&ctx.project.path), &worktree, &branch, &branch).await?;
+            self.info(run_id, "Recreated this run's project copy from its branch.");
+        }
         self.triage(&ctx).await?;
         let wf_name = ctx.run.lock().workflow.clone();
         let wf = ctx.workflows.get(&wf_name).cloned().ok_or_else(|| StopRun(format!("workflow \"{wf_name}\" no longer exists")))?;
@@ -549,6 +557,7 @@ impl Engine {
             self.update(&ctx.run, |r| {
                 let st = stage_mut(r, &def.id);
                 st.status = StageStatus::Running;
+                st.awaiting_since = None;
                 st.started_at = Some(now());
                 st.error = None;
             });
@@ -574,7 +583,9 @@ impl Engine {
             }
             if def.approval == Some(true) || needs_review {
                 self.update(&ctx.run, |r| {
-                    stage_mut(r, &def.id).status = StageStatus::AwaitingApproval;
+                    let st = stage_mut(r, &def.id);
+                    st.status = StageStatus::AwaitingApproval;
+                    st.awaiting_since = Some(now());
                     r.status = RunStatus::AwaitingApproval;
                 });
                 if !needs_review {
@@ -1027,7 +1038,7 @@ impl Engine {
                 return Ok(false);
             }
             let mut ask = format!(
-                "# Verification round {round} of {max}\nReturn a verdict for **every** one of these acceptance criteria: {ids}.\n\
+                "# Verification round {round} of {max}\nReturn a verdict for **every** one of these acceptance criteria: {{IDS}}.\n\
                  - `pass` / `fail`: only with evidence you produced (a command and its output, a test, a screenshot you looked at).\n\
                  - `needs_review`: you could not verify it automatically, or the criterion itself is wrong or impossible \
                  (contradicts the request, wrong maths, demands something no code can do). Say exactly what a human should check, or why it's wrong. \
@@ -1043,26 +1054,11 @@ impl Engine {
             if !decided.is_empty() {
                 ask.push_str(&format!("\n\nAlready decided by the user — do not verify these:\n{}", decided.join("\n")));
             }
-            let res = self
-                .invoke(
-                    ctx,
-                    InvokeOpts {
-                        agent: checker.clone(),
-                        stage_id: def.id.clone(),
-                        task_id: None,
-                        label: format!("verify #{round}"),
-                        cwd: worktree.clone(),
-                        schema: Some(schemas::verdict()),
-                        prompt: self.stage_prompt(ctx, Some(def), vec![ask]),
-                    },
-                )
-                .await?;
-            if !res.ok {
-                bail!("{checker} failed: {}", res.error.unwrap_or_default());
-            }
-            let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
+            let id_list: Vec<String> = ids.split(", ").map(String::from).collect();
+            let groups = tester_groups(&id_list, ctx.config.parallel_verify_from.unwrap_or(8) as usize);
+            let (structured, summary) = self.run_testers(ctx, def, round, &checker, &worktree, &ask, &groups).await?;
             let (mut failing, mut review) = self.update(&ctx.run, |r| {
-                apply_verdict(r, &res.structured, true);
+                apply_verdict(r, &structured, true);
                 stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
                 failing_and_review(r)
             });
@@ -1123,6 +1119,69 @@ impl Engine {
         }
     }
 
+    /// Run the tester (or several in parallel, one per group of criteria) and merge their verdicts.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_testers(
+        self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef, round: u32, checker: &str, worktree: &Path, ask: &str, groups: &[Vec<String>],
+    ) -> Result<(Option<Value>, String)> {
+        let k = groups.len();
+        if k > 1 {
+            self.info(&ctx.run_id, format!("Verifying {} criteria with {k} testers in parallel.", groups.iter().map(Vec::len).sum::<usize>()));
+        }
+        let runs = groups.iter().enumerate().map(|(i, group)| {
+            let n = i + 1;
+            let mut prompt = ask.replace("{IDS}", &group.join(", "));
+            if k > 1 {
+                let base = 4400 + 100 * n;
+                prompt.push_str(&format!(
+                    "\n\n# You are tester {n} of {k}\nOther testers are checking the other criteria in this same worktree at the same time. \
+                     Return verdicts only for: {}. To avoid clashing with them: if you start servers use ports {base}–{}, use your own temp \
+                     directories, give any new test files a `-t{n}` suffix, write your report to `test-report-{n}.md` instead of test-report.md, \
+                     and don't edit files you didn't create.",
+                    group.join(", "),
+                    base + 9
+                ));
+            }
+            let label = if k > 1 { format!("verify #{round} · tester {n}/{k}") } else { format!("verify #{round}") };
+            let opts = InvokeOpts {
+                agent: checker.to_string(),
+                stage_id: def.id.clone(),
+                task_id: None,
+                label,
+                cwd: worktree.to_path_buf(),
+                schema: Some(schemas::verdict()),
+                prompt: self.stage_prompt(ctx, Some(def), vec![prompt]),
+            };
+            async move { self.invoke(ctx, opts).await }
+        });
+        let results = futures_util::future::join_all(runs).await;
+        let (mut verdicts, mut summaries) = (vec![], vec![]);
+        for (i, res) in results.into_iter().enumerate() {
+            let res = res?;
+            if !res.ok {
+                bail!("{checker}{} failed: {}", if k > 1 { format!(" (tester {})", i + 1) } else { String::new() }, res.error.unwrap_or_default());
+            }
+            if let Some(list) = res.structured.as_ref().and_then(|o| o.get("criteria")).and_then(Value::as_array) {
+                verdicts.extend(list.iter().cloned());
+            }
+            let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
+            summaries.push(if k > 1 { format!("Tester {}: {summary}", i + 1) } else { summary });
+        }
+        Ok((Some(serde_json::json!({ "criteria": verdicts })), summaries.join("\n\n")))
+    }
+
+    /// Free the project copies of merged runs that aren't running (branches and history stay).
+    pub async fn prune_merged_worktrees(&self) {
+        for run in self.store.list(None) {
+            if run.merged != Some(true) || self.active.lock().contains(&run.id) || !Path::new(&run.worktree).exists() {
+                continue;
+            }
+            if let Ok(project) = get_project(&run.project_id) {
+                git::remove_worktree(Path::new(&project.path), Path::new(&run.worktree)).await;
+            }
+        }
+    }
+
     /// Second look at criteria the tester marked `needs_review`: it gets its own evidence back and must
     /// either check them for real or name the concrete thing that makes that impossible here.
     /// Returns the new (failing, needs-review) counts, or None if the re-check itself didn't produce verdicts.
@@ -1132,9 +1191,13 @@ impl Engine {
             .lock()
             .criteria
             .iter()
-            .filter(|c| c.status == CriterionStatus::NeedsReview)
+            .filter(|c| c.status == CriterionStatus::NeedsReview && c.review_reason.as_deref().is_none_or(|r| r == "not_run"))
             .map(|c| format!("## {}: {}\nYour note: {}", c.id, c.text, c.evidence.as_deref().unwrap_or("(none)")))
             .collect();
+        if open.is_empty() {
+            // Everything left genuinely needs a person or is a wrong criterion: nothing to gain from a re-check.
+            return Ok(None);
+        }
         self.info(&ctx.run_id, format!("Re-checking {} criteria marked \"needs review\" before asking you.", open.len()));
         let ask = format!(
             "# Re-check before asking the user (round {round})\n\
@@ -1342,6 +1405,7 @@ impl Engine {
             cancel,
             on_activity,
             on_spawn,
+            env: vec![("CARGO_TARGET_DIR".into(), shared_cargo_target(&ctx.project.id).display().to_string())],
         })
         .await;
         drop(global_permit);
@@ -1406,7 +1470,7 @@ fn sync_stages(r: &mut Run, wf: &WorkflowDef) {
 }
 
 fn new_stage(def: &StageDef, status: StageStatus) -> StageState {
-    StageState { id: def.id.clone(), kind: def.kind, agent: def.agent.clone(), status, started_at: None, ended_at: None, error: None, feedback: vec![], iterations: None, summary: None }
+    StageState { id: def.id.clone(), kind: def.kind, agent: def.agent.clone(), status, started_at: None, ended_at: None, error: None, feedback: vec![], iterations: None, summary: None, awaiting_since: None }
 }
 
 /// The follow-up number encoded in a stage id like `follow-up-2-build`.
@@ -1734,9 +1798,26 @@ fn apply_verdict(r: &mut Run, out: &Option<Value>, partial: bool) {
                     _ => CriterionStatus::Fail,
                 };
                 c.evidence = v.get("evidence").and_then(Value::as_str).map(String::from);
+                c.review_reason = (c.status == CriterionStatus::NeedsReview).then(|| v.get("reason").and_then(Value::as_str).map(String::from)).flatten();
             }
         }
     }
+}
+
+/// Split criteria between parallel testers: one tester below `from` criteria, otherwise 2–3
+/// testers with contiguous groups (specs list related criteria together).
+fn tester_groups(ids: &[String], from: usize) -> Vec<Vec<String>> {
+    if from == 0 || ids.len() < from.max(2) {
+        return vec![ids.to_vec()];
+    }
+    let k = ids.len().div_ceil(6).clamp(2, 3);
+    let size = ids.len().div_ceil(k);
+    ids.chunks(size).map(|c| c.to_vec()).collect()
+}
+
+/// One Rust build cache per project, shared by every agent's worktree, so builds aren't repeated per run.
+fn shared_cargo_target(project_id: &str) -> PathBuf {
+    crate::paths::orch_home().join("cache").join(project_id).join("cargo-target")
 }
 
 #[cfg(test)]
@@ -1951,6 +2032,18 @@ mod tests {
         apply_verdict(&mut r, &out, true);
         assert_eq!((r.criteria[0].status, r.criteria[0].evidence.as_deref()), (CriterionStatus::Fail, Some("suite broke")));
         assert!(select_for_round(&r.criteria, 3).contains(&"AC-1".to_string()));
+    }
+
+
+    #[test]
+    fn tester_groups_split_only_big_verifications() {
+        let ids = |n: usize| (1..=n).map(|i| format!("AC-{i}")).collect::<Vec<_>>();
+        assert_eq!(tester_groups(&ids(7), 8).len(), 1);
+        assert_eq!(tester_groups(&ids(8), 8).len(), 2);
+        let g = tester_groups(&ids(26), 8);
+        assert_eq!(g.len(), 3);
+        assert_eq!(g.iter().map(Vec::len).sum::<usize>(), 26);
+        assert_eq!(tester_groups(&ids(40), 0).len(), 1);
     }
 
 }

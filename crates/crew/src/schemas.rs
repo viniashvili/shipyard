@@ -88,7 +88,12 @@ pub fn verdict() -> Value {
                             "enum": ["pass", "fail", "needs_review"],
                             "description": "pass/fail only with evidence you produced; needs_review when you cannot verify it automatically or the criterion itself is wrong"
                         },
-                        "evidence": { "type": "string", "description": "pass/fail: command run + relevant output, or test name. needs_review: exactly what a human should check, or why the criterion is wrong" }
+                        "evidence": { "type": "string", "description": "pass/fail: command run + relevant output, or test name. needs_review: exactly what a human should check, or why the criterion is wrong" },
+                        "reason": {
+                            "type": "string",
+                            "enum": ["not_run", "needs_human", "criterion_wrong"],
+                            "description": "Only for needs_review: not_run = you didn't manage to run the check here; needs_human = it needs a device, credentials, a paid service or human taste; criterion_wrong = the criterion itself is wrong"
+                        }
                     },
                     "required": ["id", "status", "evidence"]
                 }

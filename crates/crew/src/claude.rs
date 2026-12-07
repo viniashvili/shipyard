@@ -36,6 +36,8 @@ pub struct AgentCall {
     pub cancel: CancellationToken,
     pub on_activity: ActivityFn,
     pub on_spawn: Arc<dyn Fn(u32) + Send + Sync>,
+    /// Extra environment for the agent (e.g. a shared build cache).
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -148,6 +150,7 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
         .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
         // Agents and the chat lead must not write the user's personal Claude Code memory.
         .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+        .envs(call.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

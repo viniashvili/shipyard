@@ -243,7 +243,15 @@ function StageBlock({ run, st, def, files, events, onOpen }: {
         </div>
         <span className="aside">
           {isVerify && st.iterations ? <span>round {st.iterations}{def?.maxIterations ? ` of ${def.maxIterations}` : ''}</span> : null}
-          {st.startedAt && <span>{duration(st.startedAt, st.endedAt)}</span>}
+          {st.startedAt && (
+            // Agents' working time only; the wait for you is shown separately.
+            <span title="Time the agents spent on this stage">{duration(st.startedAt, st.awaitingSince ?? st.endedAt)}</span>
+          )}
+          {awaiting && st.awaitingSince && (
+            <span title={new Date(st.awaitingSince).toLocaleString()}>
+              waiting for you since {new Date(st.awaitingSince).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}
+            </span>
+          )}
           <span className={`row c-${toneOf(st.status)}`} style={{ gap: 6, fontWeight: 550 }}>
             <StatusIcon status={st.status} size={14} />
             {awaiting ? <span className="badge tone-warn">Inspection</span> : title(st.status)}
@@ -397,6 +405,7 @@ function Workers({ run, st, events }: { run: Run; st: StageState; events: LogEve
 }
 
 const REVIEW_TAG: Record<string, string> = { needs_review: 'needs your review', fail: 'failing', waived: 'waived by you' };
+const REASON_TAG: Record<string, string> = { not_run: 'tester couldn\u2019t run the check', needs_human: 'needs a person to check', criterion_wrong: 'criterion looks wrong' };
 
 function Criteria({ run }: { run: Run }) {
   const passed = run.criteria.filter(resolved).length;
@@ -416,7 +425,11 @@ function Criteria({ run }: { run: Run }) {
             <span className="ico"><StatusIcon status={c.status} size={17} /></span>
             <div className="text">
               {c.text}<span className="tag">{c.id}</span>
-              {REVIEW_TAG[c.status] && <span className={`tag c-${c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>{REVIEW_TAG[c.status]}</span>}
+              {REVIEW_TAG[c.status] && (
+                <span className={`tag c-${c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>
+                  {c.status === 'needs_review' && c.reviewReason ? REASON_TAG[c.reviewReason] : REVIEW_TAG[c.status]}
+                </span>
+              )}
               {c.reviewed === 'confirmed' && <span className="tag c-green">confirmed by you</span>}
             </div>
             <span className="right">{c.coveredBy.join(', ')}</span>

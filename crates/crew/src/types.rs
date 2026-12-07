@@ -109,6 +109,8 @@ pub struct ProjectConfig {
     pub models: Option<IndexMap<String, String>>,
     pub budget_usd: Option<f64>,
     pub max_parallel_agents: Option<u32>,
+    /// Split verification across parallel testers from this many criteria (default 8; 0 = never).
+    pub parallel_verify_from: Option<u32>,
     /// Passed to `claude --setting-sources`. Default "project".
     pub setting_sources: Option<String>,
     pub permission_mode: Option<String>,
@@ -165,11 +167,14 @@ pub struct Criterion {
     pub reviewed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_note: Option<String>,
+    /// Why the tester marked it needs_review: "not_run", "needs_human" or "criterion_wrong".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_reason: Option<String>,
 }
 
 impl Criterion {
     pub fn new(id: String, text: String, covered_by: Vec<String>) -> Self {
-        Self { id, text, status: CriterionStatus::Pending, evidence: None, covered_by, reviewed: None, review_note: None }
+        Self { id, text, status: CriterionStatus::Pending, evidence: None, covered_by, reviewed: None, review_note: None, review_reason: None }
     }
 
     /// Counts toward completion: verified, confirmed by the user, or waived by the user.
@@ -240,6 +245,9 @@ pub struct StageState {
     pub ended_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When the stage started waiting for the user (approval or review); None while agents work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_since: Option<String>,
     #[serde(default)]
     pub feedback: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

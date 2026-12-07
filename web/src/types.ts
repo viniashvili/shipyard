@@ -74,6 +74,8 @@ export interface Criterion {
   /** Set when you decided it during review; reviewed criteria aren't re-verified. */
   reviewed?: 'confirmed' | 'waived';
   reviewNote?: string;
+  /** Why the tester wants a person: not_run, needs_human or criterion_wrong. */
+  reviewReason?: 'not_run' | 'needs_human' | 'criterion_wrong';
 }
 
 /** Passed, confirmed by you, or waived by you. */
@@ -97,6 +99,8 @@ export interface Task {
 
 export interface StageState {
   id: string;
+  /** When it started waiting for you (approval or review). */
+  awaitingSince?: string;
   type: StageDef['type'];
   agent?: string;
   status: 'pending' | 'running' | 'awaiting_approval' | 'done' | 'failed' | 'skipped';

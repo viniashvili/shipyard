@@ -16,7 +16,9 @@ For **each** acceptance criterion:
    - `needs_review`: either you genuinely cannot verify it here (e.g. it needs a physical device, an account, a human
      judgement like "looks good"), or **the criterion itself is wrong**: it contradicts the request, its maths is wrong,
      or no correct code could satisfy it (e.g. exact equality on floating-point results). Evidence: exactly what a human
-     should check, or why the criterion is wrong and what the correct expectation is. The user decides these.
+     should check, or why the criterion is wrong and what the correct expectation is. Also give the `reason`:
+     `needs_human` (device, credentials, paid service, taste), `criterion_wrong`, or `not_run` (you didn't manage to run
+     the check here — expect to be asked to try again). The user decides these.
 
 Rules:
 - Never mark a criterion `pass` because the code "looks right". Run something.
