@@ -17,5 +17,6 @@ pub mod paths;
 pub mod projects;
 pub mod schemas;
 pub mod server;
+pub mod settings;
 pub mod store;
 pub mod types;
