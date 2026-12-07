@@ -65,9 +65,47 @@ pub async fn head_commit(dir: &Path) -> Result<String> {
     out(dir, &["rev-parse", "HEAD"]).await
 }
 
+/// The user's own changes: tracked and untracked, ignoring Shipyard's `.orchestrator` folder.
+const USER_FILES: [&str; 3] = ["--", ".", ":(exclude).orchestrator"];
+
 /// Dirty means tracked/untracked changes, ignoring the orchestrator's own folder.
 pub async fn is_dirty(dir: &Path) -> Result<bool> {
-    Ok(!out(dir, &["status", "--porcelain", "--", ".", ":(exclude).orchestrator"]).await?.is_empty())
+    Ok(!dirty_files(dir).await?.is_empty())
+}
+
+/// Paths with uncommitted changes (same scope as `is_dirty`).
+pub async fn dirty_files(dir: &Path) -> Result<Vec<String>> {
+    let mut args = vec!["status", "--porcelain"];
+    args.extend(USER_FILES);
+    let s = git(dir, &args, false).await?.stdout;
+    Ok(s.lines().filter(|l| l.len() > 3).map(|l| l[3..].trim_matches('"').to_string()).collect())
+}
+
+/// Commit the user's changes (same scope as `is_dirty`), authored by the user's own git identity.
+pub async fn commit_user_changes(dir: &Path, message: &str) -> Result<()> {
+    let mut add = vec!["add", "-A"];
+    add.extend(USER_FILES);
+    git(dir, &add, false).await?;
+    git(dir, &["commit", "-q", "-m", message], false).await?;
+    Ok(())
+}
+
+/// Put the user's changes aside (including untracked files).
+pub async fn stash_user_changes(dir: &Path, message: &str) -> Result<()> {
+    let mut args = vec!["stash", "push", "-u", "-q", "-m", message];
+    args.extend(USER_FILES);
+    git(dir, &args, false).await?;
+    Ok(())
+}
+
+/// Restore the most recent stash. If it doesn't apply cleanly, the working tree is reset to HEAD
+/// and the stash is kept, so nothing is lost: returns false in that case.
+pub async fn restore_stash(dir: &Path) -> Result<bool> {
+    if git(dir, &["stash", "pop", "-q"], true).await?.code == 0 {
+        return Ok(true);
+    }
+    git(dir, &["reset", "-q", "--hard", "HEAD"], true).await?;
+    Ok(false)
 }
 
 /// Keep run data out of git without touching the user's tracked .gitignore.

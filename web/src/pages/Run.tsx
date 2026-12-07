@@ -1,7 +1,7 @@
 import { resolved } from '../types.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, FileText, GitBranch, GitMerge, Play, Rocket, SendHorizontal, ShieldCheck, Split, Square, Trash2, X } from 'lucide-react';
-import { api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
+import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
 import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration, money } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
@@ -104,9 +104,7 @@ export function RunPage({ id }: { id: string }) {
               <Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>
             )}
             {run.status === 'completed' && !run.merged && (
-              <Action kind="primary" confirm={`Merge ${run.branch} into ${run.baseBranch} in ${project?.path ?? 'your project'}?`} onRun={act('merge')}>
-                <Rocket size={14} /> <span title={`Merge into ${run.baseBranch}`}>Launch</span>
-              </Action>
+              <LaunchButton run={run} projectPath={project?.path} />
             )}
             {!['running', 'queued'].includes(run.status) && (
               <Action kind="ghost" confirm="Delete this run with its worktrees, branches and artifacts?"
@@ -624,5 +622,65 @@ function FollowUpBox({ run }: { run: Run }) {
       {enabled && run.status === 'failed' && <p className="hint">Add a hint about what to fix — it continues on the same branch.</p>}
       {enabled && run.merged && <p className="hint">Follow-ups reopen this run; you'll merge the new commits again.</p>}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- launch (merge)
+
+/**
+ * Merges the run into its base branch. If the project folder has uncommitted changes, offers to
+ * commit them first or to set them aside and restore them, instead of a dead-end error.
+ */
+function LaunchButton({ run, projectPath }: { run: Run; projectPath?: string }) {
+  const [dirty, setDirty] = useState<string>();
+  const [message, setMessage] = useState('');
+  const [note, setNote] = useState<string>();
+  const where = projectPath ?? 'your project';
+  const merge = async (uncommitted?: 'commit' | 'stash') => {
+    try {
+      const r = await api<{ note?: string }>('POST', `/runs/${run.id}/merge`, uncommitted ? { uncommitted, message: message.trim() || undefined } : {});
+      setDirty(undefined);
+      if (r.note) setNote(r.note);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'DIRTY') setDirty(e.message);
+      else throw e;
+    }
+  };
+  return (
+    <>
+      <Action kind="primary" confirm={`Merge ${run.branch} into ${run.baseBranch} in ${where}?`} onRun={() => merge()}>
+        <Rocket size={14} /> <span title={`Merge into ${run.baseBranch}`}>Launch</span>
+      </Action>
+      {dirty && (
+        <Modal title="Your project has uncommitted changes" onClose={() => setDirty(undefined)}
+          footer={
+            <>
+              <span className="spacer" />
+              <button className="btn ghost" onClick={() => setDirty(undefined)}>Cancel</button>
+              <Action onRun={() => merge('stash')}>Set aside, launch, restore</Action>
+              <Action kind="primary" onRun={() => merge('commit')}>Commit them, then launch</Action>
+            </>
+          }>
+          <p className="say" style={{ margin: 0 }}>
+            Launching merges this run into <b>{run.baseBranch}</b> in {where}. Git won't merge on top of unsaved work, so decide what
+            happens to it first.
+          </p>
+          <pre className="pre-wrap">{dirty.replace(/^.*?uncommitted changes: /, '')}</pre>
+          <label className="field">
+            <span>Commit message</span>
+            <input value={message} onChange={(e) => setMessage(e.target.value)} placeholder={`Work in progress (saved before merging Shipyard run ${run.id})`} />
+          </label>
+          <p className="hint">
+            <b>Commit them</b> saves your changes as a commit before the merge. <b>Set aside</b> stashes them, merges, then puts them back;
+            if they clash with the merged work they stay safe in <code>git stash</code>.
+          </p>
+        </Modal>
+      )}
+      {note && (
+        <Modal title="Launched" onClose={() => setNote(undefined)} footer={<><span className="spacer" /><button className="btn light" onClick={() => setNote(undefined)}>OK</button></>}>
+          <p className="say" style={{ margin: 0 }}>{note}</p>
+        </Modal>
+      )}
+    </>
   );
 }

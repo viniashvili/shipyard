@@ -371,7 +371,11 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn merge_run(&self, run_id: &str) -> Result<()> {
+    /// Merge a completed run into its base branch in the project folder.
+    /// If the folder has uncommitted changes, `uncommitted` says what to do with them:
+    /// `None` refuses (code DIRTY), `"commit"` commits them first, `"stash"` sets them aside and
+    /// restores them after the merge. Returns a note for the user when something needs attention.
+    pub async fn merge_run(&self, run_id: &str, uncommitted: Option<&str>, message: Option<String>) -> Result<Option<String>> {
         let snap = self.store.snapshot(run_id)?;
         let project = get_project(&snap.project_id)?;
         let repo = Path::new(&project.path);
@@ -381,23 +385,61 @@ impl Engine {
         if snap.merged == Some(true) {
             bail!("already merged");
         }
-        if git::is_dirty(repo).await? {
-            bail!("{} has uncommitted changes; commit or stash them first", project.path);
-        }
         let current = git::current_branch(repo).await?;
         if current != snap.base_branch {
             bail!("check out \"{}\" in {} first (currently on \"{current}\")", snap.base_branch, project.path);
         }
+
+        let dirty = git::dirty_files(repo).await?;
+        let mut stashed = false;
+        if !dirty.is_empty() {
+            match uncommitted {
+                Some("commit") => {
+                    let message = message.map(|m| m.trim().to_string()).filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| format!("Work in progress (saved before merging Shipyard run {})", snap.id));
+                    git::commit_user_changes(repo, &message).await?;
+                    self.info(run_id, format!("Committed your {} uncommitted file(s) before merging: \"{message}\"", dirty.len()));
+                }
+                Some("stash") => {
+                    git::stash_user_changes(repo, &format!("Shipyard: before merging run {}", snap.id)).await?;
+                    stashed = true;
+                }
+                Some(other) => bail!("unknown option \"{other}\" for uncommitted changes (use commit or stash)"),
+                None => {
+                    let shown: Vec<&str> = dirty.iter().take(8).map(String::as_str).collect();
+                    let more = if dirty.len() > 8 { format!(" and {} more", dirty.len() - 8) } else { String::new() };
+                    return Err(coded("DIRTY", format!("{} has uncommitted changes: {}{more}", project.path, shown.join(", "))));
+                }
+            }
+        }
+
         let first_line = snap.prompt.lines().next().unwrap_or_default();
         let msg = format!("Merge Shipyard run {}: {}", snap.id, clip(first_line, 60));
-        if let MergeResult::Conflicts(files) = git::merge(repo, &snap.branch, &msg).await? {
+        let merged = git::merge(repo, &snap.branch, &msg).await;
+        if !matches!(merged, Ok(MergeResult::Clean)) {
             git::abort_merge(repo).await;
-            bail!("merge conflicts in: {} — merge {} manually", files.join(", "), snap.branch);
+            if stashed {
+                git::restore_stash(repo).await?;
+            }
+            return match merged {
+                Ok(MergeResult::Conflicts(files)) => bail!("merge conflicts in: {} — merge {} manually", files.join(", "), snap.branch),
+                Err(e) => Err(e),
+                Ok(MergeResult::Clean) => unreachable!(),
+            };
         }
+
+        let note = if stashed && !git::restore_stash(repo).await? {
+            Some("Merged. Your uncommitted changes clash with the merged work, so they were not put back: they're safe in `git stash` (run `git stash pop` in the project folder and resolve).".to_string())
+        } else {
+            None
+        };
         let run = self.store.get(run_id)?;
         self.update(&run, |r| r.merged = Some(true));
-        self.info(run_id, format!("Merged {} into {}.", snap.branch, snap.base_branch));
-        Ok(())
+        self.info(run_id, format!("Merged {} into {}.{}", snap.branch, snap.base_branch, if stashed && note.is_none() { " Your uncommitted changes were set aside and restored." } else { "" }));
+        if let Some(n) = &note {
+            self.store.log(run_id, None, LogKind::Error, n.clone());
+        }
+        Ok(note)
     }
 
     pub async fn delete_run(&self, run_id: &str) -> Result<()> {

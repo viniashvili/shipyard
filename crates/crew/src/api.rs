@@ -441,9 +441,18 @@ async fn resume(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiR
     ok()
 }
 
-async fn merge(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
-    s.engine.merge_run(&id).await?;
-    ok()
+#[derive(Deserialize, Default)]
+struct MergeBody {
+    /// What to do with uncommitted changes in the project folder: "commit" or "stash".
+    uncommitted: Option<String>,
+    /// Commit message when uncommitted = "commit".
+    message: Option<String>,
+}
+
+async fn merge(State(s): State<AppState>, UrlPath(id): UrlPath<String>, body: Option<Json<MergeBody>>) -> ApiResult {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    let note = s.engine.merge_run(&id, b.uncommitted.as_deref(), b.message).await?;
+    Ok(Json(json!({ "ok": true, "note": note })))
 }
 
 async fn diff(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
