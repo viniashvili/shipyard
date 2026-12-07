@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Library as LibraryIcon, Plus, Workflow } from 'lucide-react';
 import { api, useFetch, type AgentDef, type Library, type WorkflowDef } from '../api.ts';
 import { Action, Badge, ErrorNote, Tabs } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
 import { Topbar } from '../App.tsx';
+import { CUSTOM, EFFORT_LEVELS, type Effort, MODELS, effortsFor, modelInfo, modelLabel } from '../models.ts';
 
 export function LibraryPage() {
   const [tab, setTab] = useState<'agents' | 'workflows'>('agents');
@@ -104,22 +105,89 @@ function SourceLine({ item }: { item: AgentDef | WorkflowDef }) {
   );
 }
 
+function ModelField({ model, custom, onChange }: { model: string; custom: boolean; onChange: (model: string, custom: boolean) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const info = custom ? undefined : modelInfo(model);
+  const option = (m: (typeof MODELS)[number]) => <option key={m.id} value={m.id}>{`${m.label} — ${m.id} — ${m.hint}`}</option>;
+  return (
+    <label className="field">
+      <span>Model</span>
+      <select
+        value={custom ? CUSTOM : model}
+        aria-describedby="model-hint"
+        onChange={(e) => {
+          if (e.target.value === CUSTOM) { onChange(model, true); setTimeout(() => input.current?.focus(), 0); }
+          else onChange(e.target.value, false);
+        }}
+      >
+        <optgroup label="Models">{MODELS.filter((m) => m.kind === 'model').map(option)}</optgroup>
+        <optgroup label="Latest aliases">{MODELS.filter((m) => m.kind === 'alias').map(option)}</optgroup>
+        <option value={CUSTOM}>Custom…</option>
+      </select>
+      {custom && (
+        <input ref={input} className="mono" aria-label="Custom model id" placeholder="claude-opus-4-1" value={model} onChange={(e) => onChange(e.target.value, true)} />
+      )}
+      <small id="model-hint" className="hint">
+        {info ? <><span className="mono">{info.id}</span> · {info.hint}</> : 'Any model id the claude CLI accepts, e.g. claude-opus-4-1 or sonnet[1m].'}
+      </small>
+    </label>
+  );
+}
+
+function EffortField({ model, custom, effort, note, onChange }: { model: string; custom: boolean; effort: string; note: string; onChange: (v: string) => void }) {
+  const info = custom ? undefined : modelInfo(model);
+  const supported = effortsFor(custom ? undefined : model);
+  const missing = EFFORT_LEVELS.filter((l) => !supported.includes(l));
+  let hint = 'Default leaves effort unset, so the CLI picks.';
+  if (!info) hint = 'Custom model: all levels allowed; the CLI decides.';
+  else if (supported.length === 0) hint = `${info.label} doesn't support effort. The setting is ignored.`;
+  else if (missing.length) hint = `${info.label} doesn't support: ${missing.join(', ')}.`;
+  else hint = `${info.label} supports all effort levels.`;
+  return (
+    <>
+      <label className="field">
+        <span>Effort <small>(how hard the agent thinks)</small></span>
+        <select value={effort} disabled={supported.length === 0} aria-describedby="effort-hint" onChange={(e) => onChange(e.target.value)}>
+          <option value="">Default</option>
+          {EFFORT_LEVELS.map((l) => <option key={l} value={l} disabled={!supported.includes(l) && l !== effort}>{l}</option>)}
+        </select>
+      </label>
+      <div>
+        <p id="effort-hint" className="hint">{hint} Default leaves effort unset, so the CLI picks.</p>
+        {note && <p role="status" className="hint">{note}</p>}
+      </div>
+    </>
+  );
+}
+
 function AgentForm({ agent, projectId, onSaved, onDeleted }: {
   agent?: AgentDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void;
 }) {
   const [name, setName] = useState(agent?.name ?? '');
   const [description, setDescription] = useState(agent?.description ?? '');
   const [model, setModel] = useState(agent?.model ?? 'sonnet');
+  const [custom, setCustom] = useState(() => !modelInfo(agent?.model ?? 'sonnet'));
+  const [effort, setEffort] = useState(agent?.effort ?? '');
+  const [effortNote, setEffortNote] = useState('');
   const [tools, setTools] = useState<string[]>(agent?.tools ?? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']);
   const [budget, setBudget] = useState(agent?.maxBudgetUsd?.toString() ?? '');
   const [prompt, setPrompt] = useState(agent?.prompt ?? '');
   const [layer, setLayer] = useState<Layer>(agent?.source === 'global' || !projectId ? 'global' : 'project');
   const extraTools = tools.filter((t) => !TOOLS.includes(t));
 
+  const changeModel = (next: string, nextCustom: boolean) => {
+    setModel(next);
+    setCustom(nextCustom);
+    if (effort && !effortsFor(next).includes(effort as Effort)) {
+      setEffort('');
+      setEffortNote(`Effort reset to Default: ${modelLabel(next)} doesn't support ${effort}.`);
+    } else setEffortNote('');
+  };
+
   const save = async () => {
     await api('PUT', `/library/agents${projectId ? `?project=${projectId}` : ''}`, {
       layer,
-      agent: { name, description, model, tools, maxBudgetUsd: budget ? Number(budget) : undefined, prompt },
+      agent: { name, description, model: model.trim(), effort: effort || undefined, tools, maxBudgetUsd: budget ? Number(budget) : undefined, prompt },
     });
     onSaved(name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
   };
@@ -131,11 +199,10 @@ function AgentForm({ agent, projectId, onSaved, onDeleted }: {
       {agent?.source === 'builtin' && <p className="note info">Built-in agents can't be edited in place. Saving creates your own copy that overrides it.</p>}
       <div className="grid-2">
         <label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder="data-engineer" /></label>
-        <label className="field">
-          <span>Model</span>
-          <input list="models" value={model} onChange={(e) => setModel(e.target.value)} />
-          <datalist id="models"><option value="opus" /><option value="sonnet" /><option value="haiku" /></datalist>
-        </label>
+        <ModelField model={model} custom={custom} onChange={changeModel} />
+      </div>
+      <div className="grid-2">
+        <EffortField model={model} custom={custom} effort={effort} note={effortNote} onChange={(v) => { setEffort(v); setEffortNote(''); }} />
       </div>
       <label className="field"><span>Description <small>(used by the architect to assign tasks)</small></span>
         <input value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -171,7 +238,7 @@ function AgentForm({ agent, projectId, onSaved, onDeleted }: {
             Delete {agent.source} version
           </Action>
         )}
-        <Action kind="primary" onRun={save} disabled={!name.trim() || !prompt.trim()}>Save</Action>
+        <Action kind="primary" onRun={save} disabled={!name.trim() || !prompt.trim() || !model.trim()}>Save</Action>
       </div>
     </div>
   );
