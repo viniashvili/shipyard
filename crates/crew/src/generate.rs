@@ -15,7 +15,7 @@ use crate::error::coded;
 use crate::library::{self, ParsedWorkflow};
 use crate::models;
 use crate::projects;
-use crate::types::Project;
+use crate::types::{AgentDef, Project, WorkflowDef};
 
 pub const DEFAULT_MODEL: &str = "sonnet";
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
@@ -40,6 +40,25 @@ pub struct GenerateRequest {
     pub project_id: Option<String>,
     /// Model alias for the drafting call; overrides the project's lead model and the default.
     pub model: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviseRequest {
+    pub kind: GenKind,
+    pub name: String,
+    #[serde(default)]
+    pub instruction: String,
+    pub project_id: Option<String>,
+    /// Model alias for the revising call; overrides the project's lead model and the default.
+    pub model: Option<String>,
+}
+
+/// The effective definition being revised (built-in, global or project).
+#[derive(Clone, Debug)]
+pub enum CurrentDef {
+    Agent(AgentDef),
+    Workflow(WorkflowDef),
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +120,17 @@ pub fn validate_description(d: &str) -> Result<String> {
         return Err(coded("BAD_REQUEST", format!("description must be at most {MAX_DESCRIPTION} characters")));
     }
     Ok(d.to_string())
+}
+
+pub fn validate_instruction(i: &str) -> Result<String> {
+    let i = i.trim();
+    if i.is_empty() {
+        return Err(coded("BAD_REQUEST", "instruction is required"));
+    }
+    if i.chars().count() > MAX_DESCRIPTION {
+        return Err(coded("BAD_REQUEST", format!("instruction must be at most {MAX_DESCRIPTION} characters")));
+    }
+    Ok(i.to_string())
 }
 
 pub fn validate_model(m: Option<&str>) -> Result<Option<String>> {
@@ -171,39 +201,51 @@ fn name_list(names: &[String]) -> String {
     names.join(", ")
 }
 
+fn agent_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["name", "description", "model", "tools", "prompt"],
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "model": { "type": "string", "enum": ["opus", "sonnet", "haiku"] },
+            "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
+            "tools": { "type": "array", "items": { "type": "string" } },
+            "maxBudgetUsd": { "type": "number" },
+            "prompt": { "type": "string" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn workflow_schema() -> Value {
+    json!({ "type": "object", "required": ["yaml"], "properties": { "yaml": { "type": "string" } } })
+}
+
+const INTRO: &str = "You write definitions for Shipyard, a tool that runs Claude Code agents in pipelines. \
+Reply with only one JSON object matching the schema, no prose, no code fences.\n\n";
+
+fn push_available_agents(system: &mut String, agents: &[AvailableAgent]) {
+    system.push_str("\n\nAvailable agents (prefer these; only invent a new agent name if none fits):\n");
+    if agents.is_empty() {
+        system.push_str("(none)\n");
+    }
+    for a in agents {
+        system.push_str(&format!("- {}: {}\n", a.name, a.description));
+    }
+}
+
 pub fn build_request(kind: GenKind, description: &str, ctx: &GenContext) -> ModelRequest {
-    let mut system = String::from(
-        "You write definitions for Shipyard, a tool that runs Claude Code agents in pipelines. \
-Reply with only one JSON object matching the schema, no prose, no code fences.\n\n",
-    );
+    let mut system = String::from(INTRO);
     let json_schema = match kind {
         GenKind::Agent => {
             system.push_str(AGENT_RULES);
-            json!({
-                "type": "object",
-                "required": ["name", "description", "model", "tools", "prompt"],
-                "properties": {
-                    "name": { "type": "string" },
-                    "description": { "type": "string" },
-                    "model": { "type": "string", "enum": ["opus", "sonnet", "haiku"] },
-                    "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
-                    "tools": { "type": "array", "items": { "type": "string" } },
-                    "maxBudgetUsd": { "type": "number" },
-                    "prompt": { "type": "string" }
-                },
-                "additionalProperties": false
-            })
+            agent_schema()
         }
         GenKind::Workflow => {
             system.push_str(WORKFLOW_RULES);
-            system.push_str("\n\nAvailable agents (prefer these; only invent a new agent name if none fits):\n");
-            if ctx.agents.is_empty() {
-                system.push_str("(none)\n");
-            }
-            for a in &ctx.agents {
-                system.push_str(&format!("- {}: {}\n", a.name, a.description));
-            }
-            json!({ "type": "object", "required": ["yaml"], "properties": { "yaml": { "type": "string" } } })
+            push_available_agents(&mut system, &ctx.agents);
+            workflow_schema()
         }
     };
     if !ctx.existing.is_empty() {
@@ -314,6 +356,80 @@ where
         GenKind::Agent => Generated::Agent { agent: parse_agent_output(&v)? },
         GenKind::Workflow => {
             let (raw, workflow, missing_agents) = parse_workflow_output(&v, &ctx.agents)?;
+            Generated::Workflow { raw, workflow, missing_agents }
+        }
+    })
+}
+
+/// Looks the definition up the way GET /library does (built-ins included).
+pub fn find_current(kind: GenKind, name: &str, project: Option<&Project>) -> Result<CurrentDef> {
+    match kind {
+        GenKind::Agent => {
+            let mut agents = match project {
+                Some(p) => library::load_project_agents(p),
+                None => library::load_agents(None),
+            };
+            agents.swap_remove(name).map(CurrentDef::Agent).ok_or_else(|| coded("NOT_FOUND", format!("no agent named \"{name}\"")))
+        }
+        GenKind::Workflow => {
+            let mut workflows = match project {
+                Some(p) => library::load_project_workflows(p).0,
+                None => library::load_workflows(None).0,
+            };
+            workflows.swap_remove(name).map(CurrentDef::Workflow).ok_or_else(|| coded("NOT_FOUND", format!("no workflow named \"{name}\"")))
+        }
+    }
+}
+
+pub fn build_revise_request(current: &CurrentDef, instruction: &str, ctx: &GenContext) -> ModelRequest {
+    let mut system = String::from(INTRO);
+    let (name, current_text, json_schema) = match current {
+        CurrentDef::Agent(a) => {
+            system.push_str(AGENT_RULES);
+            let text = format!(
+                "Current agent definition:\nname: {}\ndescription: {}\nmodel: {}\neffort: {}\ntools: {}\nmaxBudgetUsd: {}\nprompt:\n{}",
+                a.name,
+                a.description,
+                a.model.as_deref().unwrap_or("default"),
+                a.effort.as_deref().unwrap_or("none"),
+                a.tools.join(", "),
+                a.max_budget_usd.map(|n| n.to_string()).unwrap_or_else(|| "none".into()),
+                a.prompt
+            );
+            (a.name.as_str(), text, agent_schema())
+        }
+        CurrentDef::Workflow(w) => {
+            system.push_str(WORKFLOW_RULES);
+            push_available_agents(&mut system, &ctx.agents);
+            (w.name.as_str(), format!("Current workflow YAML:\n{}", w.raw), workflow_schema())
+        }
+    };
+    system.push_str(&format!(
+        "\n\nYou are revising an existing definition. Return the FULL replacement definition, not a patch. \
+Change only what the instruction asks for and keep everything else as it is. Keep the name exactly `{name}`."
+    ));
+    ModelRequest { system_prompt: system, prompt: format!("{current_text}\n\nInstruction: {instruction}"), model: ctx.model.clone(), json_schema }
+}
+
+pub async fn revise<F, Fut>(current: &CurrentDef, instruction: &str, ctx: &GenContext, run: F) -> Result<Generated>
+where
+    F: FnOnce(ModelRequest) -> Fut,
+    Fut: Future<Output = AgentResult>,
+{
+    let instruction = validate_instruction(instruction)?;
+    let res = run(build_revise_request(current, &instruction, ctx)).await;
+    let v = extract_json(&res)?;
+    Ok(match current {
+        CurrentDef::Agent(a) => {
+            let mut agent = parse_agent_output(&v)?;
+            agent.name = a.name.clone();
+            Generated::Agent { agent }
+        }
+        CurrentDef::Workflow(w) => {
+            let (raw, workflow, missing_agents) = parse_workflow_output(&v, &ctx.agents)?;
+            if workflow.name != w.name {
+                bail!("generated workflow is invalid: name \"{}\" must stay \"{}\"", workflow.name, w.name);
+            }
             Generated::Workflow { raw, workflow, missing_agents }
         }
     })
@@ -594,5 +710,158 @@ mod tests {
         assert_eq!(w["kind"], "workflow");
         assert!(w["raw"].is_string() && w["workflow"]["stages"].is_array());
         assert_eq!(w["missingAgents"][0], "x");
+    }
+
+    fn cur_agent() -> AgentDef {
+        AgentDef {
+            name: "reviewer".into(),
+            description: "Reviews code".into(),
+            model: Some("sonnet".into()),
+            effort: None,
+            tools: vec!["Read".into(), "Grep".into()],
+            max_budget_usd: Some(2.5),
+            prompt: "You are a reviewer.\nBe thorough.".into(),
+            source: crate::types::Layer::Global,
+            path: String::new(),
+            overrides: vec![],
+        }
+    }
+
+    fn cur_workflow() -> WorkflowDef {
+        WorkflowDef {
+            name: "fix".into(),
+            description: "d".into(),
+            stages: library::parse_workflow(PIPELINE).unwrap().stages,
+            source: crate::types::Layer::Global,
+            path: String::new(),
+            overrides: vec![],
+            raw: PIPELINE.into(),
+        }
+    }
+
+    async fn rev(cur: &CurrentDef, instruction: &str, res: AgentResult) -> Result<Generated> {
+        revise(cur, instruction, &ctx(), |_| async move { res }).await
+    }
+
+    #[test]
+    fn revise_prompt_for_agent() {
+        let r = build_revise_request(&CurrentDef::Agent(cur_agent()), "be stricter", &ctx());
+        for s in ["name: reviewer", "description: Reviews code", "model: sonnet", "effort: none", "tools: Read, Grep", "maxBudgetUsd: 2.5", "You are a reviewer.\nBe thorough."] {
+            assert!(r.prompt.contains(s), "{s}");
+        }
+        assert!(r.prompt.starts_with("Current agent definition:"));
+        assert!(r.prompt.ends_with("\n\nInstruction: be stricter"));
+        assert!(r.system_prompt.contains("FULL") && r.system_prompt.contains("`reviewer`"));
+        assert!(r.system_prompt.contains("only one JSON object"));
+        assert!(!r.system_prompt.contains("Do not reuse these names"));
+        assert_eq!(r.json_schema["required"].as_array().unwrap().len(), 5);
+        assert_eq!(r.model, "haiku");
+    }
+
+    #[test]
+    fn revise_prompt_for_workflow() {
+        let r = build_revise_request(&CurrentDef::Workflow(cur_workflow()), "add a review", &ctx());
+        assert!(r.prompt.starts_with("Current workflow YAML:\nname: fix"));
+        assert!(r.prompt.contains(PIPELINE));
+        assert!(r.prompt.ends_with("Instruction: add a review"));
+        assert!(r.system_prompt.contains("- spec-writer: Writes specs"));
+        assert!(r.system_prompt.contains("FULL") && r.system_prompt.contains("`fix`"));
+        assert!(!r.system_prompt.contains("Do not reuse these names"));
+        assert_eq!(r.json_schema["required"][0], "yaml");
+    }
+
+    #[test]
+    fn instruction_is_validated() {
+        assert_eq!(validate_instruction("").unwrap_err().to_string(), "instruction is required");
+        assert_eq!(validate_instruction(" \n").unwrap_err().to_string(), "instruction is required");
+        assert!(validate_instruction(&"x".repeat(MAX_DESCRIPTION + 1)).unwrap_err().to_string().contains("at most 4000"));
+        assert_eq!(validate_instruction("  hi ").unwrap(), "hi");
+    }
+
+    #[tokio::test]
+    async fn revise_blank_instruction_makes_no_call() {
+        let called = AtomicBool::new(false);
+        for cur in [CurrentDef::Agent(cur_agent()), CurrentDef::Workflow(cur_workflow())] {
+            for i in ["", "  ", &"x".repeat(MAX_DESCRIPTION + 1)] {
+                let r = revise(&cur, i, &ctx(), |_| async {
+                    called.store(true, Ordering::SeqCst);
+                    AgentResult::default()
+                })
+                .await;
+                assert!(r.is_err());
+            }
+        }
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn revise_model_override_and_fallback() {
+        let (dir, p) = tmp_project();
+        let cur = CurrentDef::Agent(cur_agent());
+        let seen = |project: Option<&Project>, model: Option<&str>| {
+            let ctx = context_for(GenKind::Agent, project, validate_model(model).unwrap());
+            let cell = std::sync::Mutex::new(String::new());
+            let cur = cur.clone();
+            async move {
+                let _ = revise(&cur, "x", &ctx, |req| {
+                    *cell.lock().unwrap() = req.model.clone();
+                    async { AgentResult::default() }
+                })
+                .await;
+                cell.into_inner().unwrap()
+            }
+        };
+        assert_eq!(seen(None, None).await, DEFAULT_MODEL);
+        assert_eq!(seen(None, Some("opus")).await, "opus");
+        let lead = library::lead_model(&p, &projects::load_config(&p));
+        assert_eq!(seen(Some(&p), None).await, lead);
+        assert_eq!(seen(Some(&p), Some("haiku")).await, "haiku");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn revise_agent_validation_and_name_fix() {
+        let cur = CurrentDef::Agent(cur_agent());
+        let mut v = agent_json();
+        v["prompt"] = json!("");
+        assert!(rev(&cur, "x", structured(v)).await.is_err());
+        let mut v = agent_json();
+        v["name"] = json!("Bad Name");
+        assert!(rev(&cur, "x", structured(v)).await.is_err());
+        assert!(rev(&cur, "x", text("no json here")).await.is_err());
+        let a = agent_of(rev(&cur, "x", structured(agent_json())).await.unwrap());
+        assert_eq!(a.name, "reviewer");
+        assert_eq!(a.prompt, "You are a reviewer.");
+    }
+
+    #[tokio::test]
+    async fn revise_workflow_validation_and_rename() {
+        let cur = CurrentDef::Workflow(cur_workflow());
+        let no_criteria = "name: fix\nstages:\n  - id: a\n    type: agent\n    agent: builder\n  - id: v\n    type: verify\n    agent: builder\n";
+        let e = rev(&cur, "x", structured(json!({ "yaml": no_criteria }))).await.unwrap_err().to_string();
+        assert!(e.starts_with("generated workflow is invalid"), "{e}");
+        assert!(rev(&cur, "x", structured(json!({ "yaml": "name: [unclosed\n  - : :" }))).await.is_err());
+        let renamed = PIPELINE.replace("name: fix", "name: other");
+        let e = rev(&cur, "x", structured(json!({ "yaml": renamed }))).await.unwrap_err().to_string();
+        assert_eq!(e, "generated workflow is invalid: name \"other\" must stay \"fix\"");
+        match rev(&cur, "x", structured(json!({ "yaml": PIPELINE }))).await.unwrap() {
+            Generated::Workflow { workflow, .. } => assert_eq!(workflow.name, "fix"),
+            _ => panic!("expected workflow"),
+        }
+    }
+
+    #[test]
+    fn find_current_reports_unknown_and_finds_builtins() {
+        let e = find_current(GenKind::Agent, "no-such-agent-xyz", None).unwrap_err();
+        assert!(e.to_string().contains("no agent named \"no-such-agent-xyz\""));
+        let e = find_current(GenKind::Workflow, "no-such-wf-xyz", None).unwrap_err();
+        assert!(e.to_string().contains("no workflow named"));
+        let agents = library::load_agents(None);
+        if let Some(b) = agents.values().find(|a| a.source == crate::types::Layer::Builtin) {
+            match find_current(GenKind::Agent, &b.name, None).unwrap() {
+                CurrentDef::Agent(a) => assert_eq!(a.name, b.name),
+                _ => panic!("expected agent"),
+            }
+        }
     }
 }
