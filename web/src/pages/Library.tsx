@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Library as LibraryIcon, Plus, Workflow } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Check, Library as LibraryIcon, Plus, Workflow, X } from 'lucide-react';
 import { api, useFetch, type AgentDef, type Library, type WorkflowDef } from '../api.ts';
 import { Action, Badge, ErrorNote, Tabs } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
@@ -19,7 +19,7 @@ export function LibraryPage() {
       <div className="scroll">
         <div className="page">
           <p className="hint">
-            Built-ins ship with the app. Anything you save here applies to all projects; a project can override it by name in its own tabs.
+            Built-ins ship with the app. Anything you save here joins the catalog every project can add from; a project can override it by name in its own tabs.
           </p>
           <LibraryEditor kind={tab} />
         </div>
@@ -30,19 +30,20 @@ export function LibraryPage() {
 
 type Layer = 'global' | 'project';
 const TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'WebSearch', 'WebFetch', 'NotebookEdit'];
+const PRESETS: [string, string[]][] = [
+  ['Read-only', ['Read', 'Glob', 'Grep']],
+  ['Standard', ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']],
+  ['All', TOOLS],
+];
+const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+export const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
-export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows'; projectId?: string }) {
-  const q = projectId ? `?project=${projectId}` : '';
-  const lib = useFetch<Library>(`/library${q}`, [kind]);
+/** The global Library page: layered library (built-in, global) as a split list + editor. */
+export function LibraryEditor({ kind }: { kind: 'agents' | 'workflows' }) {
+  const lib = useFetch<Library>('/library', [kind]);
   const [selected, setSelected] = useState<string | null>(null);
-  // Project scope: 'new' shows built-in/global suggestions before the blank form.
-  const [template, setTemplate] = useState<AgentDef | WorkflowDef | 'blank' | null>(null);
   const items: (AgentDef | WorkflowDef)[] = kind === 'agents' ? lib.data?.agents ?? [] : lib.data?.workflows ?? [];
   const current = items.find((i) => i.name === selected);
-  const suggestions = items.filter((i) => i.source !== 'project');
-  const choosing = !!projectId && selected === '' && template === null;
-  const startNew = () => { setTemplate(null); setSelected(''); };
-  const pick = (name: string) => { setTemplate(null); setSelected(name); };
 
   useEffect(() => {
     if (selected === null && items.length) setSelected(items[0].name);
@@ -54,22 +55,21 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
         <div className="row">
           <h2>{kind === 'agents' ? 'Agents' : 'Workflows'}</h2>
           <span className="spacer" />
-          <button className="btn small" onClick={startNew}><Plus size={13} /> New</button>
+          <button className="btn small" onClick={() => setSelected('')}><Plus size={13} /> New</button>
         </div>
         <ul className="pick-list">
           {items.map((i) => (
             <li key={i.name}>
-              <button className={`${selected === i.name ? 'pick active' : 'pick'}${projectId && (i as AgentDef).disabled ? ' disabled' : ''}`} onClick={() => pick(i.name)}>
+              <button className={selected === i.name ? 'pick active' : 'pick'} onClick={() => setSelected(i.name)}>
                 {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'var(--accent-soft)', color: 'var(--run)' }}><Workflow size={13} /></span>}
                 <span className="pick-name">{i.name}</span>
-                {kind === 'agents' && projectId && (i as AgentDef).disabled
-                  ? <span className="pick-badges"><Badge value={i.source} /><Badge value="disabled" /></span>
-                  : <Badge value={i.source} />}
+                <Badge value={i.source} />
                 <span className="pick-desc">{i.description}</span>
               </button>
             </li>
           ))}
         </ul>
+        {lib.error && <div className="note bad">{lib.error}</div>}
         {lib.data?.errors.length ? (
           <div className="note bad">
             {lib.data.errors.map((e) => <div key={e.path}><b>{e.path}</b>: {e.error}</div>)}
@@ -79,55 +79,15 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
       <div className="card editor-card">
         {selected === null ? (
           <p className="muted">Select an item.</p>
-        ) : choosing ? (
-          <Suggestions kind={kind} items={suggestions} onPick={setTemplate} />
         ) : kind === 'agents' ? (
-          <AgentForm key={`${selected}-${current?.source}-${template && template !== 'blank' ? template.name : ''}`} agent={current as AgentDef | undefined}
-            prefill={template && template !== 'blank' ? template as AgentDef : undefined} projectId={projectId}
-            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }}
-            onToggled={() => lib.reload()} />
+          <AgentForm key={`${selected}-${current?.source}`} agent={current as AgentDef | undefined}
+            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
         ) : (
-          <WorkflowForm key={`${selected}-${current?.source}-${template && template !== 'blank' ? template.name : ''}`} workflow={current as WorkflowDef | undefined}
-            prefill={template && template !== 'blank' ? template as WorkflowDef : undefined} projectId={projectId}
+          <WorkflowForm key={`${selected}-${current?.source}`} workflow={current as WorkflowDef | undefined}
             onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
         )}
       </div>
     </div>
-  );
-}
-
-function Suggestions({ kind, items, onPick }: { kind: 'agents' | 'workflows'; items: (AgentDef | WorkflowDef)[]; onPick: (t: AgentDef | WorkflowDef | 'blank') => void }) {
-  const noun = kind === 'agents' ? 'agent' : 'workflow';
-  return (
-    <div className="stack">
-      <h2>New {noun}</h2>
-      <p className="hint">Projects start empty and use the built-in and global {kind} automatically. Start from one of them to make your own project copy, or write one from scratch.</p>
-      <button className="btn" onClick={() => onPick('blank')}><Plus size={13} /> Blank / custom {noun}</button>
-      <ul className="pick-list">
-        {items.map((i) => (
-          <li key={i.name}>
-            <button className="pick" onClick={() => onPick(i)}>
-              <span className="pick-name">{i.name}</span>
-              <Badge value={i.source} />
-              <span className="pick-desc">{i.description}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function LayerPicker({ value, onChange, projectId }: { value: Layer; onChange: (l: Layer) => void; projectId?: string }) {
-  if (!projectId) return <span className="muted">Saves to the global library</span>;
-  return (
-    <label className="field inline">
-      <span>Save to</span>
-      <select value={value} onChange={(e) => onChange(e.target.value as Layer)}>
-        <option value="project">This project only</option>
-        <option value="global">Global (all projects)</option>
-      </select>
-    </label>
   );
 }
 
@@ -140,7 +100,7 @@ function SourceLine({ item }: { item: AgentDef | WorkflowDef }) {
   );
 }
 
-function ModelField({ model, custom, onChange }: { model: string; custom: boolean; onChange: (model: string, custom: boolean) => void }) {
+function ModelField({ model, custom, onChange, error, onBlur }: { model: string; custom: boolean; onChange: (model: string, custom: boolean) => void; error?: string; onBlur?: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const info = custom ? undefined : modelInfo(model);
   const option = (m: (typeof MODELS)[number]) => <option key={m.id} value={m.id}>{`${m.label} — ${m.id} — ${m.hint}`}</option>;
@@ -159,8 +119,10 @@ function ModelField({ model, custom, onChange }: { model: string; custom: boolea
         <option value={CUSTOM}>Custom…</option>
       </select>
       {custom && (
-        <input ref={input} className="mono" aria-label="Custom model id" placeholder="claude-opus-4-1" value={model} onChange={(e) => onChange(e.target.value, true)} />
+        <input ref={input} className="mono" aria-label="Custom model id" placeholder="claude-opus-4-1" value={model} onChange={(e) => onChange(e.target.value, true)}
+          onBlur={onBlur} aria-invalid={error ? true : undefined} aria-describedby={error ? 'model-err' : undefined} />
       )}
+      {error && <small id="model-err" className="field-error">{error}</small>}
       <small id="model-hint" className="hint">
         {info ? <><span className="mono">{info.id}</span> · {info.hint}</> : 'Any model id the claude CLI accepts, e.g. claude-opus-4-1 or sonnet[1m].'}
       </small>
@@ -194,21 +156,60 @@ function EffortField({ model, custom, effort, note, onChange }: { model: string;
   );
 }
 
-function AgentForm({ agent, prefill, projectId, onSaved, onDeleted, onToggled }: {
-  agent?: AgentDef; prefill?: AgentDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void; onToggled: () => void;
+function FieldError({ id, error }: { id: string; error?: string }) {
+  return error ? <small id={id} className="field-error">{error}</small> : null;
+}
+
+const confirmDiscard = (dirty: boolean) => !dirty || window.confirm('Discard changes?');
+
+export function AgentForm({ agent, prefill, projectId, existingNames = [], onSaved, onCancel, onDeleted, onDirty, customize }: {
+  agent?: AgentDef; prefill?: AgentDef; projectId?: string;
+  /** Names already used in this project (project items and added library items), for the duplicate check. */
+  existingNames?: string[];
+  onSaved: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void;
+  /** Shows the single "this creates a project version" note. */
+  customize?: boolean;
 }) {
   const init = agent ?? prefill;
+  const layer: Layer = projectId ? 'project' : 'global';
   const [name, setName] = useState(init?.name ?? '');
   const [description, setDescription] = useState(init?.description ?? '');
   const [model, setModel] = useState(init?.model ?? 'sonnet');
   const [custom, setCustom] = useState(() => !modelInfo(init?.model ?? 'sonnet'));
   const [effort, setEffort] = useState(init?.effort ?? '');
   const [effortNote, setEffortNote] = useState('');
-  const [tools, setTools] = useState<string[]>(init?.tools ?? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']);
+  const [tools, setTools] = useState<string[]>(init?.tools ?? PRESETS[1][1]);
+  const [toolDraft, setToolDraft] = useState('');
   const [budget, setBudget] = useState(init?.maxBudgetUsd?.toString() ?? '');
   const [prompt, setPrompt] = useState(init?.prompt ?? '');
-  const [layer, setLayer] = useState<Layer>(agent?.source === 'global' || !projectId ? 'global' : 'project');
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [serverError, setServerError] = useState<string>();
+  const form = useRef<HTMLFormElement>(null);
+  const id = useId();
   const extraTools = tools.filter((t) => !TOOLS.includes(t));
+  const nameLocked = !!init;
+
+  const snapshot = JSON.stringify([name, description, model, effort, tools, budget, prompt]);
+  const initial = useRef(snapshot);
+  const dirty = snapshot !== initial.current;
+  useEffect(() => onDirty?.(dirty), [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const trimmed = name.trim();
+  const errors = {
+    name: !trimmed ? 'Name is required'
+      : !NAME_RE.test(trimmed) ? 'Use lowercase letters, numbers and dashes only (e.g. data-engineer)'
+      : !nameLocked && existingNames.some((n) => n.toLowerCase() === trimmed) ? `A project agent named “${trimmed}” already exists`
+      : undefined,
+    model: custom && !model.trim() ? 'Choose a model' : undefined,
+    budget: budget && !(Number(budget) > 0) ? 'Enter a positive number or leave empty' : undefined,
+    prompt: !prompt.trim() ? 'Add a role prompt so the agent knows what to do' : undefined,
+  };
+  const shown = (k: keyof typeof errors) => (touched[k] || submitted ? errors[k] : undefined);
+  const touch = (k: string) => setTouched((t) => ({ ...t, [k]: true }));
+  const errorCount = Object.values(errors).filter(Boolean).length;
+  const suggestion = slugify(name);
 
   const changeModel = (next: string, nextCustom: boolean) => {
     setModel(next);
@@ -218,83 +219,137 @@ function AgentForm({ agent, prefill, projectId, onSaved, onDeleted, onToggled }:
       setEffortNote(`Effort reset to Default: ${modelLabel(next)} doesn't support ${effort}.`);
     } else setEffortNote('');
   };
-
-  const save = async () => {
-    await api('PUT', `/library/agents${projectId ? `?project=${projectId}` : ''}`, {
-      layer,
-      agent: { name, description, model: model.trim(), effort: effort || undefined, tools, maxBudgetUsd: budget ? Number(budget) : undefined, prompt },
-    });
-    onSaved(name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+  const toggleTool = (t: string) => setTools((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
+  const addCustomTool = () => {
+    const t = toolDraft.trim();
+    if (t && !tools.includes(t)) setTools([...tools, t]);
+    setToolDraft('');
   };
 
-  const canToggle = !!(projectId && agent);
-  const toggle = async () => {
-    await api('POST', `/projects/${projectId}/agents/${agent!.name}/${agent!.disabled ? 'enable' : 'disable'}`);
-    onToggled();
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+    setServerError(undefined);
+    if (errorCount) {
+      setTimeout(() => form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), 0);
+      return;
+    }
+    setBusy(true);
+    try {
+      await api('PUT', `/library/agents${projectId ? `?project=${projectId}` : ''}`, {
+        layer,
+        agent: { name: trimmed, description, model: model.trim(), effort: effort || undefined, tools, maxBudgetUsd: budget ? Number(budget) : undefined, prompt },
+      });
+      initial.current = snapshot;
+      onDirty?.(false);
+      onSaved(trimmed);
+    } catch (err) {
+      setServerError((err as Error).message);
+      setBusy(false);
+    }
   };
 
   return (
-    <div className="stack">
+    <form ref={form} className="stack" onSubmit={save} noValidate>
       <div className="row">
-        <h2>{agent ? agent.name : 'New agent'}</h2>
-        {canToggle && agent!.disabled && <Badge value="disabled" />}
+        <h2>{customize ? `Customize ${init?.name}` : agent ? agent.name : 'New agent'}</h2>
+        {agent && <Badge value={agent.source} />}
       </div>
-      {canToggle && agent!.disabled && (
-        <div className="note warn row" role="status">
-          <span>This agent is disabled for this project. It isn't offered to the lead or planner, can't be used in workflows, and isn't exported to <code>.claude/agents</code>. Runs whose workflow uses it will fail.</span>
-          <span className="spacer" />
-          <Action kind="primary" small onRun={toggle}>Enable</Action>
+      {agent && !customize && <SourceLine item={agent} />}
+      {customize && <p className="note info">This creates a project version named {init?.name} that replaces the library one in this project only. The library item isn't changed.</p>}
+      {!projectId && agent?.source === 'builtin' && <p className="note info">Built-in items can't be edited in place. Saving creates a global version that overrides it.</p>}
+
+      <fieldset className="group">
+        <legend>Basics</legend>
+        <div className="field">
+          <label htmlFor={`${id}-name`}><span>Name</span></label>
+          <input id={`${id}-name`} value={name} readOnly={nameLocked} placeholder="data-engineer" autoComplete="off"
+            onChange={(e) => setName(e.target.value)} onBlur={() => touch('name')}
+            aria-invalid={shown('name') ? true : undefined} aria-describedby={`${id}-name-help ${shown('name') ? `${id}-name-err` : ''}`} />
+          <FieldError id={`${id}-name-err`} error={shown('name')} />
+          {shown('name') && suggestion && suggestion !== trimmed && !nameLocked && (
+            <span><button type="button" className="btn small" onClick={() => setName(suggestion)}>Use “{suggestion}”</button></span>
+          )}
+          <small id={`${id}-name-help`} className="hint">Lowercase letters, numbers and dashes.</small>
         </div>
-      )}
-      {agent && <SourceLine item={agent} />}
-      {agent?.source === 'builtin' && <p className="note info">Built-in agents can't be edited in place. Saving creates your own copy that overrides it.{projectId && ' Use “Disable for this project” to turn it off instead.'}</p>}
-      <div className="grid-2">
-        <label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder="data-engineer" /></label>
-        <ModelField model={model} custom={custom} onChange={changeModel} />
-      </div>
-      <div className="grid-2">
-        <EffortField model={model} custom={custom} effort={effort} note={effortNote} onChange={(v) => { setEffort(v); setEffortNote(''); }} />
-      </div>
-      <label className="field"><span>Description <small>(used by the architect to assign tasks)</small></span>
-        <input value={description} onChange={(e) => setDescription(e.target.value)} />
-      </label>
-      <div className="field">
-        <span>Tools</span>
+        <div className="field">
+          <label htmlFor={`${id}-desc`}><span>Description</span></label>
+          <input id={`${id}-desc`} value={description} onChange={(e) => setDescription(e.target.value)} aria-describedby={`${id}-desc-help`} />
+          <small id={`${id}-desc-help`} className="hint">Shown to the lead and planner so they pick the right agent.</small>
+        </div>
+      </fieldset>
+
+      <fieldset className="group">
+        <legend>Model</legend>
+        <div className="grid-2">
+          <ModelField model={model} custom={custom} onChange={changeModel} error={shown('model')} onBlur={() => touch('model')} />
+          <EffortField model={model} custom={custom} effort={effort} note={effortNote} onChange={(v) => { setEffort(v); setEffortNote(''); }} />
+        </div>
+      </fieldset>
+
+      <fieldset className="group">
+        <legend>Tools</legend>
         <div className="row wrap">
-          {TOOLS.map((t) => (
-            <label key={t} className="check">
-              <input type="checkbox" checked={tools.includes(t)} onChange={(e) => setTools(e.target.checked ? [...tools, t] : tools.filter((x) => x !== t))} />
-              {t}
-            </label>
+          {PRESETS.map(([label, set]) => (
+            <button key={label} type="button" className="btn small" onClick={() => setTools([...set, ...extraTools])}>{label}</button>
           ))}
         </div>
-        <input
-          placeholder="Extra tools, comma separated (e.g. mcp__github__create_issue)"
-          value={extraTools.join(', ')}
-          onChange={(e) => setTools([...tools.filter((t) => TOOLS.includes(t)), ...e.target.value.split(',').map((s) => s.trim()).filter(Boolean)])}
-        />
-      </div>
-      <label className="field inline"><span>Max $ per invocation</span>
-        <input type="number" min="0" step="0.5" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no limit" />
-      </label>
-      <label className="field"><span>Role prompt</span>
-        <textarea className="code" rows={18} value={prompt} onChange={(e) => setPrompt(e.target.value)} spellCheck={false} />
-      </label>
-      <div className="row wrap">
-        <LayerPicker value={layer} onChange={setLayer} projectId={projectId} />
+        <div className="chips" role="group" aria-label="Tools">
+          {TOOLS.map((t) => (
+            <button key={t} type="button" className={`chip ${tools.includes(t) ? 'on' : ''}`} aria-pressed={tools.includes(t)} onClick={() => toggleTool(t)}>
+              {tools.includes(t) && <Check size={12} aria-hidden />}{t}
+            </button>
+          ))}
+          {extraTools.map((t) => (
+            <span key={t} className="chip on mono">
+              {t}
+              <button type="button" className="x" aria-label={`Remove tool ${t}`} onClick={() => toggleTool(t)}><X size={12} /></button>
+            </span>
+          ))}
+        </div>
+        <input aria-label="Add custom tool" placeholder="Add custom tool, e.g. mcp__github__create_issue (Enter)" value={toolDraft}
+          onChange={(e) => setToolDraft(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomTool(); } }} onBlur={addCustomTool} />
+        {tools.length === 0
+          ? <p className="note warn">No tools selected: this agent can only reply with text.</p>
+          : <small className="hint">Agents can only use the tools you turn on.</small>}
+      </fieldset>
+
+      <details className="group">
+        <summary>Advanced</summary>
+        <label className="field" style={{ marginTop: 10 }}>
+          <span>Max $ per invocation</span>
+          <input type="number" min="0" step="0.5" value={budget} placeholder="no limit" onChange={(e) => setBudget(e.target.value)} onBlur={() => touch('budget')}
+            aria-invalid={shown('budget') ? true : undefined} aria-describedby={shown('budget') ? `${id}-budget-err` : undefined} />
+          <FieldError id={`${id}-budget-err`} error={shown('budget')} />
+        </label>
+      </details>
+
+      <fieldset className="group">
+        <legend>Role prompt</legend>
+        <div className="field">
+          <label htmlFor={`${id}-prompt`} className="hint">What this agent is and how it should work. Markdown is fine.</label>
+          <textarea id={`${id}-prompt`} className="code prompt" rows={20} value={prompt} spellCheck={false} placeholder="You are a careful backend engineer…"
+            onChange={(e) => setPrompt(e.target.value)} onBlur={() => touch('prompt')}
+            aria-invalid={shown('prompt') ? true : undefined} aria-describedby={shown('prompt') ? `${id}-prompt-err` : undefined} />
+          <div className="row"><FieldError id={`${id}-prompt-err`} error={shown('prompt')} /><span className="spacer" /><span className="hint">{prompt.length.toLocaleString()} chars</span></div>
+        </div>
+      </fieldset>
+
+      <ErrorNote error={serverError} />
+      <div className="form-foot">
+        {submitted && errorCount > 0 && <span role="alert" className="field-error">Fix {errorCount} {errorCount === 1 ? 'field' : 'fields'} to save</span>}
         <span className="spacer" />
-        {canToggle && (agent!.disabled
-          ? <Action kind="primary" onRun={toggle}>Enable</Action>
-          : <span title="Hides this agent in this project only. You can enable it again any time."><Action onRun={toggle}>{agent!.source === 'builtin' ? 'Disable for this project' : 'Disable'}</Action></span>)}
-        {agent && agent.source !== 'builtin' && (agent.source === 'global' || projectId) && (
-          <Action kind="danger" confirm={`Delete the ${agent.source} version of ${agent.name}?${agent.overrides.length ? ` The ${agent.overrides.at(-1)} version will be used again.` : ''}`}
-            onRun={async () => { await api('DELETE', `/library/agents/${agent.name}?layer=${agent.source}${projectId ? `&project=${projectId}` : ''}`); onDeleted(); }}>
-            Delete {agent.source} version
+        {!projectId && agent && agent.source === 'global' && (
+          <Action kind="danger" confirm={`Delete the global version of ${agent.name}?${agent.overrides.length ? ` The ${agent.overrides.at(-1)} version will be used again.` : ''}`}
+            onRun={async () => { await api('DELETE', `/library/agents/${agent.name}?layer=global`); onDeleted?.(); }}>
+            Delete global version
           </Action>
         )}
-        <Action kind="primary" onRun={save} disabled={!name.trim() || !prompt.trim() || !model.trim()}>Save</Action>
+        {onCancel && <button type="button" className="btn" onClick={() => confirmDiscard(dirty) && onCancel()}>Cancel</button>}
+        <button type="submit" className="btn light" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -316,12 +371,24 @@ stages:
     maxIterations: 2
 `;
 
-function WorkflowForm({ workflow, prefill, projectId, onSaved, onDeleted }: {
-  workflow?: WorkflowDef; prefill?: WorkflowDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void;
+/** Agent names a workflow's stages refer to. */
+export const workflowAgents = (w: { stages: { agent?: string; fixAgent?: string; type: string }[] }) =>
+  [...new Set(w.stages.flatMap((s) => [s.agent, s.type === 'verify' ? s.fixAgent : undefined]).filter((a): a is string => !!a))];
+
+export function WorkflowForm({ workflow, prefill, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onCancel, onDeleted, onDirty, customize }: {
+  workflow?: WorkflowDef; prefill?: WorkflowDef; projectId?: string; existingNames?: string[];
+  /** Agents enabled in the project; drives the "missing agents" warning. Omit on the global page. */
+  agentNames?: string[]; onAddAgent?: (name: string) => Promise<unknown>;
+  onSaved: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void; customize?: boolean;
 }) {
-  const [raw, setRaw] = useState(workflow?.raw ?? prefill?.raw ?? NEW_WORKFLOW);
-  const [layer, setLayer] = useState<Layer>(workflow?.source === 'global' || !projectId ? 'global' : 'project');
+  const init = workflow ?? prefill;
+  const [raw, setRaw] = useState(init?.raw ?? NEW_WORKFLOW);
   const [check, setCheck] = useState<{ ok: boolean; error?: string; workflow?: WorkflowDef }>();
+  const [busy, setBusy] = useState(false);
+  const [serverError, setServerError] = useState<string>();
+  const initial = useRef(raw);
+  const dirty = raw !== initial.current;
+  useEffect(() => onDirty?.(dirty), [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -331,32 +398,64 @@ function WorkflowForm({ workflow, prefill, projectId, onSaved, onDeleted }: {
   }, [raw]);
 
   const stages = useMemo(() => check?.workflow?.stages ?? [], [check]);
+  const wfName = check?.workflow?.name;
+  const duplicate = !!wfName && !init && existingNames.some((n) => n.toLowerCase() === wfName.toLowerCase());
+  const missing = agentNames ? workflowAgents({ stages }).filter((a) => !agentNames.includes(a)) : [];
+
+  const save = async () => {
+    setBusy(true);
+    setServerError(undefined);
+    try {
+      await api('PUT', `/library/workflows${projectId ? `?project=${projectId}` : ''}`, { layer: projectId ? 'project' : 'global', raw });
+      initial.current = raw;
+      onDirty?.(false);
+      onSaved(check!.workflow!.name);
+    } catch (e) {
+      setServerError((e as Error).message);
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="stack">
-      <h2>{workflow ? workflow.name : 'New workflow'}</h2>
-      {workflow && <SourceLine item={workflow} />}
-      {workflow?.source === 'builtin' && <p className="note info">Built-in workflows can't be edited in place. Saving creates your own copy that overrides it.</p>}
-      {stages.length > 0 && (
-        <div className="pipeline">
-          {stages.map((s) => (
-            <div key={s.id} className={`stage-chip ${s.optional ? 'optional' : ''}`}>
-              <b>{s.id}</b>
-              <small>{s.type === 'fanout' ? `parallel tasks ×${s.maxParallel ?? 3}` : s.agent}{s.type === 'verify' ? ` ↺ ${s.fixAgent ?? 'engineer'}` : ''}</small>
-              <span className="chip-flags">
-                {s.output && <i>{s.output}</i>}
-                {s.approval && <i>inspection</i>}
-                {s.optional && <i>optional</i>}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      <textarea className="code" rows={26} value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} />
-      {check && !check.ok && <ErrorNote error={check.error} />}
-      <details className="hint">
-        <summary>Stage reference</summary>
-        <pre className="code-block">{`type: agent | fanout | verify
+      <div className="row">
+        <h2>{customize ? `Customize ${init?.name}` : workflow ? workflow.name : 'New workflow'}</h2>
+        {workflow && <Badge value={workflow.source} />}
+      </div>
+      {workflow && !customize && <SourceLine item={workflow} />}
+      {customize && <p className="note info">This creates a project version named {init?.name} that replaces the library one in this project only. The library item isn't changed.</p>}
+      {!projectId && workflow?.source === 'builtin' && <p className="note info">Built-in items can't be edited in place. Saving creates a global version that overrides it.</p>}
+      <fieldset className="group">
+        <legend>Definition</legend>
+        <p className="hint">Each stage names an agent.{projectId && ' Agents must be added to this project to run.'}</p>
+        {stages.length > 0 && (
+          <div className="pipeline" aria-label="Pipeline preview">
+            {stages.map((s) => (
+              <div key={s.id} className={`stage-chip ${s.optional ? 'optional' : ''}`}>
+                <b>{s.id}</b>
+                <small>{s.type === 'fanout' ? `parallel tasks ×${s.maxParallel ?? 3}` : s.agent}{s.type === 'verify' ? ` ↺ ${s.fixAgent ?? 'engineer'}` : ''}</small>
+                <span className="chip-flags">
+                  {s.output && <i>{s.output}</i>}
+                  {s.approval && <i>inspection</i>}
+                  {s.optional && <i>optional</i>}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        <textarea className="code" rows={26} value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} aria-label="Workflow YAML"
+          aria-invalid={duplicate || (check && !check.ok) ? true : undefined} />
+        {check && !check.ok && <ErrorNote error={check.error} />}
+        {duplicate && <small className="field-error" role="alert">A workflow named “{wfName}” already exists in this project (edit it instead).</small>}
+        {missing.length > 0 && (
+          <div className="note warn stack">
+            <span>This workflow needs {missing.map((a) => `“${a}”`).join(', ')}, which {missing.length === 1 ? "isn't" : "aren't"} added to this project. Runs using it will fail.</span>
+            {onAddAgent && <span className="row wrap">{missing.map((a) => <Action key={a} small onRun={() => onAddAgent(a)}>Add {a}</Action>)}</span>}
+          </div>
+        )}
+        <details className="hint">
+          <summary>Stage reference</summary>
+          <pre className="code-block">{`type: agent | fanout | verify
 agent: <agent name>            # agent and verify stages
 produces: [file.md]            # must exist in the artifacts dir afterwards
 output: criteria | tasks | verdict
@@ -366,20 +465,19 @@ instructions: extra text for this step
 maxParallel: 3                 # fanout
 fixAgent: engineer             # verify: who fixes failures
 maxIterations: 3               # verify: rounds before giving up`}</pre>
-      </details>
-      <div className="row wrap">
-        <LayerPicker value={layer} onChange={setLayer} projectId={projectId} />
+        </details>
+      </fieldset>
+      <ErrorNote error={serverError} />
+      <div className="form-foot">
         <span className="spacer" />
-        {workflow && workflow.source !== 'builtin' && (workflow.source === 'global' || projectId) && (
-          <Action kind="danger" confirm={`Delete the ${workflow.source} version of ${workflow.name}?`}
-            onRun={async () => { await api('DELETE', `/library/workflows/${workflow.name}?layer=${workflow.source}${projectId ? `&project=${projectId}` : ''}`); onDeleted(); }}>
-            Delete {workflow.source} version
+        {!projectId && workflow && workflow.source === 'global' && (
+          <Action kind="danger" confirm={`Delete the global version of ${workflow.name}?`}
+            onRun={async () => { await api('DELETE', `/library/workflows/${workflow.name}?layer=global`); onDeleted?.(); }}>
+            Delete global version
           </Action>
         )}
-        <Action kind="primary" disabled={!check?.ok} onRun={async () => {
-          await api('PUT', `/library/workflows${projectId ? `?project=${projectId}` : ''}`, { layer, raw });
-          onSaved(check!.workflow!.name);
-        }}>Save</Action>
+        {onCancel && <button type="button" className="btn" onClick={() => confirmDiscard(dirty) && onCancel()}>Cancel</button>}
+        <button type="button" className="btn light" disabled={!check?.ok || duplicate || busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
       </div>
     </div>
   );

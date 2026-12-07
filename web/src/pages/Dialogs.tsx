@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Folder } from 'lucide-react';
 import { api, navigate, useFetch, ApiError, type Library, type Run } from '../api.ts';
 import { ErrorNote, Modal } from '../components.tsx';
+import { workflowAgents } from './Library.tsx';
 import { useUi } from '../ui.tsx';
 
 export function NewTaskDialog({ projectId, onClose }: { projectId?: string; onClose: () => void }) {
@@ -28,6 +29,13 @@ export function NewTaskDialog({ projectId, onClose }: { projectId?: string; onCl
     }
   };
   const wf = lib.data?.workflows.find((w) => w.name === workflow);
+  const agentNames = (lib.data?.agents ?? []).map((a) => a.name);
+  const workflows = lib.data?.workflows ?? [];
+  const noAgents = !!lib.data && agentNames.length === 0;
+  const missingOf = (w: (typeof workflows)[number]) => workflowAgents(w).filter((a) => !agentNames.includes(a));
+  const agentsLink = `/projects/${project}/agents/definitions`;
+  // the selection may vanish when the project changes
+  useEffect(() => { if (lib.data && workflow && workflow !== 'auto' && !workflows.some((w) => w.name === workflow)) setWorkflow(''); }, [lib.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <Modal
@@ -59,13 +67,26 @@ export function NewTaskDialog({ projectId, onClose }: { projectId?: string; onCl
         </label>
         <label className="field inline">
           <span>Workflow</span>
-          <select value={workflow} onChange={(e) => setWorkflow(e.target.value)}>
-            <option value="">Project default</option>
-            <option value="auto">auto — lead decides</option>
-            {lib.data?.workflows.map((w) => <option key={w.name} value={w.name}>{w.name}</option>)}
-          </select>
+          {lib.data && workflows.length === 0 ? (
+            <select value="" disabled aria-label="Workflow"><option value="">Default (single build step)</option></select>
+          ) : (
+            <select value={workflow} onChange={(e) => setWorkflow(e.target.value)} aria-label="Workflow">
+              <option value="">Project default</option>
+              <option value="auto">auto — lead decides</option>
+              {workflows.map((w) => {
+                const miss = missingOf(w);
+                return <option key={w.name} value={w.name} disabled={miss.length > 0}>{w.name}{miss.length ? ` — needs ${miss.join(', ')}` : ''}</option>;
+              })}
+            </select>
+          )}
         </label>
       </div>
+      {noAgents && (
+        <p className="hint">
+          No agents added — this task will run with the default generalist.{' '}
+          <a href={agentsLink} onClick={(e) => { e.preventDefault(); onClose(); navigate(agentsLink); }}>Add agents</a>
+        </p>
+      )}
       {wf && <p className="hint">{wf.description} · {wf.stages.map((s) => s.id).join(' › ')}</p>}
       <ErrorNote error={error} />
     </Modal>
