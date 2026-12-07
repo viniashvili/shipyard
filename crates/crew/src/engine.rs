@@ -721,6 +721,7 @@ impl Engine {
         let worktree = PathBuf::from(&ctx.run.lock().worktree);
         let scope = follow_up_of(&def.id);
 
+        let max_criteria = ctx.config.max_criteria.unwrap_or(10).max(1) as usize;
         let mut problems: Vec<String> = vec![];
         for attempt in 1..=3 {
             let mut extra = vec![];
@@ -751,12 +752,12 @@ impl Engine {
             problems = self.update(&ctx.run, |r| {
                 let mut p = missing_artifacts(r, def);
                 match def.output {
-                    Some(OutputKind::Criteria) => p.extend(apply_criteria(r, &res.structured)),
+                    Some(OutputKind::Criteria) => p.extend(apply_criteria(r, &res.structured, max_criteria)),
                     Some(OutputKind::Tasks) => p.extend(apply_tasks(r, &ctx.agents, &res.structured, scope)),
                     Some(OutputKind::Verdict) => apply_verdict(r, &res.structured, false),
                     Some(OutputKind::Followup) => {
                         let n = scope.unwrap_or_default();
-                        p.extend(append_criteria(r, n, &res.structured));
+                        p.extend(append_criteria(r, n, &res.structured, max_criteria.div_ceil(2)));
                         if p.is_empty() {
                             shape_follow_up(r, n);
                         }
@@ -1020,17 +1021,26 @@ impl Engine {
         let max = def.max_iterations.unwrap_or(3);
         let worktree = PathBuf::from(&ctx.run.lock().worktree);
         let checker = def.agent.clone().unwrap_or_default();
-        // "needs review" goes back to the tester once per stage run before it reaches the user.
-        let mut rechecked = false;
         loop {
             let (round, ids, passed, decided) = self.update(&ctx.run, |r| {
                 let st = stage_mut(r, &def.id);
                 let round = st.iterations.unwrap_or(0) + 1;
                 st.iterations = Some(round);
                 let already = std::mem::take(&mut st.partial_verdicts);
+                if round == 1 {
+                    for c in r.criteria.iter_mut().filter(|c| c.reviewed.as_deref() == Some("auto")) {
+                        c.reviewed = None;
+                        c.status = CriterionStatus::Pending;
+                    }
+                }
                 // The user's review decisions stick. Round 1 checks everything else; later rounds
                 // only re-check what is not passing, so earlier passes keep their status and evidence.
                 let mut selected = select_for_round(&r.criteria, round);
+                if let (Some(n), 1) = (follow_up_of(&def.id), round) {
+                    // Follow-ups verify their own new criteria; earlier passes are covered by the regression test run.
+                    let marker = follow_up_marker(n);
+                    selected.retain(|id| r.criteria.iter().any(|c| &c.id == id && (c.covered_by.contains(&marker) || c.status != CriterionStatus::Pass)));
+                }
                 // Resuming after a tester crashed: keep the verdicts the other testers already gave.
                 selected.retain(|id| !already.contains(id));
                 for c in r.criteria.iter_mut().filter(|c| selected.contains(&c.id)) {
@@ -1072,20 +1082,20 @@ impl Engine {
             let id_list: Vec<String> = ids.split(", ").map(String::from).collect();
             let groups = tester_groups(&id_list, ctx.config.parallel_verify_from.unwrap_or(8) as usize);
             let (structured, summary) = self.run_testers(ctx, def, round, &checker, &worktree, &ask, &groups).await?;
-            let (mut failing, mut review) = self.update(&ctx.run, |r| {
+            let (failing, review) = self.update(&ctx.run, |r| {
                 apply_verdict(r, &structured, true);
                 stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
                 failing_and_review(r)
             });
-            if review > 0 && !rechecked {
-                rechecked = true;
-                if let Some(counts) = self.recheck(ctx, def, round, &checker, &worktree).await? {
-                    (failing, review) = counts;
-                }
-            }
             git::commit_all(&worktree, &format!("[orch] {} #{round}", def.id)).await?;
             if failing.is_empty() || round >= max {
                 if failing.is_empty() && review == 0 {
+                    return Ok(false);
+                }
+                if ctx.config.review_mode.as_deref() != Some("pause") {
+                    // Don't stop the run: drop criteria the tester says are wrong, mark the rest as not verified.
+                    let open = self.update(&ctx.run, auto_resolve);
+                    self.info(&ctx.run_id, format!("Finished verification without stopping. Not verified, check before launching: {}", open.join(", ")));
                     return Ok(false);
                 }
                 let mut why = vec![];
@@ -1224,61 +1234,6 @@ impl Engine {
                 git::remove_worktree(Path::new(&project.path), Path::new(&run.worktree)).await;
             }
         }
-    }
-
-    /// Second look at criteria the tester marked `needs_review`: it gets its own evidence back and must
-    /// either check them for real or name the concrete thing that makes that impossible here.
-    /// Returns the new (failing, needs-review) counts, or None if the re-check itself didn't produce verdicts.
-    async fn recheck(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef, round: u32, checker: &str, worktree: &Path) -> Result<Option<(Vec<Criterion>, usize)>> {
-        let open: Vec<String> = ctx
-            .run
-            .lock()
-            .criteria
-            .iter()
-            .filter(|c| c.status == CriterionStatus::NeedsReview && c.review_reason.as_deref().is_none_or(|r| r == "not_run"))
-            .map(|c| format!("## {}: {}\nYour note: {}", c.id, c.text, c.evidence.as_deref().unwrap_or("(none)")))
-            .collect();
-        if open.is_empty() {
-            // Everything left genuinely needs a person or is a wrong criterion: nothing to gain from a re-check.
-            return Ok(None);
-        }
-        self.info(&ctx.run_id, format!("Re-checking {} criteria marked \"needs review\" before asking you.", open.len()));
-        let ask = format!(
-            "# Re-check before asking the user (round {round})\n\
-             You marked these criteria `needs_review`. The user has to check every one of those by hand, so only leave a criterion there \
-             when it truly cannot be checked in this environment.\n\n{}\n\n\
-             For each one, do the check now and return `pass` or `fail` with evidence:\n\
-             - \"I did not run X\" or \"needs a live run\" is not a reason. Run it: start the project's server or app in the background on a \
-             free port with a scratch data directory, call its API with curl, check its UI with headless Chrome screenshots and DevTools \
-             clicks (see your instructions), or write a small test or script.\n\
-             - Keep `needs_review` only if checking needs something you don't have (a physical device, credentials, a paid external \
-             service, human taste) — name that thing — or if the criterion itself is wrong.\n\
-             - Stop every process you start before finishing.\n\
-             Return verdicts only for the criteria listed above.",
-            open.join("\n\n")
-        );
-        let res = self
-            .invoke(
-                ctx,
-                InvokeOpts {
-                    agent: checker.to_string(),
-                    stage_id: def.id.clone(),
-                    task_id: None,
-                    label: format!("verify #{round} · re-check"),
-                    cwd: worktree.to_path_buf(),
-                    schema: Some(schemas::verdict()),
-                    prompt: self.stage_prompt(ctx, Some(def), vec![ask]),
-                },
-            )
-            .await?;
-        if !res.ok {
-            self.store.log(&ctx.run_id, None, LogKind::Error, format!("Re-check failed, keeping the first verdicts: {}", res.error.unwrap_or_default()));
-            return Ok(None);
-        }
-        Ok(Some(self.update(&ctx.run, |r| {
-            apply_verdict(r, &res.structured, true);
-            failing_and_review(r)
-        })))
     }
 
     // ------------------------------------------------------------ prompts
@@ -1584,7 +1539,7 @@ fn follow_up_marker(n: u32) -> String {
 }
 
 /// Append the PM's new criteria after the existing ones. Returns problems; changes nothing if any.
-pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>) -> Vec<String> {
+pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>, max_new: usize) -> Vec<String> {
     let texts: Vec<String> = out
         .as_ref()
         .and_then(|o| o.get("acceptanceCriteria"))
@@ -1593,6 +1548,9 @@ pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>) -> Vec<S
         .unwrap_or_default();
     if texts.is_empty() {
         return vec!["no new acceptance criteria returned".into()];
+    }
+    if texts.len() > max_new {
+        return vec![format!("{} new criteria is too many for a follow-up: keep only must-haves, at most {max_new}", texts.len())];
     }
     // Validate superseded ids before changing anything, so a rejected output leaves the run untouched.
     let superseded: Vec<(String, String)> = out
@@ -1675,7 +1633,7 @@ fn follow_up_spec_prompt(r: &Run, n: u32) -> String {
     if !errors.is_empty() {
         parts.push(format!("# The run previously failed — treat follow-up {n} as the user's hint on how to continue\n{}", errors.join("\n")));
     }
-    parts.push(format!("Write NEW acceptance criteria only for what follow-up {n} asks for (they are numbered by the orchestrator; never repeat or rewrite existing ones). \
+    parts.push(format!("Write NEW acceptance criteria only for what follow-up {n} asks for — at most 5, must-haves only (they are numbered by the orchestrator; never repeat or rewrite existing ones). \
          If follow-up {n} changes or removes something an existing criterion requires, list that criterion in `superseded` with the reason — \
          otherwise it would still be verified and contradict the new criteria. Only list criteria that truly conflict; everything else stays and is re-checked. \
          Set `large` to true only if the change needs several independent parallel tasks; otherwise false. Return structured output."));
@@ -1707,10 +1665,13 @@ fn missing_artifacts(r: &Run, def: &StageDef) -> Vec<String> {
         .collect()
 }
 
-fn apply_criteria(r: &mut Run, out: &Option<Value>) -> Vec<String> {
+fn apply_criteria(r: &mut Run, out: &Option<Value>, max: usize) -> Vec<String> {
     let list = out.as_ref().and_then(|o| o.get("acceptanceCriteria")).and_then(Value::as_array).cloned().unwrap_or_default();
     if list.is_empty() {
         return vec!["no acceptance criteria returned".into()];
+    }
+    if list.len() > max {
+        return vec![format!("{} acceptance criteria is too many: merge related ones and keep only must-haves, at most {max}", list.len())];
     }
     let mut seen = HashSet::new();
     let mut problems = vec![];
@@ -1887,6 +1848,24 @@ fn tester_groups(ids: &[String], from: usize) -> Vec<Vec<String>> {
     let k = ids.len().div_ceil(6).clamp(2, 3);
     let size = ids.len().div_ceil(k);
     ids.chunks(size).map(|c| c.to_vec()).collect()
+}
+
+/// Resolve every open criterion without the user: wrong criteria are dropped, everything else is marked
+/// "not verified" (status waived, reviewed = "auto") with the tester's evidence. Returns the ids.
+fn auto_resolve(r: &mut Run) -> Vec<String> {
+    let mut ids = vec![];
+    for c in r.criteria.iter_mut().filter(|c| !c.resolved()) {
+        let why = match (c.status, c.review_reason.as_deref()) {
+            (CriterionStatus::NeedsReview, Some("criterion_wrong")) => "dropped: the tester found this criterion wrong",
+            (CriterionStatus::Fail, _) => "still failing after the fix rounds",
+            _ => "couldn't be verified automatically",
+        };
+        c.review_note = Some(format!("Not verified ({why}){}", c.evidence.as_ref().map(|e| format!(": {}", clip(e, 300))).unwrap_or_default()));
+        c.status = CriterionStatus::Waived;
+        c.reviewed = Some("auto".into());
+        ids.push(c.id.clone());
+    }
+    ids
 }
 
 /// Apply only the verdicts given (no "missing verdict" failures); returns the ids that got one.
@@ -2069,7 +2048,7 @@ mod tests {
         r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
         let before: Vec<String> = r.criteria.iter().map(|c| c.id.clone()).collect();
         let out = Some(json!({ "acceptanceCriteria": [{ "text": "new a", "id": "AC-1" }, { "text": " new b " }, { "text": "  " }], "large": true }));
-        assert!(append_criteria(&mut r, 1, &out).is_empty());
+        assert!(append_criteria(&mut r, 1, &out, 5).is_empty());
         let ids: Vec<&str> = r.criteria.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["AC-1", "AC-2", "AC-3", "AC-4"]);
         assert_eq!(r.criteria[0].status, CriterionStatus::Pass);
@@ -2078,7 +2057,7 @@ mod tests {
         assert_eq!(r.follow_ups[0].large, Some(true));
         assert_eq!(before.len(), 2);
         let n = r.criteria.len();
-        assert!(!append_criteria(&mut r, 1, &Some(json!({ "acceptanceCriteria": [] }))).is_empty());
+        assert!(!append_criteria(&mut r, 1, &Some(json!({ "acceptanceCriteria": [] })), 5).is_empty());
         assert_eq!(r.criteria.len(), n);
     }
 
@@ -2120,7 +2099,7 @@ mod tests {
     fn follow_up_plan_appends_scoped_tasks() {
         let mut r = run();
         r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
-        assert!(append_criteria(&mut r, 1, &Some(json!({ "acceptanceCriteria": [{ "text": "n" }], "large": true }))).is_empty());
+        assert!(append_criteria(&mut r, 1, &Some(json!({ "acceptanceCriteria": [{ "text": "n" }], "large": true })), 5).is_empty());
         assert_eq!(new_criteria(&r, 1), ["AC-2"]);
         let agents: IndexMap<String, AgentDef> = IndexMap::from([(
             "engineer".to_string(),
@@ -2243,13 +2222,29 @@ mod tests {
         r.criteria = vec![crit("AC-1", CriterionStatus::Pass), Criterion { reviewed: Some("confirmed".into()), ..crit("AC-2", CriterionStatus::Pass) }];
         let out = Some(json!({ "acceptanceCriteria": [{ "text": "no aliases" }], "large": false,
             "superseded": [{ "id": "ac-1", "reason": "aliases removed" }, { "id": "AC-2", "reason": "x" }] }));
-        assert!(append_criteria(&mut r, 1, &out).is_empty());
+        assert!(append_criteria(&mut r, 1, &out, 5).is_empty());
         assert_eq!((r.criteria[0].status, r.criteria[0].reviewed.as_deref()), (CriterionStatus::Waived, Some("superseded")));
         assert_eq!(r.criteria[1].reviewed.as_deref(), Some("confirmed"), "user decisions are never overridden");
         assert_eq!(r.criteria[2].id, "AC-3");
         let bad = Some(json!({ "acceptanceCriteria": [{ "text": "t" }], "large": false, "superseded": [{ "id": "AC-99", "reason": "" }] }));
-        assert_eq!(append_criteria(&mut r, 1, &bad).len(), 1, "unknown ids are rejected");
+        assert_eq!(append_criteria(&mut r, 1, &bad, 5).len(), 1, "unknown ids are rejected");
         assert_eq!(r.criteria.len(), 3, "a rejected output changes nothing");
+    }
+
+
+    #[test]
+    fn auto_mode_resolves_open_criteria_and_caps_are_enforced() {
+        let mut r = run();
+        r.criteria = vec![
+            crit("AC-1", CriterionStatus::Pass),
+            Criterion { review_reason: Some("criterion_wrong".into()), ..crit("AC-2", CriterionStatus::NeedsReview) },
+            crit("AC-3", CriterionStatus::Fail),
+        ];
+        assert_eq!(auto_resolve(&mut r), vec!["AC-2", "AC-3"]);
+        assert!(r.criteria.iter().all(Criterion::resolved));
+        assert!(r.criteria[1].review_note.as_deref().unwrap().contains("criterion wrong"));
+        let eleven = Some(json!({ "acceptanceCriteria": (1..=11).map(|i| json!({ "id": format!("AC-{i}"), "text": "t" })).collect::<Vec<_>>() }));
+        assert_eq!(apply_criteria(&mut r, &eleven, 10).len(), 1, "more than 10 criteria are rejected");
     }
 
 }

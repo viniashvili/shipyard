@@ -159,7 +159,12 @@ export function RunPage({ id }: { id: string }) {
                 <span className="aside">{money(run.costUsd)} · {run.invocations.length} agent calls</span>
               </div>
               <div className="block-body say">
-                {run.criteria.length > 0 && <>All {run.criteria.length} acceptance criteria verified. </>}
+                {run.criteria.length > 0 && (() => {
+                  const unverified = run.criteria.filter((c) => c.reviewed === 'auto').map((c) => c.id);
+                  return unverified.length
+                    ? <>{run.criteria.length - unverified.length} of {run.criteria.length} criteria verified; <b>not verified: {unverified.join(', ')}</b> — check those before launching. </>
+                    : <>All {run.criteria.length} acceptance criteria verified. </>;
+                })()}
                 The work is on <span className="mono">{run.branch}</span>
                 {run.merged ? '.' : ' — review the changes below and launch when you\'re happy.'}
               </div>
@@ -405,6 +410,7 @@ function Workers({ run, st, events }: { run: Run; st: StageState; events: LogEve
 }
 
 const REVIEW_TAG: Record<string, string> = { needs_review: 'needs your review', fail: 'failing', waived: 'waived by you' };
+// Auto-resolved criteria keep status "waived"; the tag above is chosen from `reviewed` first.
 const REASON_TAG: Record<string, string> = { not_run: 'tester couldn\u2019t run the check', needs_human: 'needs a person to check', criterion_wrong: 'criterion looks wrong' };
 
 function Criteria({ run }: { run: Run }) {
@@ -421,13 +427,13 @@ function Criteria({ run }: { run: Run }) {
       </div>
       <div className="tl">
         {run.criteria.map((c) => (
-          <div key={c.id} className={`tl-item ${c.status === 'waived' ? 'waived' : ''}`}>
+          <div key={c.id} className={`tl-item ${c.status === 'waived' && c.reviewed !== 'auto' ? 'waived' : ''}`}>
             <span className="ico"><StatusIcon status={c.status} size={17} /></span>
             <div className="text">
               {c.text}<span className="tag">{c.id}</span>
               {REVIEW_TAG[c.status] && (
-                <span className={`tag c-${c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>
-                  {c.reviewed === 'superseded' ? 'superseded by a follow-up'
+                <span className={`tag c-${c.reviewed === 'auto' ? 'amber' : c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>
+                  {c.reviewed === 'auto' ? 'not verified — check it' : c.reviewed === 'superseded' ? 'superseded by a follow-up'
                     : c.status === 'needs_review' && c.reviewReason ? REASON_TAG[c.reviewReason] : REVIEW_TAG[c.status]}
                 </span>
               )}
@@ -435,7 +441,7 @@ function Criteria({ run }: { run: Run }) {
             </div>
             <span className="right">{c.coveredBy.join(', ')}</span>
             {c.evidence && <div className="detail">+ {c.evidence.length > 300 ? `${c.evidence.slice(0, 300)}…` : c.evidence}</div>}
-            {c.reviewNote && <div className="detail">{c.reviewed === 'superseded' ? c.reviewNote : `Your note: ${c.reviewNote}`}</div>}
+            {c.reviewNote && <div className="detail">{c.reviewed === 'superseded' || c.reviewed === 'auto' ? c.reviewNote : `Your note: ${c.reviewNote}`}</div>}
             {editable && (reviewing ? !resolved(c) || c.reviewed : c.reviewed) && <CriterionReview run={run} c={c} />}
           </div>
         ))}

@@ -113,6 +113,11 @@ pub struct ProjectConfig {
     pub max_parallel_agents: Option<u32>,
     /// Split verification across parallel testers from this many criteria (default 8; 0 = never).
     pub parallel_verify_from: Option<u32>,
+    /// "auto" (default): verification never stops for the user; what couldn't be verified is marked and the
+    /// run completes. "pause": wait for the user to confirm or waive open criteria.
+    pub review_mode: Option<String>,
+    /// Most acceptance criteria a spec may have (default 10); follow-ups add at most half of it.
+    pub max_criteria: Option<u32>,
     /// Passed to `claude --setting-sources`. Default "project".
     pub setting_sources: Option<String>,
     pub permission_mode: Option<String>,

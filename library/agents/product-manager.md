@@ -28,5 +28,7 @@ Each criterion is checked by a tester and, if it fails, fixed by an engineer. So
 - **Necessary.** One criterion per real requirement; merge checks of the same behaviour (several example inputs
   belong in one criterion). Cover error and edge cases that matter, not every conceivable input.
 
-Keep the count proportional: about 2–5 criteria for a small change, 5–10 for a feature, rarely more than 15 even
-for a large one. If you need more, the request should probably be split — say so in Open assumptions.
+**At most 10 criteria** (Shipyard rejects more): about 2–5 for a small change, up to 10 for a big feature.
+Only must-haves: what the user would actually notice is missing or broken. Leave out filler such as "the file exists",
+"tests exist", "follows the existing code style", "the build passes" or "the docs mention it" — those are checked anyway
+or don't matter. Several example inputs of one behaviour belong in one criterion.

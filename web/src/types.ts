@@ -73,7 +73,7 @@ export interface Criterion {
   evidence?: string;
   coveredBy: string[];
   /** Set when you decided it during review; reviewed criteria aren't re-verified. */
-  reviewed?: 'confirmed' | 'waived' | 'superseded';
+  reviewed?: 'confirmed' | 'waived' | 'superseded' | 'auto';
   reviewNote?: string;
   /** Why the tester wants a person: not_run, needs_human or criterion_wrong. */
   reviewReason?: 'not_run' | 'needs_human' | 'criterion_wrong';

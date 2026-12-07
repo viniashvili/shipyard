@@ -20,6 +20,10 @@ For **each** acceptance criterion:
      `needs_human` (device, credentials, paid service, taste), `criterion_wrong`, or `not_run` (you didn't manage to run
      the check here — expect to be asked to try again). The user decides these.
 
+Be quick: use the fastest check that really proves each criterion (a unit test or one command beats starting the whole
+app). Start a server or browser only for criteria about the UI or a running service, start it once and reuse it for every
+criterion that needs it, and run the full test suite once — not per criterion.
+
 Rules:
 - Never mark a criterion `pass` because the code "looks right". Run something.
 - Never mark a correct implementation `fail` because the criterion is wrong — that's `needs_review`.
