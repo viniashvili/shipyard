@@ -3,7 +3,8 @@ import { Check, Library as LibraryIcon, Plus, Workflow, X } from 'lucide-react';
 import { api, useFetch, type AgentDef, type Library, type WorkflowDef } from '../api.ts';
 import type { GenerateResult, GeneratedAgent } from '../types.ts';
 import { GenerateStart } from './GenerateStart.tsx';
-import { Action, Badge, ErrorNote, Tabs } from '../components.tsx';
+import { Action, Badge, ErrorNote, Tabs, toast } from '../components.tsx';
+import { EditWithAiButton } from './EditWithAi.tsx';
 import { AgentIcon } from '../icons.tsx';
 import { Topbar } from '../App.tsx';
 import { CUSTOM, defaultEffortLabel, resolveModel, EFFORT_LEVELS, type Effort, MODELS, effortsFor, modelInfo, modelLabel } from '../models.ts';
@@ -151,13 +152,16 @@ function FieldError({ id, error }: { id: string; error?: string }) {
   return error ? <small id={id} className="field-error">{error}</small> : null;
 }
 
+const aiApplied = (onSaved: (name: string) => void) => (name: string) => { onSaved(name); toast({ text: `Updated ${name} with AI` }); };
 const confirmDiscard = (dirty: boolean) => !dirty || window.confirm('Discard changes?');
 
-export function AgentForm({ agent, prefill, generated, projectId, existingNames = [], onSaved, onCancel, onDeleted, onDirty, customize }: {
+export function AgentForm({ agent, prefill, generated, projectId, existingNames = [], onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize }: {
   agent?: AgentDef; prefill?: AgentDef; generated?: GeneratedAgent; projectId?: string;
   /** Names already used in this project (project items and added library items), for the duplicate check. */
   existingNames?: string[];
   onSaved: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void;
+  /** After "Edit with AI" applied a revision; defaults to onSaved plus a toast. */
+  onAiApplied?: (name: string) => void;
   /** Shows the single "this creates a project version" note. */
   customize?: boolean;
 }) {
@@ -247,6 +251,13 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
       <div className="row">
         <h2>{customize ? `Customize ${init?.name}` : agent ? agent.name : 'New agent'}</h2>
         {agent && <Badge value={agent.source} />}
+        {agent && !customize && (
+          <>
+            <span className="spacer" />
+            <EditWithAiButton kind="agent" current={agent} projectId={projectId} dirty={dirty}
+              onApplied={(n) => (onAiApplied ?? aiApplied(onSaved))(n)} />
+          </>
+        )}
       </div>
       {agent && !customize && <SourceLine item={agent} />}
 
@@ -352,11 +363,11 @@ stages:
 export const workflowAgents = (w: { stages: { agent?: string; fixAgent?: string; type: string }[] }) =>
   [...new Set(w.stages.flatMap((s) => [s.agent, s.type === 'verify' ? s.fixAgent : undefined]).filter((a): a is string => !!a))];
 
-export function WorkflowForm({ workflow, prefill, generated, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onCancel, onDeleted, onDirty, customize }: {
+export function WorkflowForm({ workflow, prefill, generated, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize }: {
   workflow?: WorkflowDef; prefill?: WorkflowDef; generated?: { raw: string; missingAgents: string[] }; projectId?: string; existingNames?: string[];
   /** Agents enabled in the project; drives the "missing agents" warning. Omit on the global page. */
   agentNames?: string[]; onAddAgent?: (name: string) => Promise<unknown>;
-  onSaved: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void; customize?: boolean;
+  onSaved: (name: string) => void; onAiApplied?: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void; customize?: boolean;
 }) {
   const init = workflow ?? prefill;
   const [raw, setRaw] = useState(init?.raw ?? generated?.raw ?? NEW_WORKFLOW);
@@ -400,6 +411,13 @@ export function WorkflowForm({ workflow, prefill, generated, projectId, existing
       <div className="row">
         <h2>{customize ? `Customize ${init?.name}` : workflow ? workflow.name : 'New workflow'}</h2>
         {workflow && <Badge value={workflow.source} />}
+        {workflow && !customize && (
+          <>
+            <span className="spacer" />
+            <EditWithAiButton kind="workflow" current={workflow} projectId={projectId} dirty={dirty}
+              onApplied={(n) => (onAiApplied ?? aiApplied(onSaved))(n)} />
+          </>
+        )}
       </div>
       {workflow && !customize && <SourceLine item={workflow} />}
       <fieldset className="group">
