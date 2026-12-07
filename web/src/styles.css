@@ -457,8 +457,9 @@ details > summary { cursor: pointer; }
 .switch-row input[role='switch']:checked { background: var(--blue); }
 .switch-row input[role='switch']:checked::after { transform: translateX(14px); }
 .switch-row input[role='switch']:disabled { opacity: 0.5; cursor: not-allowed; }
-.topbar-actions { min-width: 0; }
-.topbar-actions .seg { overflow-x: auto; max-width: 100%; }
+.topbar-actions { min-width: 0; flex: 0 1 auto; }
+.topbar-actions .seg { overflow-x: auto; max-width: 100%; min-width: 0; flex: 0 1 auto; scrollbar-width: none; }
+.topbar-actions > .btn { flex: none; }
 @media (max-width: 760px) {
   .chat-shell { grid-template-columns: minmax(0, 1fr); }
   .chat-list { position: absolute; inset: 0 20% 0 0; z-index: 6; background: rgba(14, 14, 16, 0.97); transform: translateX(-102%); transition: transform 0.2s; }
