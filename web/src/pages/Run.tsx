@@ -102,7 +102,7 @@ export function RunPage({ id }: { id: string }) {
               {state.label}
             </span>
             {['running', 'queued', 'awaiting_approval'].includes(run.status) && (
-              <Action kind="ghost" confirm="Stop all agents in this run?" onRun={act('cancel')}><Square size={14} /> Stop</Action>
+              <Action kind="ghost" confirm="Stop all agents in this run?" destructive onRun={act('cancel')}><Square size={14} /> Stop</Action>
             )}
             {['failed', 'interrupted', 'cancelled'].includes(run.status) && (
               <Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>
@@ -111,7 +111,7 @@ export function RunPage({ id }: { id: string }) {
               <LaunchButton run={run} projectPath={project?.path} />
             )}
             {!['running', 'queued'].includes(run.status) && (
-              <Action kind="ghost" confirm="Delete this run with its worktrees, branches and artifacts?"
+              <Action kind="ghost" confirm="Delete this run with its worktrees, branches and artifacts?" destructive
                 onRun={async () => { await api('DELETE', `/runs/${id}`); navigate(project ? `/projects/${project.id}` : '/'); }}>
                 <Trash2 size={14} />
               </Action>

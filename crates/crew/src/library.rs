@@ -383,18 +383,21 @@ pub fn lead_agent(project: &Project) -> Option<AgentDef> {
     load_agents(Some(&project.path)).get("lead").cloned()
 }
 
-/// Model for `agent`: run override > project models[agent] > settings models[agent] > the agent's own model > sonnet.
+/// Model for `agent`: run override > project models[agent] > settings models[agent] > the agent's own model
+/// > settings defaultModel > sonnet.
 pub fn resolve_model(
     run_override: Option<&str>,
     project: Option<&IndexMap<String, String>>,
     settings: &IndexMap<String, String>,
     agent: &str,
     agent_model: Option<&str>,
+    fallback: Option<&str>,
 ) -> String {
     run_override
         .or_else(|| project.and_then(|m| m.get(agent)).map(String::as_str))
         .or_else(|| settings.get(agent).map(String::as_str))
         .or(agent_model)
+        .or(fallback)
         .unwrap_or("sonnet")
         .to_string()
 }
@@ -402,7 +405,8 @@ pub fn resolve_model(
 /// Model for the lead: project `models.lead`, else settings `models.lead`, else the lead agent's model, else sonnet.
 pub fn lead_model(project: &Project, cfg: &ProjectConfig) -> String {
     let agent_model = lead_agent(project).and_then(|a| a.model);
-    resolve_model(None, cfg.models.as_ref(), &settings::current().models, LEAD, agent_model.as_deref())
+    let s = settings::current();
+    resolve_model(None, cfg.models.as_ref(), &s.models, LEAD, agent_model.as_deref(), s.default_model.as_deref())
 }
 
 /// What each library mode enables, for the Settings page: {empty|starter|full: {agents, workflows}}, names sorted.
@@ -794,11 +798,15 @@ mod tests {
     fn resolve_model_precedence() {
         let map = |k: &str, v: &str| IndexMap::from([(k.to_string(), v.to_string())]);
         let (proj, sett) = (map("eng", "opus"), map("eng", "haiku"));
-        assert_eq!(resolve_model(Some("x"), Some(&proj), &sett, "eng", Some("sonnet")), "x");
-        assert_eq!(resolve_model(None, Some(&proj), &sett, "eng", Some("sonnet")), "opus");
-        assert_eq!(resolve_model(None, None, &sett, "eng", Some("sonnet")), "haiku");
-        assert_eq!(resolve_model(None, Some(&proj), &sett, "other", Some("fable")), "fable");
-        assert_eq!(resolve_model(None, None, &IndexMap::new(), "other", None), "sonnet");
+        assert_eq!(resolve_model(Some("x"), Some(&proj), &sett, "eng", Some("sonnet"), None), "x");
+        assert_eq!(resolve_model(None, Some(&proj), &sett, "eng", Some("sonnet"), None), "opus");
+        assert_eq!(resolve_model(None, None, &sett, "eng", Some("sonnet"), None), "haiku");
+        assert_eq!(resolve_model(None, Some(&proj), &sett, "other", Some("fable"), None), "fable");
+        assert_eq!(resolve_model(None, None, &IndexMap::new(), "other", None, None), "sonnet");
+        assert_eq!(resolve_model(None, None, &IndexMap::new(), "other", None, Some("haiku")), "haiku");
+        // The fallback never beats an agent's own model or any explicit setting.
+        assert_eq!(resolve_model(None, None, &IndexMap::new(), "other", Some("opus"), Some("haiku")), "opus");
+        assert_eq!(resolve_model(None, None, &sett, "eng", None, Some("opus")), "haiku");
     }
 
     #[test]

@@ -75,6 +75,20 @@ export interface Settings {
   density: Density;
   fontSize: FontSize;
   reducedMotion: boolean;
+  /** Model for agents with no model set anywhere else; null = Sonnet. */
+  defaultModel: string | null;
+  /** Most agents running at once (1-16). */
+  maxParallelRuns: number;
+  confirmDestructive: boolean;
+  landingPage: LandingPage;
+}
+export type LandingPage = 'runs' | 'chat' | 'last';
+export interface UsagePeriod { costUsd: number; calls: number; runs: number }
+export interface UsageRow { name: string; costUsd: number; calls: number }
+export interface Usage {
+  today: UsagePeriod; last7Days: UsagePeriod; allTime: UsagePeriod;
+  byAgent: UsageRow[]; byModel: UsageRow[];
+  creditsAvailable: boolean; creditsNote: string;
 }
 export type ModePreview = Record<LibraryMode, { agents: string[]; workflows: string[] }>;
 export type AuthMethod = 'api_key' | 'cli_login' | 'none';

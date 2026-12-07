@@ -21,3 +21,4 @@ pub mod server;
 pub mod settings;
 pub mod store;
 pub mod types;
+pub mod usage;

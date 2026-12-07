@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search, Settings as SettingsIcon } from 'lucide-react';
 import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run, type Settings } from './api.ts';
 import { DryDock, Link, ToastHost, toast } from './components.tsx';
@@ -16,6 +16,18 @@ import { SettingsPage } from './pages/Settings.tsx';
 import { Welcome } from './pages/Welcome.tsx';
 import { Logo } from './Logo.tsx';
 import { applyAppearance, normalizeAppearance } from './appearance.ts';
+
+const LAST_PATH_KEY = 'shipyard.lastPath';
+
+/** Where to go on app open, from the "Open on" setting. null = stay on the board (Runs). */
+export function landingTarget(landing: Settings['landingPage'], projects: ProjectRow[], runs: Run[], last: string | null): string | null {
+  if (landing === 'last') return last && last.startsWith('/') && last !== '/' ? last : null;
+  if (landing === 'chat') {
+    const id = runs.find((r) => projects.some((p) => p.id === r.projectId))?.projectId ?? projects[0]?.id;
+    return id ? `/projects/${id}` : null;
+  }
+  return null;
+}
 
 export function App() {
   const path = usePath();
@@ -47,6 +59,24 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  // Remember the page for "Open on: Last visited page".
+  useEffect(() => {
+    const p = path.split('?')[0];
+    try { if (p !== '/') localStorage.setItem(LAST_PATH_KEY, path); } catch { /* storage unavailable */ }
+  }, [path]);
+
+  // Once, when the app opens at the board: honour the "Open on" setting.
+  const landed = useRef(false);
+  useEffect(() => {
+    if (landed.current || !settings.data || !projects.data || !runsQ.data) return;
+    landed.current = true;
+    if (!settings.data.onboardingCompleted || location.pathname !== '/') return;
+    let last: string | null = null;
+    try { last = localStorage.getItem(LAST_PATH_KEY); } catch { /* storage unavailable */ }
+    const to = landingTarget(settings.data.landingPage, projects.data, runsQ.data, last);
+    if (to) navigate(to);
+  }, [settings.data, projects.data, runsQ.data]);
 
   const close = useCallback(() => setDialog(null), []);
   const ui: Ui = useMemo(() => ({
@@ -80,7 +110,7 @@ export function App() {
   else if (section === 'runs' && id) page = <RunPage id={id} />;
   else if (section === 'agents') page = <AgentsPage />;
   else if (section === 'library') page = <LibraryPage />;
-  else if (section === 'settings') page = <SettingsPage />;
+  else if (section === 'settings') page = <SettingsPage group={id} />;
   else page = <BoardPage />;
 
   return (
