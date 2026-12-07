@@ -10,7 +10,7 @@ import { LibraryEditor } from './Library.tsx';
 type Tab = 'board' | 'agents' | 'workflows' | 'settings';
 const TABS: [Tab, string][] = [['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['settings', 'Settings']];
 
-export function ProjectPage({ id, tab }: { id: string; tab?: string }) {
+export function ProjectPage({ id, tab }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === id);
   const current = (TABS.some(([t]) => t === tab) ? tab : 'board') as Tab;

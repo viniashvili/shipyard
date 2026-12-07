@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, LogEvent, Project, Run, WorkflowDef } from './types.ts';
+import type { AgentDef, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef } from './types.ts';
 
-export type { AgentDef, LogEvent, Project, Run, WorkflowDef };
+export type { AgentDef, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef };
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
   agents: AgentDef[];
@@ -33,7 +33,10 @@ export async function api<T = any>(method: string, route: string, body?: unknown
 }
 
 // ---- live updates over one shared WebSocket
-type Msg = { type: 'run'; run: Run } | { type: 'log'; runId: string; event: LogEvent };
+export type Msg =
+  | { type: 'run'; run: Run }
+  | { type: 'log'; runId: string; event: LogEvent }
+  | { type: 'chat'; chatId: string; projectId: string; event: ChatEvent };
 const listeners = new Set<(m: Msg) => void>();
 let connected = false;
 const statusListeners = new Set<() => void>();
