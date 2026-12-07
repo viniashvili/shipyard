@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search, Settings as SettingsIcon } from 'lucide-react';
 import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run, type Settings } from './api.ts';
 import { DryDock, Link, ToastHost, toast } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
@@ -12,6 +12,7 @@ import { LibraryPage } from './pages/Library.tsx';
 import { NewTaskDialog, AddProjectDialog } from './pages/Dialogs.tsx';
 import { Palette as CommandPalette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
+import { SettingsPage } from './pages/Settings.tsx';
 import { Welcome } from './pages/Welcome.tsx';
 import { Logo } from './Logo.tsx';
 import { applyAppearance, normalizeAppearance } from './appearance.ts';
@@ -79,6 +80,7 @@ export function App() {
   else if (section === 'runs' && id) page = <RunPage id={id} />;
   else if (section === 'agents') page = <AgentsPage />;
   else if (section === 'library') page = <LibraryPage />;
+  else if (section === 'settings') page = <SettingsPage />;
   else page = <BoardPage />;
 
   return (
@@ -154,6 +156,9 @@ function Sidebar({ section, id, connected }: { section?: string; id?: string; co
       )}
 
       <div className="side-bottom">
+        <Link to="/settings" className={`side-item ${section === 'settings' ? 'active' : ''}`} aria-current={section === 'settings' ? 'page' : undefined}>
+          <SettingsIcon size={15} /><span className="label">Settings</span>
+        </Link>
         <div className="side-foot">
           <span className="dot" style={{ background: connected ? 'var(--green)' : 'var(--amber)' }} />
           {connected ? 'Live' : 'Reconnecting…'}
