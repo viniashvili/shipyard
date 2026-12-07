@@ -19,6 +19,7 @@ use crate::chat::{self, ChatManager};
 use crate::engine::Engine;
 use crate::error::Coded;
 use crate::export::export_claude_agents;
+use crate::generate;
 use crate::library::{self, AgentInput, DefKind};
 use crate::paths::web_dist;
 use crate::projects;
@@ -116,6 +117,7 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/chats/{chat}/proposals/{pid}/dismiss", post(dismiss_proposal))
         .route("/projects/{id}/export-claude", post(export_claude))
         .route("/library", get(get_library))
+        .route("/library/generate", post(generate_def))
         .route("/library/agents", put(put_agent))
         .route("/library/agents/{name}", delete(delete_agent))
         .route("/library/agents/{name}/raw", get(agent_raw))
@@ -369,6 +371,16 @@ async fn dismiss_proposal(State(s): State<AppState>, UrlPath((id, chat, pid)): U
 }
 
 // ---------------------------------------------------------------- library
+
+async fn generate_def(Json(b): Json<generate::GenerateRequest>) -> ApiResult {
+    let description = generate::validate_description(&b.description)?;
+    let project = b.project_id.as_deref().map(projects::get_project).transpose()?;
+    let ctx = generate::context_for(b.kind, project.as_ref());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // A client disconnect drops this future, which cancels the model call and kills claude.
+    let _stop = cancel.clone().drop_guard();
+    to_json(generate::generate(b.kind, &description, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
+}
 
 async fn get_library(Query(q): Query<Scope>) -> ApiResult {
     let (agents, (workflows, errors)) = match &q.project {
