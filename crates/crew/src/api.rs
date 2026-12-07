@@ -374,8 +374,9 @@ async fn dismiss_proposal(State(s): State<AppState>, UrlPath((id, chat, pid)): U
 
 async fn generate_def(Json(b): Json<generate::GenerateRequest>) -> ApiResult {
     let description = generate::validate_description(&b.description)?;
+    let model = generate::validate_model(b.model.as_deref())?;
     let project = b.project_id.as_deref().map(projects::get_project).transpose()?;
-    let ctx = generate::context_for(b.kind, project.as_ref());
+    let ctx = generate::context_for(b.kind, project.as_ref(), model);
     let cancel = tokio_util::sync::CancellationToken::new();
     // A client disconnect drops this future, which cancels the model call and kills claude.
     let _stop = cancel.clone().drop_guard();
