@@ -5,6 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Shipyard</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%230a111c'/><rect x='11' y='4' width='10' height='8' fill='%23ff8a24'/><rect x='4' y='14' width='10' height='8' fill='%234fd1e8'/><rect x='18' y='14' width='10' height='8' fill='%2345d27c'/><rect x='2' y='24' width='28' height='4' fill='%23e6edf7'/></svg>" />
+    <!-- Pre-paint theme: classic sync script so data-theme/data-template are set before first paint.
+         Keep the validation lists in sync with web/src/appearance.ts. -->
+    <script>
+      (function () {
+        try {
+          var t = 'shipyard', m = 'dark';
+          try { var a = localStorage.getItem('shipyard.appearance.template'); if (/^(shipyard|harbor|slate|ember|meadow)$/.test(a)) t = a; } catch (e) {}
+          try { var b = localStorage.getItem('shipyard.appearance.mode'); if (/^(dark|light|system)$/.test(b)) m = b; } catch (e) {}
+          var r = m;
+          if (m === 'system') {
+            r = 'dark';
+            try { r = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : window.matchMedia ? 'light' : 'dark'; } catch (e) {}
+          }
+          var d = document.documentElement.dataset;
+          d.theme = r;
+          d.template = t;
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

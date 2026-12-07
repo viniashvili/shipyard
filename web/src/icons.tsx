@@ -5,18 +5,18 @@ import {
 import type { Run } from './api.ts';
 
 const AGENTS: Record<string, [LucideIcon, string]> = {
-  lead: [Crown, '#f5b740'],
-  'product-manager': [ClipboardList, '#f472b6'],
-  designer: [Palette, '#c084fc'],
-  architect: [Network, '#5ea3ff'],
-  'backend-engineer': [Server, '#ff8a5c'],
-  'frontend-engineer': [Monitor, '#38d1c6'],
-  engineer: [Wrench, '#a3e635'],
-  integrator: [GitMerge, '#a78bfa'],
-  tester: [FlaskConical, '#45d27c'],
-  reviewer: [ScanEye, '#fbbf24'],
+  lead: [Crown, 'var(--ag-lead)'],
+  'product-manager': [ClipboardList, 'var(--ag-pm)'],
+  designer: [Palette, 'var(--ag-designer)'],
+  architect: [Network, 'var(--ag-architect)'],
+  'backend-engineer': [Server, 'var(--ag-backend)'],
+  'frontend-engineer': [Monitor, 'var(--ag-frontend)'],
+  engineer: [Wrench, 'var(--ag-engineer)'],
+  integrator: [GitMerge, 'var(--ag-integrator)'],
+  tester: [FlaskConical, 'var(--ag-tester)'],
+  reviewer: [ScanEye, 'var(--ag-reviewer)'],
 };
-const FALLBACK = ['#5ea3ff', '#f472b6', '#45d27c', '#f5b740', '#a78bfa', '#38d1c6', '#ff8a5c'];
+const FALLBACK = ['var(--ag-f1)', 'var(--ag-f2)', 'var(--ag-f3)', 'var(--ag-f4)', 'var(--ag-f5)', 'var(--ag-f6)', 'var(--ag-f7)'];
 
 export function agentStyle(name?: string): [LucideIcon, string] {
   if (name && AGENTS[name]) return AGENTS[name];
@@ -28,7 +28,7 @@ export function agentStyle(name?: string): [LucideIcon, string] {
 export function AgentIcon({ name, size = 'md' }: { name?: string; size?: 'md' | 'lg' }) {
   const [Icon, color] = agentStyle(name);
   return (
-    <span className={`agent-ico ${size === 'lg' ? 'lg' : ''}`} style={{ background: `${color}22`, color }} title={name}>
+    <span className={`agent-ico ${size === 'lg' ? 'lg' : ''}`} style={{ background: `color-mix(in srgb, ${color} 13%, transparent)`, color }} title={name}>
       <Icon size={size === 'lg' ? 16 : 13} strokeWidth={2.2} />
     </span>
   );

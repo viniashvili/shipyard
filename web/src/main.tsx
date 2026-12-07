@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
+import './appearance.ts';
 import './styles.css';
 
 // Inside the desktop app the window itself is translucent (native vibrancy), so drop the painted backdrop.

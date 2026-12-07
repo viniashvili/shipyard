@@ -3,12 +3,13 @@ import { marked } from 'marked';
 import { X } from 'lucide-react';
 import { api, navigate, type LogEvent, type Run } from './api.ts';
 
-export function Link({ to, children, className, title }: { to: string; children: ReactNode; className?: string; title?: string }) {
+export function Link({ to, children, className, title, 'aria-current': ariaCurrent }: { to: string; children: ReactNode; className?: string; title?: string; 'aria-current'?: 'page' }) {
   return (
     <a
       href={to}
       className={className}
       title={title}
+      aria-current={ariaCurrent}
       onClick={(e: MouseEvent) => {
         if (e.metaKey || e.ctrlKey || e.button !== 0) return;
         e.preventDefault();
