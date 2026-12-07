@@ -1,0 +1,265 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Library as LibraryIcon, Plus, Workflow } from 'lucide-react';
+import { api, useFetch, type AgentDef, type Library, type WorkflowDef } from '../api.ts';
+import { Action, Badge, ErrorNote, Tabs } from '../components.tsx';
+import { AgentIcon } from '../icons.tsx';
+import { Topbar } from '../App.tsx';
+
+export function LibraryPage() {
+  const [tab, setTab] = useState<'agents' | 'workflows'>('agents');
+  return (
+    <>
+      <Topbar
+        icon={<LibraryIcon size={17} className="muted" />}
+        title="Library"
+        sub="shared by every project"
+        actions={<Tabs value={tab} onChange={setTab} tabs={[['agents', 'Agents'], ['workflows', 'Workflows']]} />}
+      />
+      <div className="scroll">
+        <div className="page">
+          <p className="hint">
+            Built-ins ship with the app. Anything you save here applies to all projects; a project can override it by name in its own tabs.
+          </p>
+          <LibraryEditor kind={tab} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+type Layer = 'global' | 'project';
+const TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'WebSearch', 'WebFetch', 'NotebookEdit'];
+
+export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows'; projectId?: string }) {
+  const q = projectId ? `?project=${projectId}` : '';
+  const lib = useFetch<Library>(`/library${q}`, [kind]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const items: (AgentDef | WorkflowDef)[] = kind === 'agents' ? lib.data?.agents ?? [] : lib.data?.workflows ?? [];
+  const current = items.find((i) => i.name === selected);
+
+  useEffect(() => {
+    if (selected === null && items.length) setSelected(items[0].name);
+  }, [items, selected]);
+
+  return (
+    <div className="split">
+      <div className="card list-card">
+        <div className="row">
+          <h2>{kind === 'agents' ? 'Agents' : 'Workflows'}</h2>
+          <span className="spacer" />
+          <button className="btn small" onClick={() => setSelected('')}><Plus size={13} /> New</button>
+        </div>
+        <ul className="pick-list">
+          {items.map((i) => (
+            <li key={i.name}>
+              <button className={selected === i.name ? 'pick active' : 'pick'} onClick={() => setSelected(i.name)}>
+                {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'rgba(94,163,255,.13)', color: 'var(--blue)' }}><Workflow size={13} /></span>}
+                <span className="pick-name">{i.name}</span>
+                <Badge value={i.source} />
+                <span className="pick-desc">{i.description}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {lib.data?.errors.length ? (
+          <div className="note bad">
+            {lib.data.errors.map((e) => <div key={e.path}><b>{e.path}</b>: {e.error}</div>)}
+          </div>
+        ) : null}
+      </div>
+      <div className="card editor-card">
+        {selected === null ? (
+          <p className="muted">Select an item.</p>
+        ) : kind === 'agents' ? (
+          <AgentForm key={`${selected}-${current?.source}`} agent={current as AgentDef | undefined} projectId={projectId}
+            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
+        ) : (
+          <WorkflowForm key={`${selected}-${current?.source}`} workflow={current as WorkflowDef | undefined} projectId={projectId}
+            onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function LayerPicker({ value, onChange, projectId }: { value: Layer; onChange: (l: Layer) => void; projectId?: string }) {
+  if (!projectId) return <span className="muted">Saves to the global library</span>;
+  return (
+    <label className="field inline">
+      <span>Save to</span>
+      <select value={value} onChange={(e) => onChange(e.target.value as Layer)}>
+        <option value="project">This project only</option>
+        <option value="global">Global (all projects)</option>
+      </select>
+    </label>
+  );
+}
+
+function SourceLine({ item }: { item: AgentDef | WorkflowDef }) {
+  return (
+    <p className="hint">
+      Defined in <Badge value={item.source} /> <span className="mono">{item.path}</span>
+      {item.overrides.length > 0 && <> · overrides {item.overrides.join(', ')}</>}
+    </p>
+  );
+}
+
+function AgentForm({ agent, projectId, onSaved, onDeleted }: {
+  agent?: AgentDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void;
+}) {
+  const [name, setName] = useState(agent?.name ?? '');
+  const [description, setDescription] = useState(agent?.description ?? '');
+  const [model, setModel] = useState(agent?.model ?? 'sonnet');
+  const [tools, setTools] = useState<string[]>(agent?.tools ?? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']);
+  const [budget, setBudget] = useState(agent?.maxBudgetUsd?.toString() ?? '');
+  const [prompt, setPrompt] = useState(agent?.prompt ?? '');
+  const [layer, setLayer] = useState<Layer>(agent?.source === 'global' || !projectId ? 'global' : 'project');
+  const extraTools = tools.filter((t) => !TOOLS.includes(t));
+
+  const save = async () => {
+    await api('PUT', `/library/agents${projectId ? `?project=${projectId}` : ''}`, {
+      layer,
+      agent: { name, description, model, tools, maxBudgetUsd: budget ? Number(budget) : undefined, prompt },
+    });
+    onSaved(name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+  };
+
+  return (
+    <div className="stack">
+      <h2>{agent ? agent.name : 'New agent'}</h2>
+      {agent && <SourceLine item={agent} />}
+      {agent?.source === 'builtin' && <p className="note info">Built-in agents can't be edited in place. Saving creates your own copy that overrides it.</p>}
+      <div className="grid-2">
+        <label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder="data-engineer" /></label>
+        <label className="field">
+          <span>Model</span>
+          <input list="models" value={model} onChange={(e) => setModel(e.target.value)} />
+          <datalist id="models"><option value="opus" /><option value="sonnet" /><option value="haiku" /></datalist>
+        </label>
+      </div>
+      <label className="field"><span>Description <small>(used by the architect to assign tasks)</small></span>
+        <input value={description} onChange={(e) => setDescription(e.target.value)} />
+      </label>
+      <div className="field">
+        <span>Tools</span>
+        <div className="row wrap">
+          {TOOLS.map((t) => (
+            <label key={t} className="check">
+              <input type="checkbox" checked={tools.includes(t)} onChange={(e) => setTools(e.target.checked ? [...tools, t] : tools.filter((x) => x !== t))} />
+              {t}
+            </label>
+          ))}
+        </div>
+        <input
+          placeholder="Extra tools, comma separated (e.g. mcp__github__create_issue)"
+          value={extraTools.join(', ')}
+          onChange={(e) => setTools([...tools.filter((t) => TOOLS.includes(t)), ...e.target.value.split(',').map((s) => s.trim()).filter(Boolean)])}
+        />
+      </div>
+      <label className="field inline"><span>Max $ per invocation</span>
+        <input type="number" min="0" step="0.5" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no limit" />
+      </label>
+      <label className="field"><span>Role prompt</span>
+        <textarea className="code" rows={18} value={prompt} onChange={(e) => setPrompt(e.target.value)} spellCheck={false} />
+      </label>
+      <div className="row wrap">
+        <LayerPicker value={layer} onChange={setLayer} projectId={projectId} />
+        <span className="spacer" />
+        {agent && agent.source !== 'builtin' && (agent.source === 'global' || projectId) && (
+          <Action kind="danger" confirm={`Delete the ${agent.source} version of ${agent.name}?${agent.overrides.length ? ` The ${agent.overrides.at(-1)} version will be used again.` : ''}`}
+            onRun={async () => { await api('DELETE', `/library/agents/${agent.name}?layer=${agent.source}${projectId ? `&project=${projectId}` : ''}`); onDeleted(); }}>
+            Delete {agent.source} version
+          </Action>
+        )}
+        <Action kind="primary" onRun={save} disabled={!name.trim() || !prompt.trim()}>Save</Action>
+      </div>
+    </div>
+  );
+}
+
+const NEW_WORKFLOW = `name: my-workflow
+description: What this pipeline is for.
+stages:
+  - id: spec
+    type: agent
+    agent: product-manager
+    produces: [spec.md]
+    output: criteria        # emits acceptance criteria — required before a verify stage
+  - id: build
+    type: agent
+    agent: engineer
+  - id: verify
+    type: verify
+    agent: tester
+    fixAgent: engineer
+    maxIterations: 2
+`;
+
+function WorkflowForm({ workflow, projectId, onSaved, onDeleted }: {
+  workflow?: WorkflowDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void;
+}) {
+  const [raw, setRaw] = useState(workflow?.raw ?? NEW_WORKFLOW);
+  const [layer, setLayer] = useState<Layer>(workflow?.source === 'global' || !projectId ? 'global' : 'project');
+  const [check, setCheck] = useState<{ ok: boolean; error?: string; workflow?: WorkflowDef }>();
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      api('POST', '/library/workflows/validate', { raw }).then(setCheck).catch(() => {});
+    }, 300);
+    return () => clearTimeout(t);
+  }, [raw]);
+
+  const stages = useMemo(() => check?.workflow?.stages ?? [], [check]);
+
+  return (
+    <div className="stack">
+      <h2>{workflow ? workflow.name : 'New workflow'}</h2>
+      {workflow && <SourceLine item={workflow} />}
+      {workflow?.source === 'builtin' && <p className="note info">Built-in workflows can't be edited in place. Saving creates your own copy that overrides it.</p>}
+      {stages.length > 0 && (
+        <div className="pipeline">
+          {stages.map((s) => (
+            <div key={s.id} className={`stage-chip ${s.optional ? 'optional' : ''}`}>
+              <b>{s.id}</b>
+              <small>{s.type === 'fanout' ? `parallel tasks ×${s.maxParallel ?? 3}` : s.agent}{s.type === 'verify' ? ` ↺ ${s.fixAgent ?? 'engineer'}` : ''}</small>
+              <span className="chip-flags">
+                {s.output && <i>{s.output}</i>}
+                {s.approval && <i>approval</i>}
+                {s.optional && <i>optional</i>}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      <textarea className="code" rows={26} value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} />
+      {check && !check.ok && <ErrorNote error={check.error} />}
+      <details className="hint">
+        <summary>Stage reference</summary>
+        <pre className="code-block">{`type: agent | fanout | verify
+agent: <agent name>            # agent and verify stages
+produces: [file.md]            # must exist in the artifacts dir afterwards
+output: criteria | tasks | verdict
+approval: true                 # pause for your approval after this stage
+optional: true                 # the lead may skip it
+instructions: extra text for this step
+maxParallel: 3                 # fanout
+fixAgent: engineer             # verify: who fixes failures
+maxIterations: 3               # verify: rounds before giving up`}</pre>
+      </details>
+      <div className="row wrap">
+        <LayerPicker value={layer} onChange={setLayer} projectId={projectId} />
+        <span className="spacer" />
+        {workflow && workflow.source !== 'builtin' && (workflow.source === 'global' || projectId) && (
+          <Action kind="danger" confirm={`Delete the ${workflow.source} version of ${workflow.name}?`}
+            onRun={async () => { await api('DELETE', `/library/workflows/${workflow.name}?layer=${workflow.source}${projectId ? `&project=${projectId}` : ''}`); onDeleted(); }}>
+            Delete {workflow.source} version
+          </Action>
+        )}
+        <Action kind="primary" disabled={!check?.ok} onRun={async () => {
+          await api('PUT', `/library/workflows${projectId ? `?project=${projectId}` : ''}`, { layer, raw });
+          onSaved(check!.workflow!.name);
+        }}>Save</Action>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,37 @@
+name: feature
+description: Full pipeline — spec, design, architecture, parallel build, integration, review, verification.
+stages:
+  - id: spec
+    type: agent
+    agent: product-manager
+    produces: [spec.md]
+    output: criteria
+    approval: true
+  - id: design
+    type: agent
+    agent: designer
+    produces: [design.md]
+    optional: true
+  - id: architecture
+    type: agent
+    agent: architect
+    produces: [architecture.md]
+    output: tasks
+    approval: true
+  - id: build
+    type: fanout
+    maxParallel: 3
+  - id: integrate
+    type: agent
+    agent: integrator
+    instructions: Build the project and run the full test suite on the merged result. Fix integration problems.
+  - id: review
+    type: agent
+    agent: reviewer
+    produces: [review.md]
+    optional: true
+  - id: verify
+    type: verify
+    agent: tester
+    fixAgent: engineer
+    maxIterations: 3

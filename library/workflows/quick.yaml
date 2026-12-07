@@ -1,0 +1,17 @@
+name: quick
+description: Small change — short spec, one engineer, verification. No approvals.
+stages:
+  - id: spec
+    type: agent
+    agent: product-manager
+    produces: [spec.md]
+    output: criteria
+    instructions: This is a small change. Keep the spec short and the criteria few.
+  - id: build
+    type: agent
+    agent: engineer
+  - id: verify
+    type: verify
+    agent: tester
+    fixAgent: engineer
+    maxIterations: 2

@@ -1,0 +1,112 @@
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { AgentDef, LogEvent, Project, Run, WorkflowDef } from '../../server/src/types.ts';
+
+export type { AgentDef, LogEvent, Project, Run, WorkflowDef };
+export type ProjectRow = Project & { exists: boolean };
+export interface Library {
+  agents: AgentDef[];
+  workflows: WorkflowDef[];
+  errors: { path: string; source: string; error: string }[];
+}
+
+export class ApiError extends Error {
+  constructor(message: string, public code?: string) {
+    super(message);
+  }
+}
+
+export async function api<T = any>(method: string, route: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/api${route}`, {
+    method,
+    headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data: any = text;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* plain text endpoint */
+  }
+  if (!res.ok) throw new ApiError(data?.error ?? res.statusText, data?.code);
+  return data as T;
+}
+
+// ---- live updates over one shared WebSocket
+type Msg = { type: 'run'; run: Run } | { type: 'log'; runId: string; event: LogEvent };
+const listeners = new Set<(m: Msg) => void>();
+let connected = false;
+const statusListeners = new Set<() => void>();
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => {
+    connected = true;
+    statusListeners.forEach((l) => l());
+  };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data) as Msg;
+    listeners.forEach((l) => l(msg));
+  };
+  ws.onclose = () => {
+    connected = false;
+    statusListeners.forEach((l) => l());
+    setTimeout(connect, 1500);
+  };
+}
+connect();
+
+export function useLive(fn: (m: Msg) => void, deps: unknown[]) {
+  useEffect(() => {
+    listeners.add(fn);
+    return () => void listeners.delete(fn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+}
+
+export function useConnected() {
+  return useSyncExternalStore(
+    (cb) => {
+      statusListeners.add(cb);
+      return () => void statusListeners.delete(cb);
+    },
+    () => connected,
+  );
+}
+
+/** Fetch on mount / when deps change; `reload` refetches. */
+export function useFetch<T>(route: string | null, deps: unknown[] = []) {
+  const [data, setData] = useState<T | undefined>();
+  const [error, setError] = useState<string | undefined>();
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!route) return;
+    let live = true;
+    api<T>('GET', route)
+      .then((d) => live && (setData(d), setError(undefined)))
+      .catch((e) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route, n, ...deps]);
+  return { data, error, reload: () => setN((x) => x + 1), setData };
+}
+
+// ---- tiny router (History API)
+const routeListeners = new Set<() => void>();
+window.addEventListener('popstate', () => routeListeners.forEach((l) => l()));
+export function navigate(to: string) {
+  history.pushState(null, '', to);
+  routeListeners.forEach((l) => l());
+  window.scrollTo(0, 0);
+}
+export function usePath() {
+  return useSyncExternalStore(
+    (cb) => {
+      routeListeners.add(cb);
+      return () => void routeListeners.delete(cb);
+    },
+    () => location.pathname + location.search,
+  );
+}

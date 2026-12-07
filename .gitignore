@@ -1,0 +1,7 @@
+node_modules/
+web/dist/
+.orchestrator/runs/
+.DS_Store
+.omc/
+dist-electron/
+release/

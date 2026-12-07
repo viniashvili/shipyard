@@ -1,0 +1,451 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, FileText, GitBranch, GitMerge, Play, ShieldCheck, Split, Square, Trash2 } from 'lucide-react';
+import { api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
+import { Action, ErrorNote, Markdown, Modal, Tabs, duration, money } from '../components.tsx';
+import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
+import { useUi } from '../ui.tsx';
+import { Topbar } from '../App.tsx';
+import { firstLine } from '../util.ts';
+import type { StageDef, StageState, Task } from '../../../server/src/types.ts';
+
+type DetailTab = 'changes' | 'artifacts' | 'calls' | 'log';
+const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
+
+export function RunPage({ id }: { id: string }) {
+  const ui = useUi();
+  const runQ = useFetch<Run>(`/runs/${id}`);
+  const run = runQ.data;
+  const events = useFetch<LogEvent[]>(`/runs/${id}/events`);
+  const lib = useFetch<Library>(run ? `/library?project=${run.projectId}` : null, [run?.projectId]);
+  const artifacts = useFetch<{ name: string; size: number }[]>(`/runs/${id}/artifacts`, [run?.updatedAt]);
+  const [open, setOpen] = useState<string>();
+  const [, tick] = useState(0);
+
+  useLive((m) => {
+    if (m.type === 'run' && m.run.id === id) runQ.setData(m.run);
+    if (m.type === 'log' && m.runId === id) events.setData((prev) => [...(prev ?? []), m.event]);
+  }, [id]);
+
+  useEffect(() => {
+    if (run?.status !== 'running') return;
+    const t = setInterval(() => tick((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [run?.status]);
+
+  if (runQ.error) return <><Topbar title="Run" /><div className="page"><ErrorNote error={runQ.error} /></div></>;
+  if (!run) return <><Topbar title="Run" /><div className="page muted">Loading…</div></>;
+
+  const project = ui.projects.find((p) => p.id === run.projectId);
+  const wf = lib.data?.workflows.find((w) => w.name === run.workflow);
+  const defOf = (sid: string) => wf?.stages.find((s) => s.id === sid);
+  const state = runState(run);
+  const current = run.stages.find((s) => s.status === 'running' || s.status === 'awaiting_approval');
+  const files = artifacts.data?.map((a) => a.name) ?? [];
+  const criteriaAfter = run.stages.find((s) => defOf(s.id)?.output === 'criteria')?.id ?? run.stages[0]?.id;
+  const visible = run.stages.filter((s) => s.status !== 'pending' && s.status !== 'skipped');
+  const skipped = run.stages.filter((s) => s.status === 'skipped');
+  const upcoming = run.stages.filter((s) => s.status === 'pending');
+  const act = (route: string) => () => api('POST', `/runs/${id}/${route}`);
+
+  return (
+    <>
+      <Topbar
+        icon={current?.agent ? <AgentIcon name={current.agent} /> : <StatusIcon status={run.merged ? 'done' : run.status} size={17} />}
+        title={firstLine(run.prompt)}
+        sub={project?.name}
+        actions={
+          <>
+            <span className={`badge tone-${{ blue: 'run', red: 'bad', amber: 'warn', green: 'ok', violet: 'accent', muted: 'muted' }[state.tone]}`}>
+              {state.label}
+            </span>
+            {['running', 'queued', 'awaiting_approval'].includes(run.status) && (
+              <Action kind="ghost" confirm="Stop all agents in this run?" onRun={act('cancel')}><Square size={14} /> Stop</Action>
+            )}
+            {['failed', 'interrupted', 'cancelled'].includes(run.status) && (
+              <Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>
+            )}
+            {run.status === 'completed' && !run.merged && (
+              <Action kind="primary" confirm={`Merge ${run.branch} into ${run.baseBranch} in ${project?.path ?? 'your project'}?`} onRun={act('merge')}>
+                <GitMerge size={14} /> Merge into {run.baseBranch}
+              </Action>
+            )}
+            {!['running', 'queued'].includes(run.status) && (
+              <Action kind="ghost" confirm="Delete this run with its worktrees, branches and artifacts?"
+                onRun={async () => { await api('DELETE', `/runs/${id}`); navigate(project ? `/projects/${project.id}` : '/'); }}>
+                <Trash2 size={14} />
+              </Action>
+            )}
+          </>
+        }
+      />
+      <div className="scroll">
+        <div className="convo">
+          <div className="bubble">{run.prompt}</div>
+          <div className="meta-line">
+            <span>Workflow <b>{run.workflow || `${run.requestedWorkflow}…`}</b></span>
+            <span><GitBranch size={12} style={{ verticalAlign: -1 }} /> <span className="mono">{run.branch}</span></span>
+            <span>from <span className="mono">{run.baseBranch}@{run.baseCommit.slice(0, 7)}</span></span>
+            <span>{money(run.costUsd)}</span>
+            {run.modelOverride && <span>all agents on <b>{run.modelOverride}</b></span>}
+          </div>
+          {run.baseDirty && <div className="note warn">Your project had uncommitted changes when this started — they aren't part of this run.</div>}
+
+          {run.triage ? (
+            <p className="say">
+              Picked the <b>{run.triage.workflow}</b> workflow{run.triage.skipStages.length ? <>, skipping {run.triage.skipStages.join(' and ')}</> : null}.{' '}
+              <span className="muted">{run.triage.reasoning}</span>
+            </p>
+          ) : !run.stages.length && run.status === 'running' ? (
+            <p className="say row"><StatusIcon status="running" /> The lead is reading the request and choosing a workflow…</p>
+          ) : null}
+
+          {visible.map((st) => (
+            <div key={st.id} className="stack" style={{ gap: 18 }}>
+              {st.type === 'fanout' ? (
+                <Workers run={run} st={st} events={events.data ?? []} />
+              ) : (
+                <StageBlock run={run} st={st} def={defOf(st.id)} files={files} events={events.data ?? []} onOpen={setOpen} />
+              )}
+              {st.id === criteriaAfter && run.criteria.length > 0 && <Criteria run={run} />}
+            </div>
+          ))}
+
+          {(skipped.length > 0 || upcoming.length > 0) && (
+            <p className="hint">
+              {upcoming.length > 0 && <>Up next: {upcoming.map((s) => s.id).join(' › ')}</>}
+              {upcoming.length > 0 && skipped.length > 0 && ' · '}
+              {skipped.length > 0 && <>Skipped: {skipped.map((s) => s.id).join(', ')}</>}
+            </p>
+          )}
+
+          {run.status === 'completed' && (
+            <div className="block">
+              <div className="block-head">
+                <StatusIcon status="done" size={18} />
+                <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
+                <span className="aside">{money(run.costUsd)} · {run.invocations.length} agent calls</span>
+              </div>
+              <div className="block-body say">
+                {run.criteria.length > 0 && <>All {run.criteria.length} acceptance criteria verified. </>}
+                The work is on <span className="mono">{run.branch}</span>
+                {run.merged ? '.' : ' — review the changes below and merge when you\'re happy.'}
+              </div>
+            </div>
+          )}
+          {run.error && ['failed', 'cancelled', 'interrupted'].includes(run.status) && (
+            <div className="block bad">
+              <div className="block-head">
+                <StatusIcon status={run.status === 'interrupted' ? 'interrupted' : 'failed'} size={18} />
+                <span className="title">{run.status === 'interrupted' ? 'Interrupted' : run.status === 'cancelled' ? 'Stopped' : 'Stopped with a problem'}</span>
+              </div>
+              <div className="block-body">
+                <p className="say" style={{ margin: 0 }}>{run.error}</p>
+                <p className="hint" style={{ marginTop: 8 }}>Resume picks up from the first unfinished stage or task.</p>
+              </div>
+            </div>
+          )}
+
+          <Details run={run} events={events.data ?? []} files={files} onOpen={setOpen} />
+        </div>
+      </div>
+      {open && <ArtifactModal runId={id} name={open} version={run.updatedAt} onClose={() => setOpen(undefined)} />}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- stages
+
+function StageBlock({ run, st, def, files, events, onOpen }: {
+  run: Run; st: StageState; def?: StageDef; files: string[]; events: LogEvent[]; onOpen: (f: string) => void;
+}) {
+  const [showLog, setShowLog] = useState(false);
+  const invs = run.invocations.filter((i) => i.stageId === st.id && !i.taskId);
+  const produced = (def?.produces ?? []).filter((f) => files.includes(f));
+  const awaiting = st.status === 'awaiting_approval';
+  const steps = events.filter((e) => e.kind === 'tool' && invs.some((i) => i.id === e.invocationId)).length;
+  const isVerify = st.type === 'verify';
+
+  return (
+    <div className={`block ${awaiting ? 'needs' : st.status === 'failed' ? 'bad' : ''}`}>
+      <div className="block-head">
+        {isVerify ? <span className="agent-ico lg" style={{ background: 'rgba(69,210,124,.13)', color: 'var(--green)' }}><ShieldCheck size={16} /></span> : <AgentIcon name={st.agent} size="lg" />}
+        <div>
+          <div className="title">{isVerify ? 'Verification' : title(st.id)}</div>
+          <div className="muted small">{st.agent}{isVerify && def?.fixAgent ? ` · fixes by ${def.fixAgent}` : ''}</div>
+        </div>
+        <span className="aside">
+          {isVerify && st.iterations ? <span>round {st.iterations}{def?.maxIterations ? ` of ${def.maxIterations}` : ''}</span> : null}
+          {st.startedAt && <span>{duration(st.startedAt, st.endedAt)}</span>}
+          <span className={`row c-${toneOf(st.status)}`} style={{ gap: 6, fontWeight: 550 }}>
+            <StatusIcon status={st.status} size={14} />
+            {awaiting ? 'Needs you' : title(st.status)}
+          </span>
+        </span>
+      </div>
+      <div className="block-body stack">
+        {st.status === 'running' && run.activity && invs.some((i) => i.status === 'running') && (
+          <div className="row small c-blue" style={{ gap: 6 }}><StatusIcon status="running" size={13} />{run.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1')}</div>
+        )}
+        {awaiting ? (
+          <Approval run={run} st={st} file={produced[0]} />
+        ) : st.summary ? (
+          <Collapsible text={st.summary} />
+        ) : st.status === 'running' ? null : (
+          <p className="hint">No summary.</p>
+        )}
+        {st.error && <div className="note bad">{st.error}</div>}
+        {st.feedback.length > 0 && (
+          <div className="hint">Your feedback: {st.feedback.map((f, i) => <div key={i}>“{f}”</div>)}</div>
+        )}
+        <div className="row wrap">
+          {produced.length > 0 && (
+            <div className="chips">
+              {produced.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} />{f}</button>)}
+            </div>
+          )}
+          <span className="spacer" />
+          {invs.length > 0 && (
+            <button className="disclose" onClick={() => setShowLog(!showLog)}>
+              {steps} step{steps === 1 ? '' : 's'}{invs.length > 1 ? ` · ${invs.length} calls` : ''} {showLog ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+          )}
+        </div>
+      </div>
+      {showLog && <InvocationLog events={events} ids={invs.map((i) => i.id)} />}
+    </div>
+  );
+}
+
+/** Older runs stored the structured-output JSON as the summary; show its summary field instead. */
+function readable(text: string) {
+  if (!text.trimStart().startsWith('{')) return text;
+  try {
+    return String((JSON.parse(text) as { summary?: string }).summary ?? '');
+  } catch {
+    return text.replace(/^\{.*?\}\s*/s, '');
+  }
+}
+
+function Collapsible({ text: raw }: { text: string }) {
+  const text = readable(raw);
+  const [full, setFull] = useState(false);
+  if (!text.trim()) return null;
+  const long = text.length > 420;
+  return (
+    <div>
+      <Markdown source={full || !long ? text : `${text.slice(0, 420).trimEnd()}…`} />
+      {long && <button className="disclose" onClick={() => setFull(!full)}>{full ? 'Show less' : 'Show more'}</button>}
+    </div>
+  );
+}
+
+function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }) {
+  const [feedback, setFeedback] = useState('');
+  const [doc, setDoc] = useState<string>();
+  useEffect(() => {
+    if (file) api<string>('GET', `/runs/${run.id}/artifacts/${file}`).then((t) => setDoc(String(t))).catch(() => setDoc(undefined));
+  }, [file, run.id, run.updatedAt]);
+  const plan = run.tasks.length > 0 && run.stages.findIndex((s) => s.id === st.id) < run.stages.findIndex((s) => s.type === 'fanout');
+
+  return (
+    <div className="stack">
+      <p className="say" style={{ margin: 0 }}>
+        Paused for your review. Approve to continue, or tell the {st.agent ?? 'agent'} what to change and it will redo this step.
+      </p>
+      {doc && <div className="doc-preview"><div className="doc-name">{file}</div><Markdown source={doc} /></div>}
+      {plan && (
+        <div className="block">
+          <div className="block-head"><Split size={15} className="muted" /><span className="title">Proposed tasks</span><span className="aside">{run.tasks.length}</span></div>
+          {run.tasks.map((t) => (
+            <div key={t.id} className="block-row" style={{ cursor: 'default' }}>
+              <AgentIcon name={t.agent} />
+              <div style={{ minWidth: 0 }}>
+                <div className="name">{t.title}</div>
+                <div className="sub">{t.dependsOn.length ? `after ${t.dependsOn.join(', ')}` : 'runs in parallel'} · covers {t.covers.join(', ')}</div>
+              </div>
+              <span className="who">{t.agent}</span>
+              <span />
+            </div>
+          ))}
+        </div>
+      )}
+      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="What should change? (only needed to send it back)" />
+      <div className="row">
+        <Action kind="primary" onRun={() => api('POST', `/runs/${run.id}/approve`)}>Approve & continue</Action>
+        <Action disabled={!feedback.trim()} onRun={() => api('POST', `/runs/${run.id}/reject`, { feedback })}>Send back</Action>
+      </div>
+    </div>
+  );
+}
+
+const TASK_LABEL: Record<Task['status'], string> = {
+  pending: 'Waiting', running: 'Working', merging: 'Merging', done: 'Merged', failed: 'Failed', blocked: 'Blocked',
+};
+
+function Workers({ run, st, events }: { run: Run; st: StageState; events: LogEvent[] }) {
+  const [openTask, setOpenTask] = useState<string>();
+  const parallel = run.tasks.filter((t) => !t.dependsOn.length).length;
+  return (
+    <>
+      <p className="say" style={{ margin: 0 }}>
+        {run.tasks.length === 1
+          ? 'One task, handed to a single worker.'
+          : parallel === run.tasks.length
+            ? `${run.tasks.length} parts that touch different files, so they run side by side.`
+            : `${run.tasks.length} tasks — ${parallel} start right away, the rest wait for what they depend on.`}
+      </p>
+      <div className={`block ${st.status === 'failed' ? 'bad' : ''}`}>
+        <div className="block-head">
+          <Split size={16} className="muted" />
+          <span className="title">Started {run.tasks.length} worker{run.tasks.length === 1 ? '' : 's'}</span>
+          <span className="aside">Each in its own worktree{st.startedAt ? ` · ${duration(st.startedAt, st.endedAt)}` : ''}</span>
+        </div>
+        {run.tasks.map((t) => {
+          const invs = run.invocations.filter((i) => i.taskId === t.id);
+          const live = invs.find((i) => i.status === 'running');
+          const last = live ? [...events].reverse().find((e) => e.invocationId === live.id && e.kind === 'tool') : undefined;
+          return (
+            <div key={t.id} className="block-row" onClick={() => setOpenTask(openTask === t.id ? undefined : t.id)}>
+              <AgentIcon name={t.agent} size="lg" />
+              <div style={{ minWidth: 0 }}>
+                <div className="name">{t.title}</div>
+                <div className="sub">{last ? last.text.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : `t-${t.id}`}</div>
+              </div>
+              <span className="who">{t.agent}</span>
+              <span className={`state c-${toneOf(t.status)}`}><StatusIcon status={t.status} size={14} />{TASK_LABEL[t.status]}</span>
+              {openTask === t.id && (
+                <div className="block-detail stack" onClick={(e) => e.stopPropagation()}>
+                  <Markdown source={t.description} />
+                  {t.covers.length > 0 && <p className="hint">Covers {t.covers.join(', ')}{t.dependsOn.length ? ` · after ${t.dependsOn.join(', ')}` : ''}</p>}
+                  {t.summary && <><h3>Result</h3><Markdown source={t.summary} /></>}
+                  {t.error && <div className="note bad">{t.error}</div>}
+                  {invs.length > 0 && <InvocationLog events={events} ids={invs.map((i) => i.id)} />}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function Criteria({ run }: { run: Run }) {
+  const passed = run.criteria.filter((c) => c.status === 'pass').length;
+  return (
+    <div className="block">
+      <div className="block-head">
+        <ShieldCheck size={16} className="muted" />
+        <span className="title">Acceptance criteria</span>
+        <span className="aside">{passed}/{run.criteria.length} verified</span>
+      </div>
+      <div className="tl">
+        {run.criteria.map((c) => (
+          <div key={c.id} className="tl-item">
+            <span className="ico"><StatusIcon status={c.status} size={17} /></span>
+            <div className="text">{c.text}<span className="tag">{c.id}</span></div>
+            <span className="right">{c.coveredBy.join(', ')}</span>
+            {c.evidence && <div className="detail">+ {c.evidence.length > 300 ? `${c.evidence.slice(0, 300)}…` : c.evidence}</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function InvocationLog({ events, ids, tall }: { events: LogEvent[]; ids?: string[]; tall?: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const shown = useMemo(() => (ids ? events.filter((e) => e.invocationId && ids.includes(e.invocationId)) : events), [events, ids]);
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [shown.length]);
+  return (
+    <div className={`log ${tall ? 'tall' : 'compact'}`} ref={box}>
+      {shown.map((e, i) => (
+        <div key={i} className={`log-line kind-${e.kind}`}>
+          <span className="log-time">{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+          {tall && <span className="log-who">{e.invocationId?.replace(/-\d+$/, '') ?? 'orchestrator'}</span>}
+          <span className="log-text">{e.text}</span>
+        </div>
+      ))}
+      {!shown.length && <div className="muted">Nothing yet.</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- details
+
+function Details({ run, events, files, onOpen }: { run: Run; events: LogEvent[]; files: string[]; onOpen: (f: string) => void }) {
+  const [tab, setTab] = useState<DetailTab>('changes');
+  return (
+    <section className="stack" style={{ marginTop: 12 }}>
+      <div className="row wrap">
+        <h2>Details</h2>
+        <span className="spacer" />
+        <Tabs<DetailTab> value={tab} onChange={setTab} tabs={[['changes', 'Changes'], ['artifacts', `Artifacts (${files.length})`], ['calls', `Agent calls (${run.invocations.length})`], ['log', 'Full log']]} />
+      </div>
+      {tab === 'changes' && <Changes runId={run.id} version={run.updatedAt} />}
+      {tab === 'artifacts' && (files.length
+        ? <div className="chips">{files.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} />{f}</button>)}</div>
+        : <p className="hint">No artifacts yet.</p>)}
+      {tab === 'calls' && <Invocations run={run} />}
+      {tab === 'log' && <InvocationLog events={events} tall />}
+    </section>
+  );
+}
+
+function ArtifactModal({ runId, name, version, onClose }: { runId: string; name: string; version: string; onClose: () => void }) {
+  const [content, setContent] = useState<string>();
+  useEffect(() => {
+    api<unknown>('GET', `/runs/${runId}/artifacts/${encodeURIComponent(name)}`)
+      .then((t) => setContent(typeof t === 'string' ? t : JSON.stringify(t, null, 2)))
+      .catch((e) => setContent(`Could not load: ${e.message}`));
+  }, [runId, name, version]);
+  return (
+    <Modal title={<span className="row" style={{ gap: 8 }}><FileText size={15} className="muted" />{name}</span>} onClose={onClose} wide>
+      {content === undefined ? <p className="muted">Loading…</p> : name.endsWith('.md') ? <Markdown source={content} /> : <pre className="pre-wrap">{content}</pre>}
+    </Modal>
+  );
+}
+
+function Changes({ runId, version }: { runId: string; version: string }) {
+  const d = useFetch<{ stat: string; patch: string }>(`/runs/${runId}/diff`, [version]);
+  if (d.error) return <ErrorNote error={d.error} />;
+  if (!d.data) return <p className="hint">Loading…</p>;
+  if (!d.data.patch) return <p className="hint">No code changes on the run branch yet.</p>;
+  return (
+    <div className="stack">
+      <pre className="code-block">{d.data.stat}</pre>
+      <pre className="diff">
+        {d.data.patch.split('\n').map((l, i) => (
+          <span key={i} className={l.startsWith('+++') || l.startsWith('---') ? 'd-file' : l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : l.startsWith('@@') ? 'd-hunk' : l.startsWith('diff ') ? 'd-head' : ''}>
+            {l}{'\n'}
+          </span>
+        ))}
+      </pre>
+    </div>
+  );
+}
+
+function Invocations({ run }: { run: Run }) {
+  return (
+    <div className="block">
+      <table className="table">
+        <thead><tr><th>Step</th><th>Agent</th><th>Model</th><th>Status</th><th>Time</th><th className="num">Cost</th><th /></tr></thead>
+        <tbody>
+          {run.invocations.map((i) => (
+            <tr key={i.id} title={i.error ?? i.summary ?? ''}>
+              <td>{i.label}</td>
+              <td><span className="row" style={{ gap: 8 }}><AgentIcon name={i.agent} />{i.agent}</span></td>
+              <td className="mono small">{i.model}</td>
+              <td><span className={`row c-${toneOf(i.status)}`} style={{ gap: 6 }}><StatusIcon status={i.status} size={13} />{i.status}</span></td>
+              <td>{duration(i.startedAt, i.endedAt)}</td>
+              <td className="num">{i.costUsd !== undefined ? money(i.costUsd) : '—'}</td>
+              <td><a className="c-blue" href={`/api/runs/${run.id}/logs/${i.id}`} target="_blank" rel="noreferrer">raw</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

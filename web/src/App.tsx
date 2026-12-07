@@ -1,0 +1,160 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
+import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run } from './api.ts';
+import { Link } from './components.tsx';
+import { StatusIcon } from './icons.tsx';
+import { UiContext, useUi, type Ui } from './ui.tsx';
+import { BoardPage } from './pages/Board.tsx';
+import { ProjectPage } from './pages/Project.tsx';
+import { RunPage } from './pages/Run.tsx';
+import { LibraryPage } from './pages/Library.tsx';
+import { NewTaskDialog, AddProjectDialog } from './pages/Dialogs.tsx';
+import { Palette } from './pages/Palette.tsx';
+import { upsert } from './util.ts';
+
+export function App() {
+  const path = usePath();
+  const connected = useConnected();
+  const projects = useFetch<ProjectRow[]>('/projects');
+  const runsQ = useFetch<Run[]>('/runs');
+  const [dialog, setDialog] = useState<null | { kind: 'task'; projectId?: string } | { kind: 'project' } | { kind: 'palette' }>(null);
+  const [navOpen, setNavOpen] = useState(false);
+
+  useLive((m) => {
+    if (m.type === 'run') runsQ.setData((prev) => upsert(prev ?? [], m.run));
+  }, []);
+
+  // Runs deleted elsewhere disappear on the next navigation.
+  useEffect(() => {
+    setNavOpen(false);
+    runsQ.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setDialog({ kind: 'palette' });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const close = useCallback(() => setDialog(null), []);
+  const ui: Ui = useMemo(() => ({
+    projects: projects.data ?? [],
+    runs: runsQ.data ?? [],
+    reloadProjects: projects.reload,
+    newTask: (projectId?: string) => setDialog({ kind: 'task', projectId }),
+    addProject: () => setDialog({ kind: 'project' }),
+    openPalette: () => setDialog({ kind: 'palette' }),
+    toggleNav: () => setNavOpen((x) => !x),
+  }), [projects.data, runsQ.data, projects.reload]);
+
+  const [, section, id, tab] = path.split('?')[0].split('/');
+  let page: ReactNode;
+  if (section === 'projects' && id) page = <ProjectPage id={id} tab={tab} />;
+  else if (section === 'runs' && id) page = <RunPage id={id} />;
+  else if (section === 'library') page = <LibraryPage />;
+  else page = <BoardPage />;
+
+  return (
+    <UiContext.Provider value={ui}>
+      <div className={`window ${navOpen ? 'nav-open' : ''}`}>
+        <Sidebar section={section} id={id} connected={connected} />
+        <div className="main" onClick={() => navOpen && setNavOpen(false)}>{page}</div>
+      </div>
+      {dialog?.kind === 'task' && <NewTaskDialog projectId={dialog.projectId} onClose={close} />}
+      {dialog?.kind === 'project' && <AddProjectDialog onClose={close} />}
+      {dialog?.kind === 'palette' && <Palette onClose={close} />}
+    </UiContext.Provider>
+  );
+}
+
+function Sidebar({ section, id, connected }: { section?: string; id?: string; connected: boolean }) {
+  const ui = useUi();
+  const activeProject = section === 'projects' ? id : section === 'runs' ? ui.runs.find((r) => r.id === id)?.projectId : undefined;
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  return (
+    <aside className="sidebar">
+      <Link to="/" className="brand">
+        <span className="logo" aria-hidden><i /><i /><i /></span>
+        Agent Crew
+      </Link>
+      <button className="side-search" onClick={ui.openPalette}>
+        <Search size={15} /> Search <span className="kbd">⌘K</span>
+      </button>
+      <Link to="/" className={`side-item ${!section ? 'active' : ''}`}><LayoutGrid size={15} /><span className="label">Board</span></Link>
+      <Link to="/library" className={`side-item ${section === 'library' ? 'active' : ''}`}><Library size={15} /><span className="label">Library</span></Link>
+
+      <div className="side-section">
+        Projects
+        <button className="icon-btn" onClick={ui.addProject} title="Add project" aria-label="Add project"><Plus size={15} /></button>
+      </div>
+      {ui.projects.map((p) => {
+        const runs = ui.runs.filter((r) => r.projectId === p.id).slice(0, 6);
+        const open = collapsed[p.id] === undefined ? p.id === activeProject || runs.some((r) => r.status === 'running' || r.status === 'awaiting_approval') : !collapsed[p.id];
+        const isActive = section === 'projects' && id === p.id;
+        return (
+          <div key={p.id}>
+            <div className="row" style={{ gap: 0 }}>
+              <Link to={`/projects/${p.id}`} className={`side-item ${isActive ? 'active' : ''}`} title={p.path}>
+                {open ? <FolderOpen size={15} /> : <Folder size={15} />}
+                <span className="label">{p.name}</span>
+              </Link>
+              {runs.length > 0 && (
+                <button className="icon-btn" onClick={() => setCollapsed({ ...collapsed, [p.id]: open })} aria-label={open ? 'Collapse' : 'Expand'}>
+                  {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
+              )}
+            </div>
+            {open && runs.map((r) => (
+              <Link key={r.id} to={`/runs/${r.id}`} className={`side-item sub ${section === 'runs' && id === r.id ? 'active' : ''}`} title={r.prompt}>
+                <StatusIcon status={r.merged ? 'done' : r.status} size={14} />
+                <span className="label">{r.prompt.split('\n')[0]}</span>
+              </Link>
+            ))}
+          </div>
+        );
+      })}
+      {!ui.projects.length && (
+        <button className="side-item" onClick={ui.addProject}><Plus size={15} /><span className="label">Add your first project</span></button>
+      )}
+
+      <div className="side-foot">
+        <span className="dot" style={{ background: connected ? 'var(--green)' : 'var(--amber)' }} />
+        {connected ? 'Live' : 'Reconnecting…'}
+      </div>
+    </aside>
+  );
+}
+
+/** Page header inside the window. */
+export function Topbar({ icon, title, sub, actions }: { icon?: ReactNode; title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
+  const ui = useUi();
+  return (
+    <header className="topbar">
+      <button className="icon-btn menu-btn" onClick={(e) => { e.stopPropagation(); ui.toggleNav(); }} aria-label="Menu"><Menu size={17} /></button>
+      <div className="topbar-title">
+        {icon}
+        <h1>{title}</h1>
+        {sub && <span className="sub">{sub}</span>}
+      </div>
+      <div className="topbar-actions">{actions}</div>
+    </header>
+  );
+}
+
+export function NewTaskButton({ projectId }: { projectId?: string }) {
+  const ui = useUi();
+  return (
+    <button className="btn light" onClick={() => (ui.projects.length ? ui.newTask(projectId) : ui.addProject())}>
+      <Plus size={15} /> Task
+    </button>
+  );
+}
+
+export { navigate };
