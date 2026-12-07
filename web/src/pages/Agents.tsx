@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, ChevronDown, ChevronRight } from 'lucide-react';
-import { api, useConnected, useLive, type LogEvent, type Run } from '../api.ts';
+import { api, useConnected, useLastActions, useLive, type LogEvent, type Run } from '../api.ts';
 import { InvocationLog, Link, duration } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
@@ -33,15 +33,8 @@ export function AgentsPanel({ projectId }: { projectId?: string }) {
   const ui = useUi();
   const connected = useConnected();
   const rows = useRunningAgents(projectId);
-  const [last, setLast] = useState<Record<string, string>>({});
+  const last = useLastActions();
   const [, tick] = useState(0);
-
-  useLive((m) => {
-    if (m.type === 'log' && m.event.kind === 'tool' && m.event.invocationId) {
-      const id = m.event.invocationId;
-      setLast((prev) => ({ ...prev, [id]: m.event.text }));
-    }
-  }, []);
 
   useEffect(() => {
     if (!rows.length) return;

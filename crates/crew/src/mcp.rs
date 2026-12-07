@@ -157,9 +157,15 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &Value) -> Result<String, String> {
     let chat_project = chat_id.and_then(|c| state.chats.project_of(c));
     let json_text = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
+    if chat_project.is_none() {
+        return Err("these tools only work inside a chat (missing or unknown chat id)".into());
+    }
     match name {
         "list_runs" => {
-            let project = str_arg(args, "projectId").map(String::from).or(chat_project).ok_or("projectId is required")?;
+            let project = chat_project.clone().unwrap_or_default();
+            if str_arg(args, "projectId").is_some_and(|p| p != project) {
+                return Err("projectId does not match this chat's project".into());
+            }
             let rows: Vec<Value> = state
                 .engine
                 .store
@@ -175,7 +181,7 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
         "get_run" => {
             let run_id = str_arg(args, "runId").ok_or("runId is required")?;
             let r = state.engine.store.snapshot(run_id).map_err(|e| e.to_string())?;
-            if chat_project.as_ref().is_some_and(|p| *p != r.project_id) {
+            if chat_project.as_ref() != Some(&r.project_id) {
                 return Err(format!("run {run_id} belongs to another project"));
             }
             Ok(json_text(json!({
@@ -284,5 +290,14 @@ mod tests {
         assert!(handle(&s, None, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
         let r = handle(&s, None, json!([1])).await.unwrap();
         assert_eq!(r["error"]["code"], -32600);
+    }
+
+    #[tokio::test]
+    async fn tools_require_a_chat() {
+        let s = state();
+        for (name, args) in [("list_runs", json!({ "projectId": "p" })), ("get_run", json!({ "runId": "x" })), ("propose_follow_up", json!({ "runId": "x", "message": "m" }))] {
+            let r = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } })).await.unwrap();
+            assert_eq!(r["result"]["isError"], true, "{name}");
+        }
     }
 }

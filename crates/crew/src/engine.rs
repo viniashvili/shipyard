@@ -197,6 +197,13 @@ impl Engine {
             let r = run.lock();
             (r.status, r.workflow.clone(), r.project_id.clone(), r.branch.clone(), PathBuf::from(&r.worktree))
         };
+        // The status turns terminal just before `active` is cleared; wait out that window.
+        for _ in 0..20 {
+            if !self.active.lock().contains(run_id) || !matches!(status, RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         follow_up_allowed(status, self.active.lock().contains(run_id), &workflow)?;
         let project = get_project(&project_id)?;
         git::ensure_worktree(Path::new(&project.path), &worktree, &branch).await?;

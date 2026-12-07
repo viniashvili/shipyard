@@ -1,6 +1,6 @@
 import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { ChevronRight, LoaderCircle } from 'lucide-react';
-import { api, navigate, useLive, type Run } from '../api.ts';
+import { api, navigate, useLastActions, type Run } from '../api.ts';
 import { ApprovalControls, money } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
@@ -20,7 +20,7 @@ export function RunCard({ runId }: { runId: string }) {
   const live = ui.runs.find((r) => r.id === runId);
   const [fetched, setFetched] = useState<Run>();
   const [missing, setMissing] = useState(false);
-  const [last, setLast] = useState<Record<string, string>>({});
+  const last = useLastActions();
   const run = live ?? fetched;
 
   useEffect(() => {
@@ -29,13 +29,6 @@ export function RunCard({ runId }: { runId: string }) {
     api<Run>('GET', `/runs/${runId}`).then((r) => on && setFetched(r)).catch(() => on && setMissing(true));
     return () => { on = false; };
   }, [runId, live]);
-
-  useLive((m) => {
-    if (m.type === 'log' && m.runId === runId && m.event.kind === 'tool' && m.event.invocationId) {
-      const id = m.event.invocationId;
-      setLast((prev) => ({ ...prev, [id]: m.event.text }));
-    }
-  }, [runId]);
 
   if (!run) {
     return missing

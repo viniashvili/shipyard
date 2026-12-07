@@ -398,7 +398,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
               {draft.text && <div className="say"><Markdown source={draft.text} /><span className="caret" aria-hidden /></div>}
             </div>
           )}
-          {streaming && !hasDraftContent && (
+          {streaming && !hasDraftContent && messages[messages.length - 1]?.kind !== 'assistant' && (
             <div className="say row" style={{ color: 'var(--text-2)' }}><StatusIcon status="running" size={14} /> Reading the code…</div>
           )}
         </div>

@@ -40,6 +40,9 @@ export type Msg =
 const listeners = new Set<(m: Msg) => void>();
 let connected = false;
 const statusListeners = new Set<() => void>();
+// latest tool action per invocation, kept for the whole session so views opened later still have it
+let lastActions: Record<string, string> = {};
+const actionListeners = new Set<() => void>();
 
 function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
@@ -49,6 +52,10 @@ function connect() {
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data) as Msg;
+    if (msg.type === 'log' && msg.event.kind === 'tool' && msg.event.invocationId) {
+      lastActions = { ...lastActions, [msg.event.invocationId]: msg.event.text };
+      actionListeners.forEach((l) => l());
+    }
     listeners.forEach((l) => l(msg));
   };
   ws.onclose = () => {
@@ -65,6 +72,16 @@ export function useLive(fn: (m: Msg) => void, deps: unknown[]) {
     return () => void listeners.delete(fn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+}
+
+export function useLastActions(): Record<string, string> {
+  return useSyncExternalStore(
+    (cb) => {
+      actionListeners.add(cb);
+      return () => void actionListeners.delete(cb);
+    },
+    () => lastActions,
+  );
 }
 
 export function useConnected() {

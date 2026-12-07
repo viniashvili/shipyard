@@ -803,12 +803,14 @@ impl ChatManager {
     /// Start a pending proposal with the (possibly edited) prompt and workflow.
     pub async fn start_proposal(&self, project_id: &str, chat_id: &str, proposal_id: &str, prompt: Option<String>, workflow: Option<String>, model_override: Option<String>) -> Result<(ChatMessage, Run)> {
         self.meta(project_id, chat_id)?;
-        let proposal = self.find_proposal(chat_id, proposal_id)?;
-        transition(proposal.status, ProposalStatus::Started)?;
         if !self.starting.lock().insert(proposal_id.to_string()) {
             return Err(coded("CONFLICT", "this proposal is already starting"));
         }
-        let result = self.do_start(project_id, chat_id, &proposal, prompt, workflow, model_override).await;
+        // Guard held: re-read the status so a finished start can't be repeated.
+        let result = match self.find_proposal(chat_id, proposal_id).and_then(|p| transition(p.status, ProposalStatus::Started).map(|_| p)) {
+            Ok(proposal) => self.do_start(project_id, chat_id, &proposal, prompt, workflow, model_override).await,
+            Err(e) => Err(e),
+        };
         self.starting.lock().remove(proposal_id);
         result
     }
@@ -845,6 +847,9 @@ impl ChatManager {
 
     pub fn dismiss_proposal(&self, project_id: &str, chat_id: &str, proposal_id: &str) -> Result<ChatMessage> {
         self.meta(project_id, chat_id)?;
+        if self.starting.lock().contains(proposal_id) {
+            return Err(coded("CONFLICT", "this proposal is starting"));
+        }
         self.mutate_proposal(chat_id, proposal_id, |p| {
             p.status = transition(p.status, ProposalStatus::Dismissed)?;
             Ok(())
