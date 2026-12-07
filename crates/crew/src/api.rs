@@ -548,8 +548,8 @@ async fn merge(State(s): State<AppState>, UrlPath(id): UrlPath<String>, body: Op
 }
 
 async fn diff(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
-    let (stat, patch) = s.engine.run_diff(&id).await?;
-    Ok(Json(json!({ "stat": stat, "patch": patch })))
+    let d = s.engine.run_diff(&id).await?;
+    Ok(Json(json!({ "stat": d.stat, "patch": d.patch, "files": d.files })))
 }
 
 async fn list_artifacts(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {

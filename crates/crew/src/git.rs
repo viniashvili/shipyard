@@ -208,9 +208,91 @@ pub async fn abort_merge(cwd: &Path) {
     let _ = git(cwd, &["merge", "--abort"], true).await;
 }
 
-pub async fn diff(repo: &Path, base: &str, branch: &str) -> Result<(String, String)> {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileStat {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub binary: bool,
+}
+
+pub struct Diff {
+    pub stat: String,
+    pub patch: String,
+    pub files: Vec<FileStat>,
+}
+
+/// Parses `git diff --numstat -z` output: `added\tremoved\tpath\0` records.
+/// Binary files report `-\t-` and are returned as 0/0 with `binary` set.
+pub fn parse_numstat_z(out: &str) -> Vec<FileStat> {
+    out.split('\0')
+        .filter(|r| !r.is_empty())
+        .filter_map(|rec| {
+            let mut parts = rec.splitn(3, '\t');
+            let (added, removed, path) = (parts.next()?, parts.next()?, parts.next()?);
+            let binary = added == "-" && removed == "-";
+            Some(FileStat {
+                path: path.to_string(),
+                added: added.parse().unwrap_or(0),
+                removed: removed.parse().unwrap_or(0),
+                binary,
+            })
+        })
+        .collect()
+}
+
+pub async fn diff(repo: &Path, base: &str, branch: &str) -> Result<Diff> {
     let range = format!("{base}...{branch}");
     let stat = out(repo, &["diff", "--stat", &range]).await?;
     let patch = git(repo, &["diff", &range], false).await?.stdout;
-    Ok((stat, patch))
+    // --no-renames: a rename shows up as a delete of the old path plus an add of the
+    // new one, so every record has a single path and the totals stay simple.
+    let numstat = git(repo, &["diff", "--numstat", "-z", "--no-renames", &range], false).await?.stdout;
+    Ok(Diff { stat, patch, files: parse_numstat_z(&numstat) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_numstat_records() {
+        let out = "2\t1\ta.txt\0-\t-\timg.bin\00\t5\tdir/with space.txt\0";
+        let fs = |path: &str, added, removed, binary| FileStat { path: path.into(), added, removed, binary };
+        assert_eq!(
+            parse_numstat_z(out),
+            vec![fs("a.txt", 2, 1, false), fs("img.bin", 0, 0, true), fs("dir/with space.txt", 0, 5, false)]
+        );
+        assert!(parse_numstat_z("").is_empty());
+    }
+
+    #[tokio::test]
+    async fn diff_reports_per_file_numstat() {
+        let repo = std::env::temp_dir().join(format!("crew-numstat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"], false).await.unwrap();
+        git(&repo, &["config", "user.name", "T"], false).await.unwrap();
+        git(&repo, &["config", "user.email", "t@localhost"], false).await.unwrap();
+        fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        git(&repo, &["add", "."], false).await.unwrap();
+        git(&repo, &["commit", "-qm", "base"], false).await.unwrap();
+        let base = git(&repo, &["rev-parse", "HEAD"], false).await.unwrap().stdout.trim().to_string();
+
+        git(&repo, &["checkout", "-q", "-b", "feat"], false).await.unwrap();
+        fs::write(repo.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+        fs::write(repo.join("new.txt"), "x\ny\nz\n").unwrap();
+        fs::write(repo.join("pic.bin"), [0u8, 1, 2, 0, 255]).unwrap();
+        git(&repo, &["add", "."], false).await.unwrap();
+        git(&repo, &["commit", "-qm", "feat"], false).await.unwrap();
+
+        let d = diff(&repo, &base, "feat").await;
+        let _ = fs::remove_dir_all(&repo);
+        let d = d.unwrap();
+        let fs = |path: &str, added, removed, binary| FileStat { path: path.into(), added, removed, binary };
+        assert_eq!(d.files, vec![fs("a.txt", 2, 1, false), fs("new.txt", 3, 0, false), fs("pic.bin", 0, 0, true)]);
+        assert!(!d.stat.is_empty());
+        assert!(!d.patch.is_empty());
+    }
 }
