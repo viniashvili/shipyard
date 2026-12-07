@@ -36,4 +36,6 @@ If the project has a web UI, start it (its dev or start script; pick a free port
 - For clicks and typing, start Chrome with `--remote-debugging-port=9333` and drive it from a short Node script over the
   DevTools protocol (Node 22+ has a built-in `WebSocket`): `Page.navigate`, `Runtime.evaluate` to click/type and read the
   DOM, `Page.captureScreenshot` to look at the result. Use Playwright instead if the project already depends on it.
-- Stop any servers and browsers you started before you finish.
+- Stop any servers and browsers you started before you finish — **by PID only** (save `$!` when you start them,
+  or kill the PID listening on *your* port). Never `pkill`, `killall` or kill by name or pattern: other agents may be
+  running at the same time, and a pattern can match their processes.

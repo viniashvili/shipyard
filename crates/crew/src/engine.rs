@@ -49,6 +49,7 @@ struct Ctx {
     token: CancellationToken,
 }
 
+#[derive(Clone)]
 struct InvokeOpts {
     agent: String,
     stage_id: String,
@@ -1147,7 +1148,8 @@ impl Engine {
                     "\n\n# You are tester {n} of {k}\nOther testers are checking the other criteria in this same worktree at the same time. \
                      Return verdicts only for: {}. To avoid clashing with them: if you start servers use ports {base}–{}, use your own temp \
                      directories, give any new test files a `-t{n}` suffix, write your report to `test-report-{n}.md` instead of test-report.md, \
-                     and don't edit files you didn't create.",
+                     and don't edit files you didn't create. Stop only processes you started yourself, by PID (save `$!` when you start them) — \
+                     never `pkill`, `killall` or kill by name or pattern: that also kills the other testers.",
                     group.join(", "),
                     base + 9
                 ));
@@ -1162,7 +1164,15 @@ impl Engine {
                 schema: Some(schemas::verdict()),
                 prompt: self.stage_prompt(ctx, Some(def), vec![prompt]),
             };
-            async move { self.invoke(ctx, opts).await }
+            async move {
+                let first = self.invoke(ctx, opts.clone()).await?;
+                if first.ok || first.cancelled || !killed_by_signal(&first) {
+                    return Ok(first);
+                }
+                // Killed from outside (e.g. another agent's cleanup): one retry instead of failing the run.
+                self.info(&ctx.run_id, format!("{} was stopped unexpectedly; retrying it once.", opts.label));
+                self.invoke(ctx, InvokeOpts { label: format!("{} (retry)", opts.label), ..opts }).await
+            }
         });
         let results = futures_util::future::join_all(runs).await;
         let (mut verdicts, mut summaries) = (vec![], vec![]);
@@ -1823,6 +1833,11 @@ fn tester_groups(ids: &[String], from: usize) -> Vec<Vec<String>> {
     let k = ids.len().div_ceil(6).clamp(2, 3);
     let size = ids.len().div_ceil(k);
     ids.chunks(size).map(|c| c.to_vec()).collect()
+}
+
+/// The agent process was terminated by a signal (SIGTERM/SIGKILL), not by its own failure.
+fn killed_by_signal(res: &AgentResult) -> bool {
+    res.error.as_deref().is_some_and(|e| e.starts_with("claude exited with code 143") || e.starts_with("claude exited with code 137"))
 }
 
 /// One Rust build cache per project, shared by every agent's worktree, so builds aren't repeated per run.

@@ -107,6 +107,13 @@ pub fn describe_tool(name: &str, input: &Value, cwd: &Path) -> String {
 
 pub async fn run_agent(call: AgentCall) -> AgentResult {
     let tools = call.tools.join(",");
+    let system_prompt_file = call.log_file.with_extension("system.md");
+    if let Some(parent) = system_prompt_file.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    if let Err(e) = tokio::fs::write(&system_prompt_file, &call.system_prompt).await {
+        return AgentResult { error: Some(format!("could not write the agent's instructions: {e}")), ..Default::default() };
+    }
     let mut args: Vec<String> = vec![
         "-p".into(),
         "--output-format".into(),
@@ -114,8 +121,10 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
         "--verbose".into(),
         "--model".into(),
         call.model.clone(),
-        "--append-system-prompt".into(),
-        call.system_prompt.clone(),
+        // Via a file, not argv: agents' instructions mention commands (e.g. "shipyard-cli serve"), and a
+        // `pkill -f <pattern>` run by one agent must never match another agent's process.
+        "--append-system-prompt-file".into(),
+        system_prompt_file.display().to_string(),
         "--permission-mode".into(),
         call.permission_mode.clone(),
         "--setting-sources".into(),
