@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
+use crate::error::coded;
 use crate::git::{self, MergeResult};
 use crate::library::{load_agents, load_workflows};
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
@@ -167,6 +168,7 @@ impl Engine {
             error: None,
             merged: None,
             activity: None,
+            follow_ups: vec![],
         };
         git::add_worktree(repo, &worktree, &branch, &base_commit).await?;
         self.store.create(run.clone(), dir)?;
@@ -182,6 +184,49 @@ impl Engine {
         }
         self.spawn_execute(id);
         Ok(run)
+    }
+
+    /// Continue a finished run with a user message: appends follow-up stages on the same branch and worktree.
+    pub async fn follow_up(self: &Arc<Self>, run_id: &str, message: &str) -> Result<Run> {
+        let message = message.trim();
+        if message.is_empty() {
+            bail!("message is empty");
+        }
+        let run = self.store.get(run_id)?;
+        let (status, workflow, project_id, branch, worktree) = {
+            let r = run.lock();
+            (r.status, r.workflow.clone(), r.project_id.clone(), r.branch.clone(), PathBuf::from(&r.worktree))
+        };
+        // The status turns terminal just before `active` is cleared; wait out that window.
+        for _ in 0..20 {
+            if !self.active.lock().contains(run_id) || !matches!(status, RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        follow_up_allowed(status, self.active.lock().contains(run_id), &workflow)?;
+        let project = get_project(&project_id)?;
+        git::ensure_worktree(Path::new(&project.path), &worktree, &branch).await?;
+        let start_commit = git::head_commit(&worktree).await?;
+        let n = self.update(&run, |r| {
+            follow_up_allowed(r.status, self.active.lock().contains(run_id), &r.workflow)?;
+            if r.stages.is_empty() {
+                return Err(coded("CONFLICT", "run has no stages yet — resume it instead"));
+            }
+            let n = r.follow_ups.len() as u32 + 1;
+            for s in r.stages.iter_mut().filter(|s| matches!(s.status, StageStatus::Pending | StageStatus::Running | StageStatus::Failed | StageStatus::AwaitingApproval)) {
+                s.status = StageStatus::Skipped;
+            }
+            let defs = follow_up_defs(n, None);
+            r.stages.extend(defs.iter().map(|d| new_stage(d, StageStatus::Pending)));
+            r.follow_ups.push(FollowUp { n, message: message.to_string(), created_at: now(), start_commit, large: None, stage_ids: defs.into_iter().map(|d| d.id).collect() });
+            r.status = RunStatus::Queued;
+            r.error = None;
+            Ok::<_, anyhow::Error>(n)
+        })?;
+        self.info(run_id, format!("Follow-up {n}: {}", clip(message, 200)));
+        self.spawn_execute(run_id.to_string());
+        self.store.snapshot(run_id)
     }
 
     pub fn approve(self: &Arc<Self>, run_id: &str) -> Result<()> {
@@ -369,7 +414,15 @@ impl Engine {
         let wf = ctx.workflows.get(&wf_name).cloned().ok_or_else(|| StopRun(format!("workflow \"{wf_name}\" no longer exists")))?;
         self.update(&ctx.run, |r| sync_stages(r, &wf));
 
-        for def in &wf.stages {
+        let mut idx = 0;
+        loop {
+            let def = {
+                let plan = full_plan(&wf, &ctx.run.lock().follow_ups);
+                let Some(def) = plan.into_iter().nth(idx) else { break };
+                def
+            };
+            let def = &def;
+            idx += 1;
             let status = ctx.run.lock().stages.iter().find(|s| s.id == def.id).map(|s| s.status);
             match status {
                 Some(StageStatus::Done | StageStatus::Skipped) => continue,
@@ -394,6 +447,7 @@ impl Engine {
                 StageType::Fanout => self.fanout_stage(&ctx, def).await,
                 StageType::Verify => self.verify_stage(&ctx, def).await,
             };
+            self.note_commits(&ctx, def).await;
             if let Err(e) = res {
                 self.update(&ctx.run, |r| {
                     let st = stage_mut(r, &def.id);
@@ -531,9 +585,11 @@ impl Engine {
             Some(OutputKind::Criteria) => Some(schemas::criteria()),
             Some(OutputKind::Tasks) => Some(schemas::tasks(&implementers.iter().map(|a| a.name.clone()).collect::<Vec<_>>())),
             Some(OutputKind::Verdict) => Some(schemas::verdict()),
+            Some(OutputKind::Followup) => Some(schemas::follow_up_criteria()),
             None => None,
         };
         let worktree = PathBuf::from(&ctx.run.lock().worktree);
+        let scope = follow_up_of(&def.id);
 
         let mut problems: Vec<String> = vec![];
         for attempt in 1..=3 {
@@ -566,8 +622,15 @@ impl Engine {
                 let mut p = missing_artifacts(r, def);
                 match def.output {
                     Some(OutputKind::Criteria) => p.extend(apply_criteria(r, &res.structured)),
-                    Some(OutputKind::Tasks) => p.extend(apply_tasks(r, &ctx.agents, &res.structured)),
+                    Some(OutputKind::Tasks) => p.extend(apply_tasks(r, &ctx.agents, &res.structured, scope)),
                     Some(OutputKind::Verdict) => apply_verdict(r, &res.structured),
+                    Some(OutputKind::Followup) => {
+                        let n = scope.unwrap_or_default();
+                        p.extend(append_criteria(r, n, &res.structured));
+                        if p.is_empty() {
+                            shape_follow_up(r, n);
+                        }
+                    }
                     None => {}
                 }
                 stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
@@ -586,12 +649,13 @@ impl Engine {
     }
 
     async fn fanout_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
-        if ctx.run.lock().tasks.is_empty() {
+        let scope = follow_up_of(&def.id);
+        if !ctx.run.lock().tasks.iter().any(|t| t.follow_up == scope) {
             bail!("no tasks to run — an earlier stage must produce `output: tasks`");
         }
         let cap = def.max_parallel.or(ctx.config.max_parallel_agents).unwrap_or(3).max(1) as usize;
         self.update(&ctx.run, |r| {
-            for t in r.tasks.iter_mut().filter(|t| t.status != TaskStatus::Done) {
+            for t in r.tasks.iter_mut().filter(|t| t.follow_up == scope && t.status != TaskStatus::Done) {
                 t.status = TaskStatus::Pending;
             }
         });
@@ -602,7 +666,7 @@ impl Engine {
         loop {
             let start: Vec<String> = self.update(&ctx.run, |r| {
                 let status: HashMap<String, TaskStatus> = r.tasks.iter().map(|t| (t.id.clone(), t.status)).collect();
-                for t in r.tasks.iter_mut().filter(|t| t.status == TaskStatus::Pending) {
+                for t in r.tasks.iter_mut().filter(|t| t.follow_up == scope && t.status == TaskStatus::Pending) {
                     if t.depends_on.iter().any(|d| matches!(status.get(d), Some(TaskStatus::Failed | TaskStatus::Blocked))) {
                         t.status = TaskStatus::Blocked;
                         t.error = Some("a dependency failed".into());
@@ -612,7 +676,7 @@ impl Engine {
                 let ready: Vec<String> = r
                     .tasks
                     .iter()
-                    .filter(|t| t.status == TaskStatus::Pending && t.depends_on.iter().all(|d| status.get(d) == Some(&TaskStatus::Done)))
+                    .filter(|t| t.follow_up == scope && t.status == TaskStatus::Pending && t.depends_on.iter().all(|d| status.get(d) == Some(&TaskStatus::Done)))
                     .map(|t| t.id.clone())
                     .take(cap.saturating_sub(running))
                     .collect();
@@ -623,7 +687,7 @@ impl Engine {
             });
             for id in start {
                 running += 1;
-                set.spawn(self.clone().run_task(ctx.clone(), id, merge_lock.clone()));
+                set.spawn(self.clone().run_task(ctx.clone(), id, def.id.clone(), merge_lock.clone()));
             }
             if running == 0 {
                 break;
@@ -634,16 +698,17 @@ impl Engine {
         }
 
         let bad = self.update(&ctx.run, |r| {
+            let scoped = r.tasks.iter().filter(|t| t.follow_up == scope).count();
             let bad: Vec<String> = r
                 .tasks
                 .iter()
-                .filter(|t| t.status != TaskStatus::Done)
+                .filter(|t| t.follow_up == scope && t.status != TaskStatus::Done)
                 .map(|t| {
                     let st = serde_json::to_value(t.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
                     format!("{} ({st}{})", t.id, t.error.as_ref().map(|e| format!(": {e}")).unwrap_or_default())
                 })
                 .collect();
-            stage_mut(r, &def.id).summary = Some(format!("{}/{} tasks merged into {}", r.tasks.len() - bad.len(), r.tasks.len(), r.branch));
+            stage_mut(r, &def.id).summary = Some(format!("{}/{scoped} tasks merged into {}", scoped - bad.len(), r.branch));
             bad
         });
         if !bad.is_empty() {
@@ -652,11 +717,12 @@ impl Engine {
         Ok(())
     }
 
-    async fn run_task(self: Arc<Self>, ctx: Arc<Ctx>, task_id: String, merge_lock: Arc<tokio::sync::Mutex<()>>) {
+    async fn run_task(self: Arc<Self>, ctx: Arc<Ctx>, task_id: String, stage_id: String, merge_lock: Arc<tokio::sync::Mutex<()>>) {
         let (task, others, run_worktree) = {
             let r = ctx.run.lock();
             let task = r.tasks.iter().find(|t| t.id == task_id).cloned().expect("task exists");
-            let others: Vec<Task> = r.tasks.iter().filter(|t| t.id != task_id).cloned().collect();
+            let scope = task.follow_up;
+            let others: Vec<Task> = r.tasks.iter().filter(|t| t.id != task_id && t.follow_up == scope).cloned().collect();
             (task, others, PathBuf::from(&r.worktree))
         };
         let repo = PathBuf::from(&ctx.project.path);
@@ -694,6 +760,9 @@ impl Engine {
                 });
                 let Some(attempt) = attempt else { break };
                 let mut extra = vec![section.clone()];
+                if let Some(n) = task.follow_up {
+                    extra.insert(0, self.follow_up_section(&ctx, n));
+                }
                 if attempt > 1
                     && let Some(err) = last.as_ref().and_then(|r| r.error.clone()) {
                         extra.push(format!("# Previous attempt failed\n{err}\nContinue from the current state of the worktree."));
@@ -703,7 +772,7 @@ impl Engine {
                         &ctx,
                         InvokeOpts {
                             agent: task.agent.clone(),
-                            stage_id: "build".into(),
+                            stage_id: stage_id.clone(),
                             task_id: Some(task.id.clone()),
                             label: if attempt > 1 { format!("{} (retry)", task.id) } else { task.id.clone() },
                             cwd: wt.clone(),
@@ -729,7 +798,7 @@ impl Engine {
             self.update(&ctx.run, |r| task_mut(r, &task.id).status = TaskStatus::Merging);
             {
                 let _guard = merge_lock.lock().await;
-                self.merge_task(&ctx, &task, &branch, &run_worktree).await?;
+                self.merge_task(&ctx, &task, &stage_id, &branch, &run_worktree).await?;
             }
             git::remove_worktree(&repo, &wt).await;
             self.update(&ctx.run, |r| {
@@ -753,7 +822,7 @@ impl Engine {
         }
     }
 
-    async fn merge_task(self: &Arc<Self>, ctx: &Arc<Ctx>, task: &Task, branch: &str, run_worktree: &Path) -> Result<()> {
+    async fn merge_task(self: &Arc<Self>, ctx: &Arc<Ctx>, task: &Task, stage_id: &str, branch: &str, run_worktree: &Path) -> Result<()> {
         let conflicts = match git::merge(run_worktree, branch, &format!("[orch] merge task {}", task.id)).await? {
             MergeResult::Clean => return Ok(()),
             MergeResult::Conflicts(files) => files,
@@ -765,7 +834,7 @@ impl Engine {
                 ctx,
                 InvokeOpts {
                     agent: fixer.into(),
-                    stage_id: "build".into(),
+                    stage_id: stage_id.into(),
                     task_id: Some(task.id.clone()),
                     label: format!("resolve conflicts: {}", task.id),
                     cwd: run_worktree.to_path_buf(),
@@ -869,7 +938,9 @@ impl Engine {
                         prompt: self.stage_prompt(
                             ctx,
                             None,
-                            vec![format!(
+                            vec![
+                                follow_up_of(&def.id).map(|n| self.follow_up_section(ctx, n)).unwrap_or_default(),
+                                format!(
                                 "# Fix failed verification (round {round})\nThe tester reported these acceptance criteria as failing:\n\n{}\n\nFix the root causes in the code. Re-run the failing checks yourself before finishing.",
                                 details.join("\n\n")
                             )],
@@ -889,7 +960,7 @@ impl Engine {
     fn stage_prompt(&self, ctx: &Ctx, def: Option<&StageDef>, extra: Vec<String>) -> String {
         let r = ctx.run.lock();
         let mut parts = vec![format!("# Request\n{}", r.prompt), format!("# Artifacts from earlier steps (read the ones relevant to you)\n{}", list_artifacts(&r))];
-        if !r.criteria.is_empty() && def.and_then(|d| d.output) != Some(OutputKind::Criteria) {
+        if !r.criteria.is_empty() && !matches!(def.and_then(|d| d.output), Some(OutputKind::Criteria | OutputKind::Followup)) {
             let list: Vec<String> = r.criteria.iter().map(|c| format!("- {}: {}", c.id, c.text)).collect();
             parts.push(format!("# Acceptance criteria\n{}", list.join("\n")));
         }
@@ -900,8 +971,13 @@ impl Engine {
             }
             match def.output {
                 Some(OutputKind::Criteria) => parts.push("When done, return the acceptance criteria as structured output. They must match the ones in your spec.".into()),
+                Some(OutputKind::Tasks) if follow_up_of(&def.id).is_some() => parts.push("When done, return the task breakdown for the follow-up as structured output. Every NEW acceptance criterion (the ones added by this follow-up) must be covered by at least one task; use only the new criterion ids in `covers`.".into()),
                 Some(OutputKind::Tasks) => parts.push("When done, return the task breakdown as structured output. Every acceptance criterion must be covered by at least one task.".into()),
+                Some(OutputKind::Followup) => parts.push(follow_up_spec_prompt(&r, follow_up_of(&def.id).unwrap_or_default())),
                 _ => {}
+            }
+            if let Some(n) = follow_up_of(&def.id) {
+                parts.insert(1, follow_up_text(&r, n));
             }
             if let Some(st) = r.stages.iter().find(|s| s.id == def.id).filter(|s| !s.feedback.is_empty()) {
                 parts.push(format!("# Feedback from the human reviewer on your previous version — address all of it\n{}", bullets(&st.feedback)));
@@ -909,6 +985,26 @@ impl Engine {
         }
         parts.extend(extra);
         parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
+
+    fn follow_up_section(&self, ctx: &Ctx, n: u32) -> String {
+        follow_up_text(&ctx.run.lock(), n)
+    }
+
+    /// A follow-up that ends with new commits means the user has something new to merge.
+    async fn note_commits(&self, ctx: &Arc<Ctx>, def: &StageDef) {
+        let Some(n) = follow_up_of(&def.id) else { return };
+        let (start, merged, wt) = {
+            let r = ctx.run.lock();
+            (r.follow_ups.iter().find(|f| f.n == n).map(|f| f.start_commit.clone()), r.merged, PathBuf::from(&r.worktree))
+        };
+        if merged != Some(true) {
+            return;
+        }
+        if let (Some(start), Ok(head)) = (start, git::head_commit(&wt).await)
+            && head != start {
+                self.update(&ctx.run, |r| r.merged = Some(false));
+            }
     }
 
     fn system_prompt(&self, ctx: &Ctx, agent: &AgentDef, cwd: &Path) -> String {
@@ -1077,20 +1173,151 @@ fn sync_stages(r: &mut Run, wf: &WorkflowDef) {
         .stages
         .iter()
         .map(|def| {
-            previous.iter().find(|s| s.id == def.id).cloned().unwrap_or_else(|| StageState {
-                id: def.id.clone(),
-                kind: def.kind,
-                agent: def.agent.clone(),
-                status: if def.is_optional() && skip.contains(&def.id) { StageStatus::Skipped } else { StageStatus::Pending },
-                started_at: None,
-                ended_at: None,
-                error: None,
-                feedback: vec![],
-                iterations: None,
-                summary: None,
+            previous.iter().find(|s| s.id == def.id).cloned().unwrap_or_else(|| {
+                new_stage(def, if def.is_optional() && skip.contains(&def.id) { StageStatus::Skipped } else { StageStatus::Pending })
             })
         })
         .collect();
+    r.stages.extend(previous.into_iter().filter(|s| follow_up_of(&s.id).is_some()));
+}
+
+fn new_stage(def: &StageDef, status: StageStatus) -> StageState {
+    StageState { id: def.id.clone(), kind: def.kind, agent: def.agent.clone(), status, started_at: None, ended_at: None, error: None, feedback: vec![], iterations: None, summary: None }
+}
+
+/// The follow-up number encoded in a stage id like `follow-up-2-build`.
+fn follow_up_of(stage_id: &str) -> Option<u32> {
+    stage_id.strip_prefix("follow-up-")?.split('-').next()?.parse().ok()
+}
+
+pub(crate) fn follow_up_defs(n: u32, large: Option<bool>) -> Vec<StageDef> {
+    let def = |suffix: &str, kind: StageType, agent: Option<&str>| StageDef {
+        id: format!("follow-up-{n}-{suffix}"),
+        kind,
+        agent: agent.map(String::from),
+        fix_agent: None,
+        produces: None,
+        output: None,
+        approval: None,
+        optional: None,
+        instructions: None,
+        max_parallel: None,
+        max_iterations: None,
+    };
+    let mut spec = def("spec", StageType::Agent, Some("product-manager"));
+    spec.output = Some(OutputKind::Followup);
+    spec.instructions = Some("Turn the user's follow-up message into NEW acceptance criteria. Do not repeat or change existing criteria.".into());
+    let mut plan = def("plan", StageType::Agent, Some("architect"));
+    plan.output = Some(OutputKind::Tasks);
+    plan.instructions = Some("Break only the follow-up into parallel tasks. Existing code is already built and merged on this branch.".into());
+    let mut build = if large == Some(true) { def("build", StageType::Fanout, None) } else { def("build", StageType::Agent, Some("engineer")) };
+    if large != Some(true) {
+        build.instructions = Some("Implement the follow-up described below on top of the existing work. Make the new acceptance criteria — and any criteria that are currently failing — pass. Run the tests before finishing.".into());
+    }
+    let mut verify = def("verify", StageType::Verify, Some("tester"));
+    verify.fix_agent = Some("engineer".into());
+    verify.max_iterations = Some(3);
+    vec![spec, plan, build, verify]
+}
+
+fn full_plan(wf: &WorkflowDef, follow_ups: &[FollowUp]) -> Vec<StageDef> {
+    let mut plan = wf.stages.clone();
+    for f in follow_ups {
+        plan.extend(follow_up_defs(f.n, f.large));
+    }
+    plan
+}
+
+pub(crate) fn follow_up_allowed(status: RunStatus, active: bool, workflow: &str) -> Result<()> {
+    if active || !matches!(status, RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled) {
+        return Err(coded("CONFLICT", "a follow-up can only be sent once the run has completed, failed or been cancelled"));
+    }
+    if workflow.is_empty() {
+        return Err(coded("CONFLICT", "this run never got a workflow — resume it instead"));
+    }
+    Ok(())
+}
+
+pub(crate) fn next_criterion_ids(existing: &[Criterion], count: usize) -> Vec<String> {
+    let max = existing.iter().filter_map(|c| c.id.trim().to_uppercase().strip_prefix("AC-")?.parse::<usize>().ok()).max();
+    let start = max.unwrap_or(existing.len()) + 1;
+    (start..start + count).map(|i| format!("AC-{i}")).collect()
+}
+
+fn follow_up_marker(n: u32) -> String {
+    format!("follow-up-{n}")
+}
+
+/// Append the PM's new criteria after the existing ones. Returns problems; changes nothing if any.
+pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>) -> Vec<String> {
+    let texts: Vec<String> = out
+        .as_ref()
+        .and_then(|o| o.get("acceptanceCriteria"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|c| c.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(String::from)).collect())
+        .unwrap_or_default();
+    if texts.is_empty() {
+        return vec!["no new acceptance criteria returned".into()];
+    }
+    let ids = next_criterion_ids(&r.criteria, texts.len());
+    r.criteria.extend(ids.into_iter().zip(texts).map(|(id, text)| Criterion { id, text, status: CriterionStatus::Pending, evidence: None, covered_by: vec![follow_up_marker(n)] }));
+    let large = out.as_ref().and_then(|o| o.get("large")).and_then(Value::as_bool).unwrap_or(false);
+    if let Some(f) = r.follow_ups.iter_mut().find(|f| f.n == n) {
+        f.large = Some(large);
+    }
+    vec![]
+}
+
+/// After the spec stage: plan is only needed for large follow-ups; build becomes agent or fanout.
+fn shape_follow_up(r: &mut Run, n: u32) {
+    let large = r.follow_ups.iter().find(|f| f.n == n).and_then(|f| f.large);
+    let defs = follow_up_defs(n, large);
+    for st in r.stages.iter_mut() {
+        if st.id == defs[1].id {
+            if large != Some(true) {
+                st.status = StageStatus::Skipped;
+            } else if st.status == StageStatus::Skipped {
+                st.status = StageStatus::Pending;
+            }
+        } else if st.id == defs[2].id {
+            st.kind = defs[2].kind;
+            st.agent = defs[2].agent.clone();
+        }
+    }
+}
+
+/// Criteria added by follow-up `n` (still unplanned, or planned into `fN-` tasks).
+fn new_criteria(r: &Run, n: u32) -> Vec<String> {
+    let prefix = format!("f{n}-");
+    r.criteria.iter().filter(|c| c.covered_by.contains(&follow_up_marker(n)) || c.covered_by.iter().any(|t| t.starts_with(&prefix))).map(|c| c.id.clone()).collect()
+}
+
+fn follow_up_text(r: &Run, n: u32) -> String {
+    let msg = r.follow_ups.iter().find(|f| f.n == n).map(|f| f.message.as_str()).unwrap_or_default();
+    format!("# Follow-up {n} (from the user)\n{msg}")
+}
+
+fn follow_up_spec_prompt(r: &Run, n: u32) -> String {
+    let earlier: Vec<String> = r.follow_ups.iter().filter(|f| f.n < n).map(|f| format!("- Follow-up {}: {}", f.n, f.message)).collect();
+    let criteria: Vec<String> = r
+        .criteria
+        .iter()
+        .map(|c| format!("- {} [{}]: {}{}", c.id, serde_json::to_value(c.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), c.text, c.evidence.as_ref().map(|e| format!("\n  evidence: {}", clip(e, 400))).unwrap_or_default()))
+        .collect();
+    let mut errors: Vec<String> = r.stages.iter().filter(|s| follow_up_of(&s.id).is_none()).filter_map(|s| s.error.as_ref().map(|e| format!("- stage \"{}\": {}", s.id, clip(e, 600)))).collect();
+    if let Some(e) = &r.error {
+        errors.push(format!("- run: {}", clip(e, 600)));
+    }
+    let mut parts = vec![];
+    if !earlier.is_empty() {
+        parts.push(format!("# Earlier follow-ups\n{}", earlier.join("\n")));
+    }
+    parts.push(format!("# Existing acceptance criteria (status and evidence from the last verification)\n{}", if criteria.is_empty() { "(none)".into() } else { criteria.join("\n") }));
+    if !errors.is_empty() {
+        parts.push(format!("# The run previously failed — treat follow-up {n} as the user's hint on how to continue\n{}", errors.join("\n")));
+    }
+    parts.push(format!("Write NEW acceptance criteria only for what follow-up {n} asks for (they are numbered by the orchestrator; never repeat or rewrite existing ones). Set `large` to true only if the change needs several independent parallel tasks; otherwise false. Return structured output."));
+    parts.join("\n\n")
 }
 
 fn bullets(items: &[String]) -> String {
@@ -1157,7 +1384,8 @@ fn task_slug(s: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Value>) -> Vec<String> {
+fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Value>, scope: Option<u32>) -> Vec<String> {
+    let prefix = scope.map(|n| format!("f{n}-")).unwrap_or_default();
     let raw = out.as_ref().and_then(|o| o.get("tasks")).and_then(Value::as_array).cloned().unwrap_or_default();
     if raw.is_empty() {
         return vec!["no tasks returned".into()];
@@ -1173,6 +1401,7 @@ fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Va
             if id.is_empty() {
                 id = format!("task-{}", i + 1);
             }
+            id = format!("{prefix}{id}");
             if !ids.insert(id.clone()) {
                 problems.push(format!("duplicate task id \"{id}\""));
             }
@@ -1184,13 +1413,14 @@ fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Va
                 title: t.get("title").and_then(Value::as_str).map(String::from).unwrap_or_else(|| id.clone()),
                 description: t.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
                 agent: if agent.is_empty() { "engineer".into() } else { agent },
-                depends_on: str_list(t.get("dependsOn")).iter().map(|d| d.to_lowercase()).collect(),
+                depends_on: str_list(t.get("dependsOn")).iter().map(|d| d.to_lowercase()).map(|d| if d.starts_with(&prefix) { d } else { format!("{prefix}{d}") }).collect(),
                 covers: str_list(t.get("covers")).iter().map(|c| c.to_uppercase()).collect(),
                 status: TaskStatus::Pending,
                 branch: None,
                 attempts: 0,
                 error: None,
                 summary: None,
+                follow_up: scope,
                 id,
             }
         })
@@ -1224,15 +1454,24 @@ fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Va
     if tasks.iter().any(|t| visit(&t.id, &tasks, &mut state)) {
         problems.push("task dependencies contain a cycle".into());
     }
-    let uncovered: Vec<String> = r.criteria.iter().filter(|c| !tasks.iter().any(|t| t.covers.contains(&c.id))).map(|c| c.id.clone()).collect();
+    let required: Vec<String> = match scope {
+        Some(n) => new_criteria(r, n),
+        None => r.criteria.iter().map(|c| c.id.clone()).collect(),
+    };
+    let uncovered: Vec<String> = required.iter().filter(|id| !tasks.iter().any(|t| t.covers.contains(id))).cloned().collect();
     if !uncovered.is_empty() {
         problems.push(format!("acceptance criteria not covered by any task: {}", uncovered.join(", ")));
     }
     if problems.is_empty() {
-        for c in r.criteria.iter_mut() {
+        for c in r.criteria.iter_mut().filter(|c| scope.is_none() || required.contains(&c.id)) {
             c.covered_by = tasks.iter().filter(|t| t.covers.contains(&c.id)).map(|t| t.id.clone()).collect();
         }
-        r.tasks = tasks;
+        if scope.is_some() {
+            r.tasks.retain(|t| t.follow_up != scope);
+            r.tasks.extend(tasks);
+        } else {
+            r.tasks = tasks;
+        }
     }
     problems
 }
@@ -1251,5 +1490,149 @@ fn apply_verdict(r: &mut Run, out: &Option<Value>) {
                 c.evidence = v.get("evidence").and_then(Value::as_str).map(String::from);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn crit(id: &str, status: CriterionStatus) -> Criterion {
+        Criterion { id: id.into(), text: format!("text {id}"), status, evidence: None, covered_by: vec![] }
+    }
+
+    fn run_json() -> Value {
+        json!({
+            "id": "r1", "projectId": "p", "prompt": "do it", "requestedWorkflow": "feature", "workflow": "feature",
+            "status": "completed", "createdAt": "t", "updatedAt": "t", "baseBranch": "main", "baseCommit": "abc",
+            "branch": "orch/r1/main", "worktree": "/tmp/wt", "artifactsDir": "/tmp/a",
+            "stages": [{ "id": "spec", "type": "agent", "status": "done" }],
+            "tasks": [{ "id": "t1", "title": "T", "description": "d", "agent": "engineer", "status": "done" }],
+            "criteria": [{ "id": "AC-1", "text": "x", "status": "pass" }]
+        })
+    }
+
+    fn run() -> Run {
+        serde_json::from_value(run_json()).unwrap()
+    }
+
+    #[test]
+    fn old_run_json_roundtrips_without_new_keys() {
+        let r = run();
+        assert!(r.follow_ups.is_empty());
+        let out = serde_json::to_value(&r).unwrap();
+        assert!(out.get("followUps").is_none());
+        assert!(out["tasks"][0].get("followUp").is_none());
+        let cfg: ProjectConfig = serde_json::from_value(json!({ "budgetUsd": 1 })).unwrap();
+        assert_eq!(cfg.chat_auto_start, None);
+        let cfg: ProjectConfig = serde_json::from_value(json!({ "chatAutoStart": true })).unwrap();
+        assert_eq!(cfg.chat_auto_start, Some(true));
+    }
+
+    #[test]
+    fn follow_up_defs_small_and_large() {
+        for large in [None, Some(false)] {
+            let d = follow_up_defs(2, large);
+            let ids: Vec<&str> = d.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(ids, ["follow-up-2-spec", "follow-up-2-plan", "follow-up-2-build", "follow-up-2-verify"]);
+            assert_eq!((d[0].agent.as_deref(), d[0].output, d[0].produces.is_none()), (Some("product-manager"), Some(OutputKind::Followup), true));
+            assert_eq!((d[1].agent.as_deref(), d[1].output), (Some("architect"), Some(OutputKind::Tasks)));
+            assert_eq!((d[2].kind, d[2].agent.as_deref()), (StageType::Agent, Some("engineer")));
+            assert_eq!((d[3].kind, d[3].agent.as_deref(), d[3].fix_agent.as_deref(), d[3].max_iterations), (StageType::Verify, Some("tester"), Some("engineer"), Some(3)));
+            assert!(d.iter().all(|s| s.approval.is_none()));
+        }
+        let d = follow_up_defs(1, Some(true));
+        assert_eq!(d[2].kind, StageType::Fanout);
+        assert_eq!(d[2].agent, None);
+    }
+
+    #[test]
+    fn criterion_ids_continue_numbering() {
+        let c: Vec<Criterion> = (1..=5).map(|i| crit(&format!("AC-{i}"), CriterionStatus::Pass)).collect();
+        assert_eq!(next_criterion_ids(&c, 2), ["AC-6", "AC-7"]);
+        let mixed = vec![crit("AC-2", CriterionStatus::Pass), crit("foo", CriterionStatus::Pass), crit("ac-10", CriterionStatus::Pass), crit("AC-3-4", CriterionStatus::Pass)];
+        assert_eq!(next_criterion_ids(&mixed, 1), ["AC-11"]);
+        let none = vec![crit("x", CriterionStatus::Pass), crit("y", CriterionStatus::Pass)];
+        assert_eq!(next_criterion_ids(&none, 2), ["AC-3", "AC-4"]);
+        assert_eq!(next_criterion_ids(&[], 1), ["AC-1"]);
+    }
+
+    #[test]
+    fn append_criteria_keeps_existing_and_sets_large() {
+        let mut r = run();
+        r.criteria.push(crit("AC-2", CriterionStatus::Fail));
+        r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
+        let before: Vec<String> = r.criteria.iter().map(|c| c.id.clone()).collect();
+        let out = Some(json!({ "acceptanceCriteria": [{ "text": "new a", "id": "AC-1" }, { "text": " new b " }, { "text": "  " }], "large": true }));
+        assert!(append_criteria(&mut r, 1, &out).is_empty());
+        let ids: Vec<&str> = r.criteria.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["AC-1", "AC-2", "AC-3", "AC-4"]);
+        assert_eq!(r.criteria[0].status, CriterionStatus::Pass);
+        assert_eq!(r.criteria[1].status, CriterionStatus::Fail);
+        assert_eq!(r.criteria[3].text, "new b");
+        assert_eq!(r.follow_ups[0].large, Some(true));
+        assert_eq!(before.len(), 2);
+        let n = r.criteria.len();
+        assert!(!append_criteria(&mut r, 1, &Some(json!({ "acceptanceCriteria": [] }))).is_empty());
+        assert_eq!(r.criteria.len(), n);
+    }
+
+    #[test]
+    fn follow_up_allowed_matrix() {
+        use RunStatus::*;
+        for st in [Queued, Running, AwaitingApproval, Completed, Failed, Cancelled, Interrupted] {
+            let ok = matches!(st, Completed | Failed | Cancelled);
+            assert_eq!(follow_up_allowed(st, false, "feature").is_ok(), ok, "{st:?}");
+            assert!(follow_up_allowed(st, true, "feature").is_err(), "{st:?} active");
+            assert!(follow_up_allowed(st, false, "").is_err(), "{st:?} no workflow");
+        }
+        let e = follow_up_allowed(Running, false, "feature").unwrap_err();
+        assert_eq!(e.downcast_ref::<crate::error::Coded>().unwrap().code, "CONFLICT");
+    }
+
+    #[test]
+    fn sync_stages_keeps_follow_up_stages() {
+        let mut r = run();
+        r.stages = vec![new_stage(&follow_up_defs(1, None)[0], StageStatus::Done), new_stage(&follow_up_defs(1, None)[3], StageStatus::Pending)];
+        let wf = WorkflowDef {
+            name: "feature".into(),
+            description: String::new(),
+            stages: vec![follow_up_defs(9, None).remove(2)],
+            source: Layer::Builtin,
+            path: String::new(),
+            overrides: vec![],
+            raw: String::new(),
+        };
+        let mut wf = wf;
+        wf.stages[0].id = "build".into();
+        sync_stages(&mut r, &wf);
+        let ids: Vec<&str> = r.stages.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["build", "follow-up-1-spec", "follow-up-1-verify"]);
+        assert_eq!(r.stages[1].status, StageStatus::Done);
+    }
+
+    #[test]
+    fn follow_up_plan_appends_scoped_tasks() {
+        let mut r = run();
+        r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
+        assert!(append_criteria(&mut r, 1, &Some(json!({ "acceptanceCriteria": [{ "text": "n" }], "large": true }))).is_empty());
+        assert_eq!(new_criteria(&r, 1), ["AC-2"]);
+        let agents: IndexMap<String, AgentDef> = IndexMap::from([(
+            "engineer".to_string(),
+            AgentDef { name: "engineer".into(), description: String::new(), model: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] },
+        )]);
+        let task = |id: &str, deps: Vec<&str>, covers: Vec<&str>| json!({ "id": id, "title": id, "description": "d", "agent": "engineer", "dependsOn": deps, "covers": covers });
+        let uncovered = Some(json!({ "tasks": [task("a", vec![], vec!["AC-1"])] }));
+        assert!(!apply_tasks(&mut r, &agents, &uncovered, Some(1)).is_empty());
+        let out = Some(json!({ "tasks": [task("a", vec![], vec!["AC-2"]), task("b", vec!["a"], vec![])] }));
+        assert!(apply_tasks(&mut r, &agents, &out, Some(1)).is_empty());
+        let ids: Vec<(&str, Option<u32>)> = r.tasks.iter().map(|t| (t.id.as_str(), t.follow_up)).collect();
+        assert_eq!(ids, [("t1", None), ("f1-a", Some(1)), ("f1-b", Some(1))]);
+        assert_eq!(r.tasks[2].depends_on, ["f1-a"]);
+        assert_eq!(r.criteria[1].covered_by, ["f1-a"]);
+        assert!(r.criteria[0].covered_by.is_empty());
+        assert_eq!(follow_up_of("follow-up-12-build"), Some(12));
+        assert_eq!(follow_up_of("build"), None);
     }
 }

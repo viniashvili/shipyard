@@ -55,6 +55,14 @@ pub fn claude_bin() -> String {
 /// Live agent processes, so they can be stopped when the server shuts down.
 static CHILDREN: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
+pub fn track_child(pid: u32) {
+    CHILDREN.lock().insert(pid);
+}
+
+pub fn untrack_child(pid: u32) {
+    CHILDREN.lock().remove(&pid);
+}
+
 pub fn kill_all_agents() {
     for pid in CHILDREN.lock().iter() {
         unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
@@ -71,7 +79,7 @@ pub fn reap_orphan(pid: u32) {
 }
 
 /// "Edit: src/app.ts" — file paths shown relative to the agent's worktree.
-fn describe_tool(name: &str, input: &Value, cwd: &Path) -> String {
+pub fn describe_tool(name: &str, input: &Value, cwd: &Path) -> String {
     let cwd_s = cwd.to_string_lossy();
     for key in ["file_path", "path", "notebook_path"] {
         if let Some(file) = input.get(key).and_then(Value::as_str) {

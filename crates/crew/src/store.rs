@@ -6,12 +6,13 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use parking_lot::Mutex;
 use serde_json::json;
 use tokio::sync::broadcast;
 
 use crate::claude::reap_orphan;
+use crate::error::coded;
 use crate::paths::{now, project_runs_dir, read_json, write_json};
 use crate::projects::list_projects;
 use crate::types::{InvocationStatus, LogEvent, LogKind, Run, RunStatus};
@@ -64,7 +65,7 @@ impl Store {
     }
 
     pub fn dir(&self, run_id: &str) -> Result<PathBuf> {
-        self.dirs.lock().get(run_id).cloned().ok_or_else(|| anyhow!("unknown run {run_id}"))
+        self.dirs.lock().get(run_id).cloned().ok_or_else(|| coded("NOT_FOUND", format!("unknown run {run_id}")))
     }
 
     pub fn create(&self, run: Run, dir: PathBuf) -> Result<SharedRun> {
@@ -76,7 +77,7 @@ impl Store {
     }
 
     pub fn get(&self, id: &str) -> Result<SharedRun> {
-        self.runs.lock().get(id).cloned().ok_or_else(|| anyhow!("unknown run {id}"))
+        self.runs.lock().get(id).cloned().ok_or_else(|| coded("NOT_FOUND", format!("unknown run {id}")))
     }
 
     pub fn snapshot(&self, id: &str) -> Result<Run> {

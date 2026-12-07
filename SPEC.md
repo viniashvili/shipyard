@@ -104,6 +104,49 @@ review. It must work for **any** project on disk, not one hard-wired repo.
 - R7.3 Agents run with `--setting-sources project` by default so personal plugins/hooks
   don't leak into pipeline agents (configurable).
 
+### C1 Chat sessions
+- C1.1 Each project has chats (newest first) with a title (from the first message) and timestamps,
+  stored in `<project>/.orchestrator/chats/<id>/` (`meta.json`, `messages.jsonl`), git-excluded like runs.
+  Chats can be created, renamed and deleted.
+- C1.2 A message runs the `lead` agent as a Claude Code session in the project root with read-only tools
+  (Read, Glob, Grep). Memory is kept by `--session-id` on the first message and `--resume` afterwards;
+  never `--no-session-persistence`.
+- C1.3 The reply streams to the UI (`--include-partial-messages`) via WebSocket `{type:"chat", chatId, event}`;
+  tool activity is shown inline, collapsed.
+- C1.4 A reply can be stopped (kills the process). Errors appear inline and the chat stays usable.
+  A second send while streaming is rejected (409).
+- C1.5 Cost is tracked per message and per chat, like runs.
+
+### C2 Lead tools (MCP) and proposals
+- C2.1 The server exposes `POST /mcp` (HTTP JSON-RPC, local requests only) that chat sessions get via
+  `--mcp-config`. Exactly four tools: `list_runs`, `get_run`, `propose_run`, `propose_follow_up`.
+- C2.2 Proposals appear in the chat as cards (editable prompt, workflow, Start / Dismiss). Nothing starts
+  and nothing costs money until Start. Config flag `chatAutoStart` (default false) starts them immediately.
+- C2.3 `library/agents/lead.md` covers both triage (structured output, no MCP) and chat: answer questions
+  from the code; propose a run or follow-up for any code change; one-sentence workflow reason.
+
+### C3 Runs inside the chat
+- C3.1 A started proposal becomes a live run card: title, workflow, current stage, agents working with
+  latest action, criteria passed/total, cost, board status colour.
+- C3.2 Approval gates are actionable from the card (Approve / Send back with feedback).
+- C3.3 Clicking the card opens the run page; chat-started runs also appear on the board.
+
+### F1 Follow-ups
+- F1.1 `POST /api/runs/{id}/follow-up {message}` is allowed when the run is completed, failed or cancelled,
+  and rejected (409) while it is executing.
+- F1.2 A follow-up appends stages to the same run, branch and worktree: `follow-up-N-spec`
+  (new criteria appended, numbering continues) → `follow-up-N-plan` + fan-out only if the PM marks it large →
+  `follow-up-N-build` → `follow-up-N-verify` (re-verifies ALL criteria; normal fix loop).
+- F1.3 The run is `completed` only if every criterion, old and new, passes. `merged` resets to false
+  when a follow-up adds commits.
+- F1.4 The run page shows each follow-up as a user bubble followed by its stages, plus a message box.
+- F1.5 Runs without follow-ups load and display unchanged.
+
+### A1 Live agents panel
+- A1.1 Sidebar item "Agents" lists every running agent invocation across projects: role icon, model,
+  project, run title, task/stage, latest action, elapsed time; live via WebSocket.
+- A1.2 Clicking an agent expands its live log; empty state when nothing is running.
+
 ## Data layout
 
 ```
@@ -115,7 +158,14 @@ review. It must work for **any** project on disk, not one hard-wired repo.
   config.yaml
   agents/ workflows/            project layer
   runs/<run>/run.json events.jsonl artifacts/ logs/   (git-excluded)
+  chats/<id>/meta.json messages.jsonl                 (git-excluded)
 ```
+
+`run.json` gains optional fields: `followUps` (list of `{n, message, createdAt, large?}`) and, on tasks,
+`followUp` (the follow-up number that created them). Absent = original run. `config.yaml` gains
+`chatAutoStart` (default false).
+
+``````
 
 ## Acceptance checks for the platform itself
 - A1 `npm run build` succeeds; `shipyard start` serves the UI on 127.0.0.1.
@@ -123,3 +173,11 @@ review. It must work for **any** project on disk, not one hard-wired repo.
   produces a branch with the change, all criteria verified, status `completed`.
 - A3 The `feature` workflow fans out ≥2 tasks in parallel worktrees and merges them.
 - A4 Editing an agent in the project layer changes behaviour only in that project.
+- A5 Chat: a question about the code is answered from the code and starts nothing; a change request
+  yields a proposal card, and Start creates a run whose card shows live progress and approvals.
+- A6 A follow-up on a completed run appends criteria, re-verifies all, commits on the same branch and
+  resets `merged`; a follow-up with a hint on a failed run continues on the same branch.
+- A7 Chats, messages and session memory persist across restarts; Stop kills a streaming reply and the
+  chat stays usable.
+- A8 The Agents panel shows ≥2 agents working in parallel during a fan-out stage, with live actions.
+- A9 `cargo clippy --workspace`, `npm run typecheck` and `cargo test --workspace` are clean.

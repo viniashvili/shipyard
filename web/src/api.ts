@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, LogEvent, Project, Run, WorkflowDef } from './types.ts';
+import type { AgentDef, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef } from './types.ts';
 
-export type { AgentDef, LogEvent, Project, Run, WorkflowDef };
+export type { AgentDef, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef };
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
   agents: AgentDef[];
@@ -33,10 +33,16 @@ export async function api<T = any>(method: string, route: string, body?: unknown
 }
 
 // ---- live updates over one shared WebSocket
-type Msg = { type: 'run'; run: Run } | { type: 'log'; runId: string; event: LogEvent };
+export type Msg =
+  | { type: 'run'; run: Run }
+  | { type: 'log'; runId: string; event: LogEvent }
+  | { type: 'chat'; chatId: string; projectId: string; event: ChatEvent };
 const listeners = new Set<(m: Msg) => void>();
 let connected = false;
 const statusListeners = new Set<() => void>();
+// latest tool action per invocation, kept for the whole session so views opened later still have it
+let lastActions: Record<string, string> = {};
+const actionListeners = new Set<() => void>();
 
 function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
@@ -46,6 +52,10 @@ function connect() {
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data) as Msg;
+    if (msg.type === 'log' && msg.event.kind === 'tool' && msg.event.invocationId) {
+      lastActions = { ...lastActions, [msg.event.invocationId]: msg.event.text };
+      actionListeners.forEach((l) => l());
+    }
     listeners.forEach((l) => l(msg));
   };
   ws.onclose = () => {
@@ -62,6 +72,16 @@ export function useLive(fn: (m: Msg) => void, deps: unknown[]) {
     return () => void listeners.delete(fn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+}
+
+export function useLastActions(): Record<string, string> {
+  return useSyncExternalStore(
+    (cb) => {
+      actionListeners.add(cb);
+      return () => void actionListeners.delete(cb);
+    },
+    () => lastActions,
+  );
 }
 
 export function useConnected() {

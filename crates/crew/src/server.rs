@@ -1,11 +1,13 @@
 //! Bind first, then load state: a second instance fails before it touches run files.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
 use tokio::net::TcpListener;
 
 use crate::api::{self, AppState, DesktopHooks};
+use crate::chat::ChatManager;
 use crate::engine::Engine;
 use crate::paths::{ensure_dir, orch_home};
 use crate::store::Store;
@@ -24,9 +26,11 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
     let store = Arc::new(Store::new());
     store.load();
     let engine = Engine::new(store);
-    let app = api::router(AppState { engine: engine.clone(), desktop });
+    let chats = ChatManager::new(engine.clone(), listener.local_addr()?.port());
+    chats.load();
+    let app = api::router(AppState { engine: engine.clone(), chats, desktop });
     tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
+        if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
             eprintln!("server stopped: {e}");
         }
     });
