@@ -1,4 +1,4 @@
-.settings-body .settings-section { gap: 20px; padding: 24px; }
+.settings-body .settings-section { gap: 24px; padding: 28px; }
 .settings-head { display: flex; align-items: center; gap: 10px; }
 .settings-head h2 { margin: 0; flex: 1; }
 .settings-section h3 { margin: 0; font-size: 13px; }
@@ -13,7 +13,7 @@
 .settings-grid summary { cursor: pointer; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .chips code { font-size: 11.5px; padding: 1px 6px; border-radius: 4px; background: var(--tint-xs); }
-.settings-row { display: grid; grid-template-columns: 160px 1fr; gap: 12px 16px; align-items: center; }
+.settings-row { display: grid; grid-template-columns: 160px 1fr; gap: 16px 20px; align-items: center; }
 .settings-row > label, .settings-row > .lbl { font-size: 13px; color: var(--text-2); }
 .model-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .model-row select { width: 220px; max-width: 55%; }
@@ -32,14 +32,24 @@
 .conn-card dt { color: var(--text-3); }
 .conn-card dd { margin: 0; }
 @media (max-width: 560px) { .settings-row { grid-template-columns: 1fr; } .model-row { flex-direction: column; align-items: stretch; } .model-row select { width: 100%; max-width: none; } }
-.page.settings-page { display: grid; max-width: 880px; margin: 0 auto; width: 100%; grid-template-columns: 170px minmax(0, 1fr); column-gap: 44px; row-gap: 24px; align-items: start; }
-.settings-scroll { scrollbar-gutter: stable; }
-.settings-nav { position: sticky; top: 0; padding-right: 22px; border-right: 1px solid var(--line-2); min-height: 120px; display: flex; flex-direction: column; gap: 2px; }
-.settings-tab { display: block; padding: 7px 12px; border-radius: var(--radius); color: var(--text-2); white-space: nowrap; font-size: var(--fs-base); }
+/* SETTINGS SHELL: dimensions must stay FIXED and independent of the open group, the density and the font size.
+   Everything here is in px (no rem/em/%, no density or font-size tokens, no min-height or content-sized boxes);
+   density and font size may only change spacing/type INSIDE the sections. The panel scrolls internally.
+   Layout check (headless Chrome, clicks every group x density x font size, compares boxes):
+     npm run build && npm run test:layout     (also runs under `npm test`; skips if no Chrome is found) */
+.settings-scroll { overflow: hidden; scrollbar-gutter: stable; }
+.main:has(.settings-scroll) > .topbar { height: 58px; min-height: 58px; }
+.page.settings-page {
+  --settings-chrome: 104px; /* window inset (2x22) + window border (2) + topbar (58 + 0) */
+  display: grid; box-sizing: border-box; width: 100%; height: calc(100vh - var(--settings-chrome)); margin: 0 auto; padding: 32px 24px 0;
+  grid-template-columns: 200px 720px; grid-template-rows: minmax(0, 1fr); column-gap: 44px; justify-content: center; align-items: stretch;
+}
+.settings-nav { width: 200px; height: 100%; overflow-y: auto; box-sizing: border-box; padding: 0 22px 24px 0; border-right: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 4px; }
+.settings-tab { display: block; flex: none; padding: 8px 12px; border-radius: var(--radius); color: var(--text-2); white-space: nowrap; font-size: var(--fs-base); }
 .settings-tab:hover { background: var(--tint-sm); color: var(--text); }
 .settings-tab.active { background: var(--accent-soft); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
-.settings-body.stack { min-width: 0; width: 100%; min-height: 560px; gap: 24px; }
-.conn-list { display: flex; flex-direction: column; gap: 12px; min-height: 300px; }
+.settings-body.stack { width: 720px; height: 100%; box-sizing: border-box; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 0 12px 40px 0; gap: 32px; min-width: 0; }
+.conn-list { display: flex; flex-direction: column; gap: 16px; min-height: 420px; }
 .settings-page .badge { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .settings-page .btn { letter-spacing: 0; }
 .settings-page .btn svg { flex: none; }
@@ -47,9 +57,10 @@
 .settings-row select { max-width: 260px; }
 .model-row label { text-transform: none; }
 @media (max-width: 760px) {
-  .page.settings-page { grid-template-columns: minmax(0, 1fr); row-gap: 16px; }
-  .settings-nav { position: static; flex-direction: row; overflow-x: auto; padding: 0 0 12px; border-right: 0; border-bottom: 1px solid var(--line-2); min-height: 0; }
-  .settings-body.stack { min-height: 420px; }
-  .settings-body .settings-section { padding: 18px; }
+  .page.settings-page { --settings-chrome: 58px; height: calc(100vh - var(--settings-chrome)); padding: 12px 16px 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr); row-gap: 16px; }
+  .settings-nav { width: auto; height: 48px; flex-direction: row; align-items: flex-start; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 0 0 8px; border-right: 0; border-bottom: 1px solid var(--line-2); scrollbar-width: none; }
+  .settings-body.stack { width: auto; padding-right: 0; }
+  .settings-body .settings-section { padding: 20px; }
 }
 .settings-page .seg button { display: inline-flex; align-items: center; gap: 6px; }
+html.desktop .page.settings-page { --settings-chrome: 58px; }

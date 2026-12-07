@@ -147,13 +147,13 @@ export function SettingsPage({ group: param }: { group?: string }) {
     );
   }
 
-  const scrollRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { scrollRef.current?.scrollTo?.({ top: 0 }); }, [group]);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { bodyRef.current?.scrollTo?.({ top: 0 }); }, [group]);
 
   return (
     <>
       <Topbar icon={<SettingsIcon size={16} />} title="Settings" />
-      <div className="scroll settings-scroll" ref={scrollRef}>
+      <div className="scroll settings-scroll">
         <div className="page settings-page">
           <nav className="settings-nav" aria-label="Settings groups">
             {GROUPS.map((g) => (
@@ -163,7 +163,7 @@ export function SettingsPage({ group: param }: { group?: string }) {
               </Link>
             ))}
           </nav>
-          <div className="settings-body stack" id={group}>{body}</div>
+          <div className="settings-body stack" id={group} ref={bodyRef}>{body}</div>
         </div>
       </div>
     </>
