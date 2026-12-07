@@ -8,7 +8,7 @@
    Contrast: WCAG 2.x AA, >= 4.5:1 for text and for icons that carry meaning; focus ring >= 3:1. Lines are non-text
    decoration and intentionally subtle. Measured with a script over the resolved values; glass surfaces composited over
    the lightest point of the background (ground plus the brightest glow), figures truncated, never rounded up.
-   Lowest over ground/window/sidebar/card/card-2/card-hover and the glass composites:
+   Lowest over ground/window/sidebar/card/card-hover and the glass composites:
      --text 13.7; --text-2 7.7; --text-3 6.3 (muted badge on gray tint >= 5.0)
      --accent as text vs card, window and glass 11.0; --on-accent on --accent 13.3; on --accent-hover 16.6
      --run 9.0; --green 8.3; --amber 11.7; --red 5.2 (status colours vs card, window and glass)
@@ -23,7 +23,6 @@
   --window: #101011;
   --sidebar: #080809;
   --card: #171718;
-  --card-2: #1e1e20;
   --card-hover: #202022;
   --field: rgba(200, 200, 205, 0.05);
   --line: rgba(200, 200, 205, 0.14);
@@ -41,7 +40,6 @@
   --amber: #ffd84a;
   --green: #45d27c;
   --violet: #a78bfa;
-  --pink: #f472b6;
   --radius: 7px;
   --font: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -262,28 +260,22 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--tint-xs); border: 1px solid var(--line); border-radius: var(--radius); }
-.seg button { font: inherit; font-family: var(--display); font-size: 12.5px; font-weight: 500; color: var(--text-2); background: none; border: none; border-radius: 0; padding: 4px 12px; cursor: pointer; white-space: nowrap; }
+.seg button { font: inherit; font-family: var(--display); font-size: 12.5px; font-weight: 500; color: var(--text-2); background: none; border: none; border-radius: calc(var(--radius) - 1px); padding: 4px 12px; cursor: pointer; white-space: nowrap; }
 .seg button:hover { color: var(--text); }
-.seg button.active { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.seg button.active { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* ---------------------------------------------------------------- kanban */
 .board { display: grid; grid-template-columns: repeat(4, minmax(240px, 1fr)); min-height: 100%; }
 .board-col { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; }
 .board-col:last-child { border-right: none; }
 .col-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line-2); font-family: var(--display); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
-.col-head .sq { width: 9px; height: 9px; border-radius: 0; }
+.col-head .sq { width: 9px; height: 9px; border-radius: 2px; }
 .col-head .count { margin-left: auto; color: var(--text-3); font-weight: 450; }
-.col-head .count::before { content: '[ '; }
-.col-head .count::after { content: ' ]'; }
 .col-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.col-empty { color: var(--text-3); font-family: var(--mono); font-size: 12px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: calc(var(--radius) - 1px); }
+.col-empty { color: var(--text-3); font-size: 12px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: calc(var(--radius) - 1px); }
 
 .tcard { position: relative; min-width: 0; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); cursor: pointer; transition: background 0.12s, border-color 0.12s; }
-.tcard::before, .tcard::after { content: ''; position: absolute; width: 8px; height: 8px; pointer-events: none; transition: border-color 0.12s; }
-.tcard::before { top: 3px; left: 3px; border-top: 1px solid var(--text-3); border-left: 1px solid var(--text-3); }
-.tcard::after { bottom: 3px; right: 3px; border-bottom: 1px solid var(--text-3); border-right: 1px solid var(--text-3); }
 .tcard:hover { background: var(--card-hover); border-color: rgba(var(--line-rgb), 0.4); }
-.tcard:hover::before, .tcard:hover::after { border-color: var(--accent); }
 .tcard.needs { background: linear-gradient(color-mix(in srgb, var(--red) 4%, transparent), color-mix(in srgb, var(--red) 4%, transparent)), var(--card); border-color: var(--red); box-shadow: inset 3px 0 0 var(--red); }
 .tcard-body { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 4px 10px; padding: 12px 14px; min-width: 0; }
 .tcard-body > * { min-width: 0; }
@@ -305,7 +297,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .dry-dock { width: 220px; height: 120px; color: var(--text-3); flex: none; max-width: 100%; }
 .dry-dock.sm { width: 72px; height: 40px; }
 .dry-dock .dry-dock-accent { stroke: var(--accent); }
-.dock-banner { display: flex; align-items: center; gap: 14px; margin: 12px; padding: 8px 14px; border: 1px dashed var(--line-2); border-radius: var(--radius); color: var(--text-2); font-family: var(--mono); font-size: 12px; }
+.dock-banner { display: flex; align-items: center; gap: 14px; margin: 12px; padding: 8px 14px; border: 1px dashed var(--line-2); border-radius: var(--radius); color: var(--text-2); font-size: 12px; }
 .dock-banner .btn { margin-left: auto; }
 
 .empty { display: grid; place-items: center; text-align: center; padding: 70px 20px; color: var(--text-2); gap: 10px; }
@@ -581,7 +573,7 @@ details > summary { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .hull-seg.running { animation: none; }
   .spin, .overlay, .dialog { animation: none; }
-  .tcard, .tcard::before, .tcard::after, .sidebar { transition: none; }
+  .tcard, .sidebar { transition: none; }
 }
 
 /* ---------------------------------------------------------------- Graphite skin: translucent gray surfaces */
