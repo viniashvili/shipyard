@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::models::effective_effort;
 use crate::paths::clip;
 
 pub type ActivityFn = Arc<dyn Fn(ActivityKind, String) + Send + Sync>;
@@ -26,6 +27,7 @@ pub struct AgentCall {
     pub system_prompt: String,
     pub prompt: String,
     pub model: String,
+    pub effort: Option<String>,
     pub tools: Vec<String>,
     pub add_dirs: Vec<PathBuf>,
     pub json_schema: Option<Value>,
@@ -105,15 +107,9 @@ pub fn describe_tool(name: &str, input: &Value, cwd: &Path) -> String {
     }
 }
 
-pub async fn run_agent(call: AgentCall) -> AgentResult {
+/// Command-line arguments for one agent run (the prompt goes to stdin).
+pub fn agent_args(call: &AgentCall, system_prompt_file: &Path) -> Vec<String> {
     let tools = call.tools.join(",");
-    let system_prompt_file = call.log_file.with_extension("system.md");
-    if let Some(parent) = system_prompt_file.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    if let Err(e) = tokio::fs::write(&system_prompt_file, &call.system_prompt).await {
-        return AgentResult { error: Some(format!("could not write the agent's instructions: {e}")), ..Default::default() };
-    }
     let mut args: Vec<String> = vec![
         "-p".into(),
         "--output-format".into(),
@@ -147,6 +143,22 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
         args.push("--max-budget-usd".into());
         args.push(b.to_string());
     }
+    if let Some(effort) = effective_effort(&call.model, call.effort.as_deref()) {
+        args.push("--effort".into());
+        args.push(effort);
+    }
+    args
+}
+
+pub async fn run_agent(call: AgentCall) -> AgentResult {
+    let system_prompt_file = call.log_file.with_extension("system.md");
+    if let Some(parent) = system_prompt_file.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    if let Err(e) = tokio::fs::write(&system_prompt_file, &call.system_prompt).await {
+        return AgentResult { error: Some(format!("could not write the agent's instructions: {e}")), ..Default::default() };
+    }
+    let args = agent_args(&call, &system_prompt_file);
 
     if let Some(parent) = call.log_file.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
@@ -280,5 +292,64 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
             )),
             ..Default::default()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(model: &str, effort: Option<&str>) -> AgentCall {
+        AgentCall {
+            cwd: PathBuf::from("."),
+            system_prompt: String::new(),
+            prompt: String::new(),
+            model: model.into(),
+            effort: effort.map(str::to_string),
+            tools: vec!["Read".into(), "Edit".into()],
+            add_dirs: vec![PathBuf::from("/art")],
+            json_schema: None,
+            max_budget_usd: Some(2.0),
+            setting_sources: "project".into(),
+            permission_mode: "acceptEdits".into(),
+            log_file: PathBuf::from("x.jsonl"),
+            cancel: CancellationToken::new(),
+            on_activity: Arc::new(|_, _| {}),
+            on_spawn: Arc::new(|_| {}),
+            env: vec![],
+        }
+    }
+
+    fn args(model: &str, effort: Option<&str>) -> Vec<String> {
+        agent_args(&call(model, effort), Path::new("sys.md"))
+    }
+
+    fn effort_of(a: &[String]) -> Option<&str> {
+        a.iter().position(|x| x == "--effort").map(|i| a[i + 1].as_str())
+    }
+
+    #[test]
+    fn effort_is_passed_when_supported() {
+        assert_eq!(effort_of(&args("opus", Some("high"))), Some("high"));
+        assert_eq!(effort_of(&args("my-custom-model", Some("high"))), Some("high"));
+        assert_eq!(effort_of(&args("claude-sonnet-4-6", Some("high"))), Some("high"));
+    }
+
+    #[test]
+    fn effort_is_dropped_when_unsupported_or_unset() {
+        assert_eq!(effort_of(&args("claude-haiku-4-5-20251001", Some("high"))), None);
+        assert_eq!(effort_of(&args("claude-sonnet-4-6", Some("xhigh"))), None);
+        assert_eq!(effort_of(&args("opus", None)), None);
+        assert_eq!(effort_of(&args("opus", Some("bogus"))), None);
+    }
+
+    #[test]
+    fn other_args_unchanged_by_effort() {
+        let base = args("opus", None);
+        let with = args("opus", Some("high"));
+        assert_eq!(with[..with.len() - 2], base[..]);
+        assert_eq!(base[..6], ["-p", "--output-format", "stream-json", "--verbose", "--model", "opus"]);
+        assert_eq!(&base[base.len() - 2..], ["--max-budget-usd", "2"]);
+        assert!(base.windows(2).any(|w| w == ["--append-system-prompt-file", "sys.md"]));
     }
 }

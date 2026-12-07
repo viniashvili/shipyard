@@ -24,6 +24,7 @@ use crate::engine::Engine;
 use crate::error::coded;
 use crate::git;
 use crate::library::{load_agents, load_workflows};
+use crate::models::effective_effort;
 use crate::paths::{clip, now, project_orch_dir, read_json, write_json};
 use crate::projects::{compact_threshold, get_project, list_projects, load_config};
 use crate::types::{Project, Run};
@@ -186,6 +187,7 @@ pub fn transition(from: ProposalStatus, to: ProposalStatus) -> Result<ProposalSt
 
 pub struct ChatArgs<'a> {
     pub model: &'a str,
+    pub effort: Option<&'a str>,
     pub system_prompt: &'a str,
     pub session_id: &'a str,
     pub resume: bool,
@@ -202,7 +204,7 @@ pub fn chat_args(a: &ChatArgs) -> Vec<String> {
         .chain(MCP_TOOLS.iter().map(|t| format!("mcp__shipyard__{t}")))
         .collect::<Vec<_>>()
         .join(",");
-    let args: Vec<String> = [
+    let mut args: Vec<String> = [
         "-p",
         "--output-format",
         "stream-json",
@@ -229,6 +231,10 @@ pub fn chat_args(a: &ChatArgs) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(effort) = effective_effort(a.model, a.effort) {
+        args.push("--effort".into());
+        args.push(effort);
+    }
     args
 }
 
@@ -729,6 +735,11 @@ impl ChatManager {
         out
     }
 
+    /// The lead agent's effort; `chat_args` drops it when the chat model does not support it.
+    fn effort_for(project: &Project) -> Option<String> {
+        load_agents(Some(&project.path)).get("lead").and_then(|a| a.effort.clone())
+    }
+
     fn model_for(project: &Project) -> String {
         let config = load_config(project);
         config
@@ -758,9 +769,10 @@ impl ChatManager {
         let config = load_config(project);
         let system_prompt = self.system_prompt(project, meta);
         let model = Self::model_for(project);
+        let effort = Self::effort_for(project);
         let mcp = mcp_config(self.port, chat_id);
         let setting_sources = config.setting_sources.clone().unwrap_or_else(|| "project".into());
-        let args = chat_args(&ChatArgs { model: &model, system_prompt: &system_prompt, session_id: &meta.session_id, resume: meta.session_started, mcp_config: &mcp, setting_sources: &setting_sources });
+        let args = chat_args(&ChatArgs { model: &model, effort: effort.as_deref(), system_prompt: &system_prompt, session_id: &meta.session_id, resume: meta.session_started, mcp_config: &mcp, setting_sources: &setting_sources });
 
         let mut out = Outcome::new();
         let log_dir = self.dir(chat_id).map(|d| d.join("logs")).ok();
@@ -1214,7 +1226,21 @@ mod tests {
     use super::*;
 
     fn args(resume: bool) -> Vec<String> {
-        chat_args(&ChatArgs { model: "haiku", system_prompt: "SYS", session_id: "sid-1", resume, mcp_config: "{}", setting_sources: "project" })
+        chat_args(&ChatArgs { model: "haiku", effort: None, system_prompt: "SYS", session_id: "sid-1", resume, mcp_config: "{}", setting_sources: "project" })
+    }
+
+    fn args_for(model: &str, effort: Option<&str>) -> Vec<String> {
+        chat_args(&ChatArgs { model, effort, system_prompt: "SYS", session_id: "sid-1", resume: false, mcp_config: "{}", setting_sources: "project" })
+    }
+
+    #[test]
+    fn effort_flag_follows_model_support() {
+        let a = args_for("sonnet", Some("high"));
+        assert_eq!(a[pos(&a, "--effort") + 1], "high");
+        assert!(!args_for("haiku", Some("high")).contains(&"--effort".to_string()));
+        let base = args_for("sonnet", None);
+        assert!(!base.contains(&"--effort".to_string()));
+        assert_eq!(a[..a.len() - 2], base[..]);
     }
 
     fn pos(a: &[String], flag: &str) -> usize {

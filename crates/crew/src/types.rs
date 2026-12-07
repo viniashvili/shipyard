@@ -28,6 +28,8 @@ pub struct AgentDef {
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub tools: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_budget_usd: Option<f64>,
@@ -279,6 +281,9 @@ pub struct Invocation {
     pub id: String,
     pub agent: String,
     pub model: String,
+    /// Effort actually sent to the CLI (after the model-support check).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub stage_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
