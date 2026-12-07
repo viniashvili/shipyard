@@ -1,13 +1,22 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef } from './types.ts';
+import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef } from './types.ts';
 
-export type { AgentDef, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef };
+export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef };
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
   agents: AgentDef[];
   workflows: WorkflowDef[];
   errors: { path: string; source: string; error: string }[];
 }
+
+export type DefKind = 'agents' | 'workflows';
+
+/** Add (opt in) or remove (opt out) library items for a project. Idempotent; never touches definition files. */
+export const setEnabled = (projectId: string, kind: DefKind, op: 'add' | 'remove', names: string[]) =>
+  api<{ ok: boolean; enabled: string[] }>('POST', `/projects/${projectId}/library/${kind}/${op}`, { names });
+
+export const fetchCatalog = (projectId: string, kind: DefKind) =>
+  api<{ items: CatalogItem[] }>('GET', `/projects/${projectId}/library/catalog?kind=${kind}`).then((r) => r.items);
 
 export class ApiError extends Error {
   constructor(message: string, public code?: string) {
