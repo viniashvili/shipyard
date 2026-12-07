@@ -25,11 +25,39 @@ use crate::error::coded;
 use crate::git;
 use crate::library::{load_agents, load_workflows};
 use crate::paths::{clip, now, project_orch_dir, read_json, write_json};
-use crate::projects::{get_project, list_projects, load_config};
+use crate::projects::{compact_threshold, get_project, list_projects, load_config};
 use crate::types::{Project, Run};
 
 pub const PLACEHOLDER_TITLE: &str = "New chat";
 const MAX_TITLE: usize = 60;
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
+pub const HANDOFF_FILE: &str = "handoff.md";
+/// Most of the handoff injected into the system prompt, in bytes.
+pub const HANDOFF_INJECT_MAX: usize = 16 * 1024;
+/// Largest handoff the user may save, in bytes.
+pub const HANDOFF_PUT_MAX: usize = 64 * 1024;
+pub const HANDOFF_HEADINGS: [&str; 7] = [
+    "# Handoff",
+    "## Goal",
+    "## Decisions made (and why)",
+    "## Current state",
+    "## Open questions",
+    "## Relevant files / branches / run ids",
+    "## Next steps",
+];
+/// Sent to the lead on the live session before compacting.
+pub const HANDOFF_PROMPT: &str = "The conversation is about to be compacted. Write a handoff so the conversation can continue from it.
+Output ONLY the markdown below. No preamble, no code fence. Fill every section; write \"None\" if empty.
+Be specific: names, paths, run ids, branch names, numbers. Keep it under 8 KB.
+Mention under \"Current state\" any run proposals that still await the user's decision.
+
+# Handoff
+## Goal
+## Decisions made (and why)
+## Current state
+## Open questions
+## Relevant files / branches / run ids
+## Next steps";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +76,19 @@ pub struct ChatMeta {
     pub session_started: bool,
     #[serde(default)]
     pub streaming: bool,
+    /// Tokens in the context after the last good turn (input + cache). None = unknown.
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    /// Last time handoff.md was written (by the server or the user).
+    #[serde(default)]
+    pub handoff_at: Option<String>,
+    /// Last successful compaction; turns on handoff injection.
+    #[serde(default)]
+    pub compacted_at: Option<String>,
+    #[serde(default)]
+    pub compacting: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -107,12 +148,21 @@ pub enum ChatMessage {
     },
     Error { id: String, ts: String, text: String },
     Proposal { id: String, ts: String, proposal: Proposal },
+    /// Divider: everything above was compacted.
+    Compacted {
+        id: String,
+        ts: String,
+        #[serde(default)]
+        auto: bool,
+        #[serde(default)]
+        pct: Option<u32>,
+    },
 }
 
 impl ChatMessage {
     pub fn id(&self) -> &str {
         match self {
-            ChatMessage::User { id, .. } | ChatMessage::Assistant { id, .. } | ChatMessage::Error { id, .. } | ChatMessage::Proposal { id, .. } => id,
+            ChatMessage::User { id, .. } | ChatMessage::Assistant { id, .. } | ChatMessage::Error { id, .. } | ChatMessage::Proposal { id, .. } | ChatMessage::Compacted { id, .. } => id,
         }
     }
 }
@@ -193,6 +243,99 @@ pub enum StreamItem {
     Tool { name: String, arg: String },
     Init,
     Result { cost_usd: f64, is_error: bool, text: String, subtype: String },
+    /// Tokens in the context: input + cache creation + cache read (output excluded).
+    Usage(u64),
+    CompactBoundary,
+}
+
+/// Context tokens of a `usage` object. Missing fields count as 0; None if it is not an object.
+pub fn usage_tokens(usage: &Value) -> Option<u64> {
+    usage.as_object()?;
+    let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Some(n("input_tokens").saturating_add(n("cache_creation_input_tokens")).saturating_add(n("cache_read_input_tokens")))
+}
+
+/// Context window of the configured model string: `[1m]` models get 1M, everything else the default.
+pub fn context_window(model: &str) -> u64 {
+    if model.to_lowercase().contains("[1m]") { 1_000_000 } else { DEFAULT_CONTEXT_WINDOW }
+}
+
+/// Auto-compact only between turns, when enabled, usage is known and at or above the threshold.
+pub fn should_auto_compact(enabled: bool, threshold_pct: u32, tokens: Option<u64>, window: u64, streaming: bool, compacting: bool) -> bool {
+    enabled && !streaming && !compacting && tokens.is_some_and(|t| window > 0 && t.saturating_mul(100) >= u64::from(threshold_pct) * window)
+}
+
+/// Cut to at most `max` bytes at a char boundary, marking the cut.
+fn clip_bytes(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n…(truncated)", &s[..end])
+}
+
+fn heading_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Force the seven template headings, in order. Missing sections are added empty; extra text is kept.
+pub fn normalize_handoff(raw: &str) -> String {
+    let mut lines: Vec<&str> = raw.trim().lines().collect();
+    if lines.first().is_some_and(|l| l.trim_start().starts_with("```")) {
+        lines.remove(0);
+        if lines.last().is_some_and(|l| l.trim() == "```") {
+            lines.pop();
+        }
+    }
+    let keys: Vec<String> = HANDOFF_HEADINGS.iter().map(|h| heading_key(h)).collect();
+    const CURRENT_STATE: usize = 3;
+    let mut bodies: Vec<Vec<&str>> = vec![vec![]; HANDOFF_HEADINGS.len()];
+    let mut current: Option<usize> = None;
+    for line in lines {
+        if line.starts_with('#')
+            && let Some(i) = keys.iter().position(|k| *k == heading_key(line))
+        {
+            current = Some(i);
+            continue;
+        }
+        bodies[current.unwrap_or(CURRENT_STATE)].push(line);
+    }
+    let sections: Vec<String> = HANDOFF_HEADINGS
+        .iter()
+        .zip(&bodies)
+        .map(|(h, body)| {
+            let body = body.join("\n");
+            let body = body.trim();
+            if body.is_empty() { format!("{h}\n") } else { format!("{h}\n\n{body}\n") }
+        })
+        .collect();
+    sections.join("\n")
+}
+
+/// The system-prompt section carrying the handoff; None when it is blank.
+pub fn handoff_section(content: &str) -> Option<String> {
+    let content = content.trim();
+    if content.is_empty() {
+        return None;
+    }
+    Some(format!("# Handoff from earlier in this conversation\n\n{}", clip_bytes(content, HANDOFF_INJECT_MAX)))
+}
+
+/// The handoff section for a chat that was compacted at least once and still has a handoff file.
+fn handoff_injection(meta: &ChatMeta, dir: &Path) -> Option<String> {
+    meta.compacted_at.as_ref()?;
+    handoff_section(&fs::read_to_string(dir.join(HANDOFF_FILE)).ok()?)
+}
+
+/// Replace `path` atomically (tmp + rename).
+fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, content)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Interpret one stream-json line. Sub-agent output (parent_tool_use_id set) is ignored.
@@ -211,34 +354,44 @@ pub fn parse_line(line: &str, cwd: &Path) -> Vec<StreamItem> {
                 _ => vec![],
             }
         }
-        Some("assistant") if top_level => ev
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
-                    .map(|b| {
-                        let name = b.get("name").and_then(Value::as_str).unwrap_or_default();
-                        let described = describe_tool(name, b.get("input").unwrap_or(&Value::Null), cwd);
-                        match described.split_once(": ") {
-                            Some((n, arg)) => StreamItem::Tool { name: n.to_string(), arg: arg.to_string() },
-                            None => StreamItem::Tool { name: described, arg: String::new() },
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        Some("assistant") if top_level => {
+            let mut items: Vec<StreamItem> = ev
+                .pointer("/message/content")
+                .and_then(Value::as_array)
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+                        .map(|b| {
+                            let name = b.get("name").and_then(Value::as_str).unwrap_or_default();
+                            let described = describe_tool(name, b.get("input").unwrap_or(&Value::Null), cwd);
+                            match described.split_once(": ") {
+                                Some((n, arg)) => StreamItem::Tool { name: n.to_string(), arg: arg.to_string() },
+                                None => StreamItem::Tool { name: described, arg: String::new() },
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(n) = ev.pointer("/message/usage").and_then(usage_tokens) {
+                items.push(StreamItem::Usage(n));
+            }
+            items
+        }
         Some("system") if ev.get("subtype").and_then(Value::as_str) == Some("init") => vec![StreamItem::Init],
+        Some("system") if top_level && ev.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => vec![StreamItem::CompactBoundary],
         Some("result") => {
             let subtype = ev.get("subtype").and_then(Value::as_str).unwrap_or("error").to_string();
             let is_error = ev.get("is_error").and_then(Value::as_bool) == Some(true) || subtype != "success";
-            vec![StreamItem::Result {
+            // Only a fallback: a result sums every API call of the turn.
+            let mut items: Vec<StreamItem> = ev.get("usage").and_then(usage_tokens).filter(|n| *n > 0).map(StreamItem::Usage).into_iter().collect();
+            items.push(StreamItem::Result {
                 cost_usd: ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
                 is_error,
                 text: ev.get("result").and_then(Value::as_str).unwrap_or_default().to_string(),
                 subtype,
-            }]
+            });
+            items
         }
         _ => vec![],
     }
@@ -278,10 +431,16 @@ fn rewrite_messages(dir: &Path, msgs: &[ChatMessage]) -> Result<()> {
 /// Read a chat directory; a chat that was streaming when the server died becomes stopped.
 fn recover(dir: &Path) -> Option<ChatMeta> {
     let mut meta: ChatMeta = read_json(&dir.join("meta.json"))?;
-    if meta.streaming {
-        meta.streaming = false;
+    if meta.streaming || meta.compacting {
+        if meta.streaming {
+            meta.streaming = false;
+            let _ = append_line(dir, &ChatMessage::Assistant { id: new_message_id(), ts: now(), text: String::new(), tools: vec![], cost_usd: 0.0, stopped: true });
+        }
+        if meta.compacting {
+            meta.compacting = false;
+            let _ = append_line(dir, &ChatMessage::Error { id: new_message_id(), ts: now(), text: "Compaction was interrupted by a server restart.".into() });
+        }
         meta.updated_at = now();
-        let _ = append_line(dir, &ChatMessage::Assistant { id: new_message_id(), ts: now(), text: String::new(), tools: vec![], cost_usd: 0.0, stopped: true });
         let _ = write_json(&dir.join("meta.json"), &meta);
     }
     Some(meta)
@@ -291,6 +450,7 @@ pub fn summary(m: &ChatMeta) -> Value {
     json!({
         "id": m.id, "projectId": m.project_id, "title": m.title, "createdAt": m.created_at,
         "updatedAt": m.updated_at, "costUsd": m.cost_usd, "streaming": m.streaming,
+        "contextTokens": m.context_tokens, "contextWindow": m.context_window, "handoffAt": m.handoff_at, "compacting": m.compacting,
     })
 }
 
@@ -308,6 +468,8 @@ pub struct ChatManager {
     active: Mutex<HashMap<String, CancellationToken>>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     starting: Mutex<HashSet<String>>,
+    /// Chats whose compaction is running. Claimed under the `active` lock, never the other way round.
+    compacting: Mutex<HashSet<String>>,
 }
 
 struct Outcome {
@@ -316,6 +478,16 @@ struct Outcome {
     cost_usd: f64,
     stopped: bool,
     error: Option<String>,
+    /// Context tokens of the last API call of the turn, when the stream reported them.
+    usage: Option<u64>,
+    /// A `compact_boundary` event was seen.
+    compacted: bool,
+}
+
+impl Outcome {
+    fn new() -> Self {
+        Outcome { text: String::new(), tools: vec![], cost_usd: 0.0, stopped: false, error: None, usage: None, compacted: false }
+    }
 }
 
 impl ChatManager {
@@ -328,6 +500,7 @@ impl ChatManager {
             active: Mutex::new(HashMap::new()),
             locks: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashSet::new()),
+            compacting: Mutex::new(HashSet::new()),
         })
     }
 
@@ -415,6 +588,11 @@ impl ChatManager {
             session_id: uuid_v4(),
             session_started: false,
             streaming: false,
+            context_tokens: None,
+            context_window: None,
+            handoff_at: None,
+            compacted_at: None,
+            compacting: false,
         };
         let dir = project_orch_dir(&project.path).join("chats").join(&id);
         write_json(&dir.join("meta.json"), &meta)?;
@@ -481,11 +659,15 @@ impl ChatManager {
         let token = CancellationToken::new();
         {
             let mut active = self.active.lock();
+            if self.compacting.lock().contains(chat_id) {
+                return Err(coded("CONFLICT", "The conversation is being compacted — send when it finishes"));
+            }
             if active.contains_key(chat_id) {
                 return Err(coded("CONFLICT", "the lead is still replying — stop it or wait"));
             }
             active.insert(chat_id.to_string(), token.clone());
         }
+        self.auto_compact_if_due(project_id, chat_id).await;
         let msg = ChatMessage::User { id: new_message_id(), ts: now(), text: text.to_string() };
         let prepared = self.append(chat_id, &msg).and_then(|_| {
             self.update_meta(chat_id, |m| {
@@ -512,7 +694,23 @@ impl ChatManager {
         Ok(msg)
     }
 
-    fn system_prompt(&self, project: &Project) -> String {
+    /// Between turns only (the caller holds the turn claim): compact once if the settings and usage say so.
+    /// A failure is already shown in the chat; the message is sent on the old session either way.
+    async fn auto_compact_if_due(self: &Arc<Self>, project_id: &str, chat_id: &str) {
+        let Ok(meta) = self.meta(project_id, chat_id) else { return };
+        let Ok(project) = get_project(project_id) else { return };
+        let config = load_config(&project);
+        let window = meta.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW);
+        if !meta.session_started || !should_auto_compact(config.chat_auto_compact == Some(true), compact_threshold(&config), meta.context_tokens, window, false, false) {
+            return;
+        }
+        let pct = ((meta.context_tokens.unwrap_or(0) as f64) * 100.0 / window as f64).round() as u32;
+        self.compacting.lock().insert(chat_id.to_string());
+        let _ = self.run_compaction(project_id, chat_id, Some(pct)).await;
+        self.compacting.lock().remove(chat_id);
+    }
+
+    fn system_prompt(&self, project: &Project, meta: &ChatMeta) -> String {
         let agents = load_agents(Some(&project.path));
         let base = agents.get("lead").map(|a| a.prompt.clone()).unwrap_or_else(|| {
             "You are the lead of a software team of AI agents. Answer questions about the project by reading its code. You never edit code: for any change, call propose_run or propose_follow_up.".to_string()
@@ -524,6 +722,9 @@ impl ChatManager {
         }
         if let Some(ctx) = config.context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             out.push_str(&format!("\nProject notes:\n{ctx}\n"));
+        }
+        if let Some(section) = self.dir(&meta.id).ok().and_then(|d| handoff_injection(meta, &d)) {
+            out.push_str(&format!("\n{section}\n"));
         }
         out
     }
@@ -544,23 +745,24 @@ impl ChatManager {
         self.emit(&project_id, &chat_id, json!({ "kind": "start", "messageId": msg_id }));
 
         let outcome = match get_project(&project_id) {
-            Ok(project) => self.stream_turn(&project, &meta, &msg_id, &text, &token).await,
-            Err(e) => Outcome { text: String::new(), tools: vec![], cost_usd: 0.0, stopped: false, error: Some(e.to_string()) },
+            Ok(project) => self.stream_turn(&project, &meta, &msg_id, &text, &token, false).await,
+            Err(e) => Outcome { error: Some(e.to_string()), ..Outcome::new() },
         };
         self.finish_turn(&project_id, &chat_id, &msg_id, outcome).await;
     }
 
-    async fn stream_turn(&self, project: &Project, meta: &ChatMeta, msg_id: &str, text: &str, token: &CancellationToken) -> Outcome {
+    /// One claude invocation. `quiet` turns (handoff, /compact) emit nothing to the UI and never touch `session_started`.
+    async fn stream_turn(&self, project: &Project, meta: &ChatMeta, msg_id: &str, text: &str, token: &CancellationToken, quiet: bool) -> Outcome {
         let chat_id = meta.id.as_str();
         let cwd = PathBuf::from(&project.path);
         let config = load_config(project);
-        let system_prompt = self.system_prompt(project);
+        let system_prompt = self.system_prompt(project, meta);
         let model = Self::model_for(project);
         let mcp = mcp_config(self.port, chat_id);
         let setting_sources = config.setting_sources.clone().unwrap_or_else(|| "project".into());
         let args = chat_args(&ChatArgs { model: &model, system_prompt: &system_prompt, session_id: &meta.session_id, resume: meta.session_started, mcp_config: &mcp, setting_sources: &setting_sources });
 
-        let mut out = Outcome { text: String::new(), tools: vec![], cost_usd: 0.0, stopped: false, error: None };
+        let mut out = Outcome::new();
         let log_dir = self.dir(chat_id).map(|d| d.join("logs")).ok();
         let mut log = match &log_dir {
             Some(d) => {
@@ -606,6 +808,7 @@ impl ChatManager {
 
         let mut lines = BufReader::new(child.stdout.take().expect("stdout piped")).lines();
         let mut result: Option<(f64, bool, String, String)> = None;
+        let mut result_usage: Option<u64> = None;
         loop {
             tokio::select! {
                 _ = token.cancelled() => {
@@ -622,25 +825,39 @@ impl ChatManager {
                     if let Some(f) = log.as_mut() {
                         let _ = f.write_all(format!("{line}\n").as_bytes()).await;
                     }
-                    for item in parse_line(line, &cwd) {
+                    let items = parse_line(line, &cwd);
+                    let from_result = items.iter().any(|i| matches!(i, StreamItem::Result { .. }));
+                    for item in items {
                         match item {
                             StreamItem::TextStart => {
                                 if !out.text.is_empty() && !out.text.ends_with("\n\n") {
                                     out.text.push_str("\n\n");
-                                    self.emit(&meta.project_id, chat_id, json!({ "kind": "text", "messageId": msg_id, "delta": "\n\n" }));
+                                    if !quiet {
+                                        self.emit(&meta.project_id, chat_id, json!({ "kind": "text", "messageId": msg_id, "delta": "\n\n" }));
+                                    }
                                 }
                             }
                             StreamItem::Text(delta) => {
                                 out.text.push_str(&delta);
-                                self.emit(&meta.project_id, chat_id, json!({ "kind": "text", "messageId": msg_id, "delta": delta }));
+                                if !quiet {
+                                    self.emit(&meta.project_id, chat_id, json!({ "kind": "text", "messageId": msg_id, "delta": delta }));
+                                }
                             }
                             StreamItem::Tool { name, arg } => {
-                                self.emit(&meta.project_id, chat_id, json!({ "kind": "tool", "messageId": msg_id, "name": name, "arg": arg }));
+                                if !quiet {
+                                    self.emit(&meta.project_id, chat_id, json!({ "kind": "tool", "messageId": msg_id, "name": name, "arg": arg }));
+                                }
                                 out.tools.push(ToolUse { name, arg });
                             }
-                            StreamItem::Init => self.mark_session_started(chat_id),
+                            StreamItem::Init if !quiet => self.mark_session_started(chat_id),
+                            StreamItem::Init => {}
+                            StreamItem::Usage(n) if from_result => result_usage = Some(n),
+                            StreamItem::Usage(n) => out.usage = Some(n),
+                            StreamItem::CompactBoundary => out.compacted = true,
                             StreamItem::Result { cost_usd, is_error, text, subtype } => {
-                                self.mark_session_started(chat_id);
+                                if !quiet {
+                                    self.mark_session_started(chat_id);
+                                }
                                 result = Some((cost_usd, is_error, text, subtype));
                             }
                         }
@@ -676,8 +893,14 @@ impl ChatManager {
             }
             None => {}
         }
-        if out.error.as_deref().is_some_and(|e| e.contains("No conversation found")) {
-            let _ = self.update_meta(chat_id, |m| m.session_started = false);
+        if out.usage.is_none() {
+            out.usage = result_usage;
+        }
+        if !quiet && out.error.as_deref().is_some_and(|e| e.contains("No conversation found")) {
+            let _ = self.update_meta(chat_id, |m| {
+                m.session_started = false;
+                m.context_tokens = None;
+            });
         }
         out
     }
@@ -706,7 +929,13 @@ impl ChatManager {
             for m in &messages {
                 self.emit_message(project_id, chat_id, m);
             }
+            let window = get_project(project_id).map(|p| context_window(&Self::model_for(&p))).unwrap_or(DEFAULT_CONTEXT_WINDOW);
+            let usage = o.usage.filter(|_| o.error.is_none() && !o.stopped);
             let meta = self.update_meta(chat_id, |m| {
+                if let Some(tokens) = usage {
+                    m.context_tokens = Some(tokens);
+                    m.context_window = Some(window);
+                }
                 m.cost_usd += o.cost_usd;
                 m.streaming = false;
                 m.updated_at = now();
@@ -723,6 +952,127 @@ impl ChatManager {
             done["error"] = json!(e);
         }
         self.emit(project_id, chat_id, done);
+    }
+
+    // ------------------------------------------------------------ handoff and compaction
+
+    /// (content, updatedAt) of the handoff; ("", None) when the file is missing or blank.
+    pub fn read_handoff(&self, project_id: &str, chat_id: &str) -> Result<(String, Option<String>)> {
+        let meta = self.meta(project_id, chat_id)?;
+        let content = fs::read_to_string(self.dir(chat_id)?.join(HANDOFF_FILE)).unwrap_or_default();
+        if content.trim().is_empty() {
+            return Ok((String::new(), None));
+        }
+        Ok((content, meta.handoff_at))
+    }
+
+    /// Save a user-edited handoff (normalised to the template).
+    pub fn write_handoff(&self, project_id: &str, chat_id: &str, content: &str) -> Result<(String, Option<String>)> {
+        self.meta(project_id, chat_id)?;
+        if self.compacting.lock().contains(chat_id) {
+            return Err(coded("CONFLICT", "A compaction is running and will overwrite this file."));
+        }
+        if content.len() > HANDOFF_PUT_MAX {
+            bail!("Too large: the handoff can be at most 64 KB.");
+        }
+        write_atomic(&self.dir(chat_id)?.join(HANDOFF_FILE), &normalize_handoff(content))?;
+        let meta = self.update_meta(chat_id, |m| m.handoff_at = Some(now()))?;
+        self.emit_chat(&meta);
+        self.read_handoff(project_id, chat_id)
+    }
+
+    /// Claim the chat and compact it in the background (handoff first). Errors show up as chat messages.
+    pub fn start_compaction(self: &Arc<Self>, project_id: &str, chat_id: &str) -> Result<()> {
+        let meta = self.meta(project_id, chat_id)?;
+        if !meta.session_started {
+            bail!("Nothing to compact yet — send a message first");
+        }
+        {
+            let active = self.active.lock();
+            let mut compacting = self.compacting.lock();
+            if compacting.contains(chat_id) {
+                return Err(coded("CONFLICT", "Already compacting."));
+            }
+            if active.contains_key(chat_id) {
+                return Err(coded("CONFLICT", "Wait for the reply to finish before compacting."));
+            }
+            compacting.insert(chat_id.to_string());
+        }
+        let this = self.clone();
+        let (project, chat) = (project_id.to_string(), chat_id.to_string());
+        tokio::spawn(async move {
+            let _ = this.run_compaction(&project, &chat, None).await;
+            this.compacting.lock().remove(&chat);
+        });
+        Ok(())
+    }
+
+    /// Handoff turn → handoff.md → `/compact` → divider. The caller holds the `compacting` claim.
+    /// session_id and session_started are never changed; failures become an Error message.
+    async fn run_compaction(self: &Arc<Self>, project_id: &str, chat_id: &str, auto_pct: Option<u32>) -> Result<()> {
+        if let Ok(meta) = self.update_meta(chat_id, |m| m.compacting = true) {
+            self.emit_chat(&meta);
+        }
+        let mut cost = 0.0;
+        let result = self.compaction_steps(project_id, chat_id, auto_pct, &mut cost).await;
+        if let Err((handoff_saved, reason)) = &result {
+            let text = match (auto_pct.is_some(), handoff_saved) {
+                (true, _) => format!("Auto-compact failed ({reason}). Your message was sent on the existing conversation."),
+                (false, false) => format!("Compaction cancelled: couldn't write the handoff ({reason}). The conversation is unchanged."),
+                (false, true) => format!("Compaction failed after the handoff was saved ({reason}). The conversation is unchanged — you can try again."),
+            };
+            let m = ChatMessage::Error { id: new_message_id(), ts: now(), text };
+            if self.append(chat_id, &m).is_ok() {
+                self.emit_message(project_id, chat_id, &m);
+            }
+        }
+        if let Ok(meta) = self.update_meta(chat_id, |m| {
+            m.cost_usd += cost;
+            m.compacting = false;
+            m.updated_at = now();
+        }) {
+            self.emit_chat(&meta);
+        }
+        result.map_err(|(_, reason)| anyhow!(reason))
+    }
+
+    /// Err((handoff_saved, reason)).
+    async fn compaction_steps(&self, project_id: &str, chat_id: &str, auto_pct: Option<u32>, cost: &mut f64) -> Result<(), (bool, String)> {
+        let project = get_project(project_id).map_err(|e| (false, e.to_string()))?;
+        let meta = self.meta(project_id, chat_id).map_err(|e| (false, e.to_string()))?;
+
+        let handoff = self.stream_turn(&project, &meta, &new_message_id(), HANDOFF_PROMPT, &CancellationToken::new(), true).await;
+        *cost += handoff.cost_usd;
+        if let Some(e) = handoff.error {
+            return Err((false, e));
+        }
+        if handoff.stopped || handoff.text.trim().is_empty() {
+            return Err((false, "the lead returned no handoff".into()));
+        }
+        let dir = self.dir(chat_id).map_err(|e| (false, e.to_string()))?;
+        write_atomic(&dir.join(HANDOFF_FILE), &normalize_handoff(&handoff.text)).map_err(|e| (false, e.to_string()))?;
+        if let Ok(m) = self.update_meta(chat_id, |m| m.handoff_at = Some(now())) {
+            self.emit_chat(&m);
+        }
+
+        let meta = self.meta(project_id, chat_id).map_err(|e| (true, e.to_string()))?;
+        let compact = self.stream_turn(&project, &meta, &new_message_id(), "/compact", &CancellationToken::new(), true).await;
+        *cost += compact.cost_usd;
+        if let Some(e) = compact.error {
+            return Err((true, e));
+        }
+        if compact.stopped || !compact.compacted {
+            return Err((true, "the CLI did not compact the session".into()));
+        }
+        let divider = ChatMessage::Compacted { id: new_message_id(), ts: now(), auto: auto_pct.is_some(), pct: auto_pct };
+        self.append(chat_id, &divider).map_err(|e| (true, e.to_string()))?;
+        self.emit_message(project_id, chat_id, &divider);
+        self.update_meta(chat_id, |m| {
+            m.compacted_at = Some(now());
+            m.context_tokens = None;
+        })
+        .map_err(|e| (true, e.to_string()))?;
+        Ok(())
     }
 
     // ------------------------------------------------------------ proposals
@@ -946,6 +1296,11 @@ mod tests {
             session_id: uuid_v4(),
             session_started: true,
             streaming: true,
+            context_tokens: None,
+            context_window: None,
+            handoff_at: None,
+            compacted_at: None,
+            compacting: false,
         };
         write_json(&dir.join("meta.json"), &meta).unwrap();
         let loaded = recover(&dir).unwrap();
@@ -967,5 +1322,196 @@ mod tests {
     fn mcp_config_points_at_chat() {
         let c: Value = serde_json::from_str(&mcp_config(4317, "c9")).unwrap();
         assert_eq!(c["mcpServers"]["shipyard"]["url"], "http://127.0.0.1:4317/mcp?chat=c9");
+    }
+
+    fn tmp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("shipyard-chat-test-{:08x}", rand::random::<u32>()))
+    }
+
+    fn sample_meta() -> ChatMeta {
+        ChatMeta {
+            id: "c1".into(),
+            project_id: "p".into(),
+            title: "t".into(),
+            title_set: true,
+            created_at: now(),
+            updated_at: now(),
+            cost_usd: 0.0,
+            session_id: uuid_v4(),
+            session_started: true,
+            streaming: false,
+            context_tokens: None,
+            context_window: None,
+            handoff_at: None,
+            compacted_at: None,
+            compacting: false,
+        }
+    }
+
+    #[test]
+    fn parses_usage_without_output_tokens() {
+        let cwd = Path::new("/p");
+        let line = r#"{"type":"assistant","message":{"content":[],"usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":70,"output_tokens":500}}}"#;
+        assert_eq!(parse_line(line, cwd), vec![StreamItem::Usage(100)]);
+        let tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/p/a"}}],"usage":{"input_tokens":5}}}"#;
+        assert_eq!(parse_line(tool, cwd), vec![StreamItem::Tool { name: "Read".into(), arg: "a".into() }, StreamItem::Usage(5)]);
+    }
+
+    #[test]
+    fn missing_or_foreign_usage_yields_nothing() {
+        let cwd = Path::new("/p");
+        let partial = r#"{"type":"assistant","message":{"content":[],"usage":{"cache_read_input_tokens":7}}}"#;
+        assert_eq!(parse_line(partial, cwd), vec![StreamItem::Usage(7)]);
+        let none = r#"{"type":"assistant","message":{"content":[]}}"#;
+        assert!(parse_line(none, cwd).is_empty());
+        assert!(parse_line(r#"{"type":"assistant","message":{"usage":"#, cwd).is_empty());
+        let sub = r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[],"usage":{"input_tokens":9}}}"#;
+        assert!(parse_line(sub, cwd).is_empty());
+        assert_eq!(usage_tokens(&json!(null)), None);
+        assert_eq!(usage_tokens(&json!({})), Some(0));
+    }
+
+    #[test]
+    fn result_usage_is_a_fallback_only_when_nonzero() {
+        let cwd = Path::new("/p");
+        let zero = r#"{"type":"result","subtype":"success","is_error":false,"result":"","usage":{"input_tokens":0,"output_tokens":0}}"#;
+        assert!(matches!(&parse_line(zero, cwd)[..], [StreamItem::Result { .. }]));
+        let some = r#"{"type":"result","subtype":"success","is_error":false,"result":"","usage":{"input_tokens":4,"cache_read_input_tokens":6}}"#;
+        assert!(matches!(&parse_line(some, cwd)[..], [StreamItem::Usage(10), StreamItem::Result { .. }]));
+    }
+
+    #[test]
+    fn parses_compact_boundary() {
+        let line = r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual"}}"#;
+        assert_eq!(parse_line(line, Path::new("/p")), vec![StreamItem::CompactBoundary]);
+    }
+
+    #[test]
+    fn context_window_by_model() {
+        assert_eq!(context_window(""), 200_000);
+        assert_eq!(context_window("opus"), 200_000);
+        assert_eq!(context_window("sonnet[1m]"), 1_000_000);
+        assert_eq!(context_window("Sonnet[1M]"), 1_000_000);
+    }
+
+    #[test]
+    fn auto_compact_decision() {
+        assert!(should_auto_compact(true, 80, Some(160_000), 200_000, false, false));
+        assert!(!should_auto_compact(true, 80, Some(159_999), 200_000, false, false));
+        assert!(!should_auto_compact(false, 80, Some(190_000), 200_000, false, false));
+        assert!(!should_auto_compact(true, 80, None, 200_000, false, false));
+        assert!(!should_auto_compact(true, 80, Some(190_000), 200_000, true, false));
+        assert!(!should_auto_compact(true, 80, Some(190_000), 200_000, false, true));
+        assert!(!should_auto_compact(true, 80, Some(1), 0, false, false));
+    }
+
+    #[test]
+    fn normalize_adds_missing_headings_in_order() {
+        let out = normalize_handoff("# Handoff\n## Goal\nShip it\n## Next steps\nTest");
+        let positions: Vec<usize> = HANDOFF_HEADINGS.iter().map(|h| out.find(&format!("{h}\n")).unwrap_or_else(|| panic!("missing {h}"))).collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]));
+        assert!(out.contains("## Goal\n\nShip it\n") && out.contains("## Next steps\n\nTest\n"));
+        assert_eq!(normalize_handoff(&out), out);
+        assert!(out.ends_with('\n'));
+        let empty = normalize_handoff("");
+        assert!(HANDOFF_HEADINGS.iter().all(|h| empty.contains(h)));
+    }
+
+    #[test]
+    fn normalize_strips_fence_and_matches_aliases() {
+        let out = normalize_handoff("```markdown\n# Handoff\n## Decisions made and why\nUse X\n## Relevant files/branches/run ids\nsrc/a.rs\n```");
+        assert!(!out.contains("```"));
+        assert!(out.contains("## Decisions made (and why)\n\nUse X\n"));
+        assert!(out.contains("## Relevant files / branches / run ids\n\nsrc/a.rs\n"));
+        let extra = normalize_handoff("## Goal\nG\n### Sub\nmore");
+        assert!(extra.contains("## Goal\n\nG\n### Sub\nmore\n"));
+    }
+
+    #[test]
+    fn handoff_section_cases() {
+        let s = handoff_section("  # Handoff\nbody \n").unwrap();
+        assert!(s.starts_with("# Handoff from earlier in this conversation\n\n# Handoff\nbody"));
+        assert_eq!(handoff_section(""), None);
+        assert_eq!(handoff_section(" \n\t "), None);
+        let long = "é".repeat(HANDOFF_INJECT_MAX);
+        let clipped = handoff_section(&long).unwrap();
+        assert!(clipped.len() < HANDOFF_INJECT_MAX + 100 && clipped.ends_with("(truncated)"));
+    }
+
+    #[test]
+    fn handoff_injected_only_after_compaction_with_content() {
+        let dir = tmp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let mut meta = sample_meta();
+        fs::write(dir.join(HANDOFF_FILE), "# Handoff\nstuff").unwrap();
+        assert!(handoff_injection(&meta, &dir).is_none());
+        meta.compacted_at = Some(now());
+        assert!(handoff_injection(&meta, &dir).unwrap().contains("stuff"));
+        fs::write(dir.join(HANDOFF_FILE), "  \n").unwrap();
+        assert!(handoff_injection(&meta, &dir).is_none());
+        fs::remove_file(dir.join(HANDOFF_FILE)).unwrap();
+        assert!(handoff_injection(&meta, &dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_overwrites() {
+        let dir = tmp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        write_atomic(&dir.join("h.md"), "one").unwrap();
+        write_atomic(&dir.join("h.md"), "two").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("h.md")).unwrap(), "two");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_meta_loads_without_new_fields() {
+        let old = r#"{"id":"c1","projectId":"p","title":"t","createdAt":"a","updatedAt":"b","sessionId":"s","sessionStarted":true}"#;
+        let meta: ChatMeta = serde_json::from_str(old).unwrap();
+        assert!(meta.context_tokens.is_none() && meta.handoff_at.is_none() && meta.compacted_at.is_none() && !meta.compacting);
+        let s = summary(&meta);
+        assert!(s["contextTokens"].is_null() && s["contextWindow"].is_null() && s["handoffAt"].is_null());
+        assert_eq!(s["compacting"], false);
+    }
+
+    #[test]
+    fn recover_clears_stale_compacting() {
+        let dir = tmp_dir();
+        let mut meta = sample_meta();
+        meta.compacting = true;
+        write_json(&dir.join("meta.json"), &meta).unwrap();
+        let loaded = recover(&dir).unwrap();
+        assert!(!loaded.compacting);
+        assert!(!read_json::<ChatMeta>(&dir.join("meta.json")).unwrap().compacting);
+        let msgs = read_messages(&dir);
+        assert!(matches!(&msgs[..], [ChatMessage::Error { text, .. }] if text == "Compaction was interrupted by a server restart."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compacted_divider_leaves_pending_proposal_alone() {
+        let dir = tmp_dir();
+        let proposal = Proposal { id: "p-1".into(), kind: ProposalKind::Run, prompt: "do it".into(), workflow: None, target_run_id: None, reason: None, status: ProposalStatus::Pending, run_id: None, error: None };
+        append_line(&dir, &ChatMessage::Proposal { id: "m-1".into(), ts: now(), proposal }).unwrap();
+        append_line(&dir, &ChatMessage::Compacted { id: "m-2".into(), ts: now(), auto: true, pct: Some(86) }).unwrap();
+        let msgs = read_messages(&dir);
+        assert_eq!(msgs.len(), 2);
+        let ChatMessage::Proposal { proposal, .. } = &msgs[0] else { panic!("expected proposal") };
+        assert_eq!((proposal.id.as_str(), proposal.prompt.as_str(), proposal.status), ("p-1", "do it", ProposalStatus::Pending));
+        assert_eq!(transition(proposal.status, ProposalStatus::Started).unwrap(), ProposalStatus::Started);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compacted_message_round_trips() {
+        let m = ChatMessage::Compacted { id: "m-1".into(), ts: "t".into(), auto: true, pct: Some(86) };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["kind"], "compacted");
+        assert_eq!(v["pct"], 86);
+        let back: ChatMessage = serde_json::from_value(v).unwrap();
+        assert!(matches!(&back, ChatMessage::Compacted { auto: true, pct: Some(86), .. }) && back.id() == "m-1");
+        let bare: ChatMessage = serde_json::from_str(r#"{"kind":"compacted","id":"m","ts":"t"}"#).unwrap();
+        assert!(matches!(bare, ChatMessage::Compacted { auto: false, pct: None, .. }));
     }
 }
