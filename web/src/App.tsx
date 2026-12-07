@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
 import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run } from './api.ts';
 import { Link } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
@@ -7,6 +7,7 @@ import { UiContext, useUi, type Ui } from './ui.tsx';
 import { BoardPage } from './pages/Board.tsx';
 import { ProjectPage } from './pages/Project.tsx';
 import { RunPage } from './pages/Run.tsx';
+import { AgentsPage } from './pages/Agents.tsx';
 import { LibraryPage } from './pages/Library.tsx';
 import { NewTaskDialog, AddProjectDialog } from './pages/Dialogs.tsx';
 import { Palette } from './pages/Palette.tsx';
@@ -54,10 +55,11 @@ export function App() {
     toggleNav: () => setNavOpen((x) => !x),
   }), [projects.data, runsQ.data, projects.reload]);
 
-  const [, section, id, tab] = path.split('?')[0].split('/');
+  const [, section, id, tab, sub] = path.split('?')[0].split('/');
   let page: ReactNode;
-  if (section === 'projects' && id) page = <ProjectPage id={id} tab={tab} />;
+  if (section === 'projects' && id) page = <ProjectPage id={id} tab={tab} sub={sub} />;
   else if (section === 'runs' && id) page = <RunPage id={id} />;
+  else if (section === 'agents') page = <AgentsPage />;
   else if (section === 'library') page = <LibraryPage />;
   else page = <BoardPage />;
 
@@ -77,6 +79,7 @@ export function App() {
 function Sidebar({ section, id, connected }: { section?: string; id?: string; connected: boolean }) {
   const ui = useUi();
   const activeProject = section === 'projects' ? id : section === 'runs' ? ui.runs.find((r) => r.id === id)?.projectId : undefined;
+  const working = ui.runs.reduce((n, r) => n + r.invocations.filter((i) => i.status === 'running').length, 0);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   return (
@@ -90,6 +93,10 @@ function Sidebar({ section, id, connected }: { section?: string; id?: string; co
         <Search size={15} /> Search <span className="kbd">⌘K</span>
       </button>
       <Link to="/" className={`side-item ${!section ? 'active' : ''}`}><LayoutGrid size={15} /><span className="label">Board</span></Link>
+      <Link to="/agents" className={`side-item ${section === 'agents' ? 'active' : ''}`}>
+        <Bot size={15} /><span className="label">Agents</span>
+        {working > 0 && <span className="count-pill">{working}</span>}
+      </Link>
       <Link to="/library" className={`side-item ${section === 'library' ? 'active' : ''}`}><Library size={15} /><span className="label">Library</span></Link>
 
       <div className="side-section">

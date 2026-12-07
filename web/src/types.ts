@@ -14,7 +14,7 @@ export interface AgentDef {
   overrides: Layer[];
 }
 
-export type OutputKind = 'criteria' | 'tasks' | 'verdict';
+export type OutputKind = 'criteria' | 'tasks' | 'verdict' | 'followup';
 
 export interface StageDef {
   id: string;
@@ -51,6 +51,8 @@ export interface ProjectConfig {
   /** Passed to `claude --setting-sources`. Default "project". */
   settingSources?: string;
   permissionMode?: string;
+  /** Start the lead's chat proposals immediately. Absent = false. */
+  chatAutoStart?: boolean;
 }
 
 export interface Project {
@@ -83,6 +85,8 @@ export interface Task {
   attempts: number;
   error?: string;
   summary?: string;
+  /** Set on tasks created by follow-up N's plan stage. */
+  followUp?: number;
 }
 
 export interface StageState {
@@ -121,6 +125,16 @@ export interface Triage {
   reasoning: string;
 }
 
+export interface FollowUp {
+  n: number;
+  message: string;
+  createdAt: string;
+  startCommit: string;
+  /** Set by the follow-up spec stage. */
+  large?: boolean;
+  stageIds: string[];
+}
+
 export interface Run {
   id: string;
   projectId: string;
@@ -145,6 +159,7 @@ export interface Run {
   costUsd: number;
   error?: string;
   merged?: boolean;
+  followUps?: FollowUp[];
   /** Latest tool call of any running agent, for live status lines. */
   activity?: string;
 }
@@ -155,3 +170,44 @@ export interface LogEvent {
   kind: 'text' | 'tool' | 'info' | 'error' | 'result';
   text: string;
 }
+
+// ---- chat
+export interface ChatSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  costUsd: number;
+  streaming?: boolean;
+}
+
+export interface ToolUse {
+  name: string;
+  arg: string;
+}
+
+export interface Proposal {
+  id: string;
+  kind: 'run' | 'follow-up';
+  prompt: string;
+  workflow?: string;
+  targetRunId?: string;
+  reason?: string;
+  status: 'pending' | 'started' | 'dismissed';
+  runId?: string;
+  error?: string;
+}
+
+export type ChatMessage =
+  | { kind: 'user'; id: string; ts: string; text: string }
+  | { kind: 'assistant'; id: string; ts: string; text: string; tools: ToolUse[]; costUsd: number; stopped: boolean }
+  | { kind: 'error'; id: string; ts: string; text: string }
+  | { kind: 'proposal'; id: string; ts: string; proposal: Proposal };
+
+export type ChatEvent =
+  | { kind: 'start'; messageId: string }
+  | { kind: 'text'; messageId: string; delta: string }
+  | { kind: 'tool'; messageId: string; name: string; arg: string }
+  | { kind: 'message'; message: ChatMessage }
+  | { kind: 'chat'; chat: ChatSummary }
+  | { kind: 'done'; messageId: string; stopped: boolean; costUsd: number; error?: string };

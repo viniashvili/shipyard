@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent } from 'react';
 import { marked } from 'marked';
 import { X } from 'lucide-react';
-import { navigate } from './api.ts';
+import { api, navigate, type LogEvent, type Run } from './api.ts';
 
 export function Link({ to, children, className, title }: { to: string; children: ReactNode; className?: string; title?: string }) {
   return (
@@ -132,4 +132,38 @@ export function duration(from?: string, to?: string) {
   if (!from) return '';
   const s = Math.max(0, ((to ? new Date(to) : new Date()).getTime() - new Date(from).getTime()) / 1000);
   return s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+}
+
+export function InvocationLog({ events, ids, tall }: { events: LogEvent[]; ids?: string[]; tall?: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const shown = useMemo(() => (ids ? events.filter((e) => e.invocationId && ids.includes(e.invocationId)) : events), [events, ids]);
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [shown.length]);
+  return (
+    <div className={`log ${tall ? 'tall' : 'compact'}`} ref={box}>
+      {shown.map((e, i) => (
+        <div key={i} className={`log-line kind-${e.kind}`}>
+          <span className="log-time">{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+          {tall && <span className="log-who">{e.invocationId?.replace(/-\d+$/, '') ?? 'orchestrator'}</span>}
+          <span className="log-text">{e.text}</span>
+        </div>
+      ))}
+      {!shown.length && <div className="muted">Nothing yet.</div>}
+    </div>
+  );
+}
+
+/** Feedback box with Approve / Send back for a run waiting at an approval gate. */
+export function ApprovalControls({ run }: { run: Run }) {
+  const [feedback, setFeedback] = useState('');
+  return (
+    <div className="stack">
+      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="What should change? (only needed to send it back)" />
+      <div className="row">
+        <Action kind="primary" onRun={() => api('POST', `/runs/${run.id}/approve`)}>Approve & continue</Action>
+        <Action disabled={!feedback.trim()} onRun={() => api('POST', `/runs/${run.id}/reject`, { feedback })}>Send back</Action>
+      </div>
+    </div>
+  );
 }

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, GitBranch, GitMerge, Play, ShieldCheck, Split, Square, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ChevronDown, ChevronRight, FileText, GitBranch, GitMerge, Play, SendHorizontal, ShieldCheck, Split, Square, Trash2 } from 'lucide-react';
 import { api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
-import { Action, ErrorNote, Markdown, Modal, Tabs, duration, money } from '../components.tsx';
+import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration, money } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
@@ -10,6 +10,10 @@ import type { StageDef, StageState, Task } from '../types.ts';
 
 type DetailTab = 'changes' | 'artifacts' | 'calls' | 'log';
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
+const FU_STAGE = /^follow-up-(\d+)-(.+)$/;
+const followUpOf = (stageId: string) => { const m = FU_STAGE.exec(stageId); return m ? Number(m[1]) : undefined; };
+/** "follow-up-2-spec" → "Follow-up 2 · Spec"; other ids as before. */
+const stageTitle = (id: string) => { const m = FU_STAGE.exec(id); return m ? `Follow-up ${m[1]} · ${title(m[2])}` : title(id); };
 
 export function RunPage({ id }: { id: string }) {
   const ui = useUi();
@@ -42,9 +46,41 @@ export function RunPage({ id }: { id: string }) {
   const current = run.stages.find((s) => s.status === 'running' || s.status === 'awaiting_approval');
   const files = artifacts.data?.map((a) => a.name) ?? [];
   const criteriaAfter = run.stages.find((s) => defOf(s.id)?.output === 'criteria')?.id ?? run.stages[0]?.id;
-  const visible = run.stages.filter((s) => s.status !== 'pending' && s.status !== 'skipped');
-  const skipped = run.stages.filter((s) => s.status === 'skipped');
-  const upcoming = run.stages.filter((s) => s.status === 'pending');
+  const original = run.stages.filter((s) => followUpOf(s.id) === undefined);
+  const nums = [...new Set([...(run.followUps ?? []).map((f) => f.n), ...run.stages.flatMap((s) => followUpOf(s.id) ?? [])])].sort((x, y) => x - y);
+  const groups = nums.map((n) => ({
+    n,
+    info: run.followUps?.find((f) => f.n === n),
+    stages: run.stages.filter((s) => followUpOf(s.id) === n),
+    run: { ...run, tasks: run.tasks.filter((t) => t.followUp === n) },
+  }));
+  const originalRun = groups.length ? { ...run, tasks: run.tasks.filter((t) => t.followUp === undefined) } : run;
+
+  const renderStages = (stages: StageState[], scoped: Run, withCriteria: boolean) => {
+    const skipped = stages.filter((s) => s.status === 'skipped');
+    const upcoming = stages.filter((s) => s.status === 'pending');
+    return (
+      <>
+        {stages.filter((s) => s.status !== 'pending' && s.status !== 'skipped').map((st) => (
+          <div key={st.id} className="stack" style={{ gap: 18 }}>
+            {st.type === 'fanout' ? (
+              <Workers run={scoped} st={st} events={events.data ?? []} />
+            ) : (
+              <StageBlock run={scoped} st={st} def={defOf(st.id)} files={files} events={events.data ?? []} onOpen={setOpen} />
+            )}
+            {withCriteria && st.id === criteriaAfter && run.criteria.length > 0 && <Criteria run={run} />}
+          </div>
+        ))}
+        {(skipped.length > 0 || upcoming.length > 0) && (
+          <p className="hint">
+            {upcoming.length > 0 && <>Up next: {upcoming.map((s) => s.id).join(' › ')}</>}
+            {upcoming.length > 0 && skipped.length > 0 && ' · '}
+            {skipped.length > 0 && <>Skipped: {skipped.map((s) => s.id).join(', ')}</>}
+          </p>
+        )}
+      </>
+    );
+  };
   const act = (route: string) => () => api('POST', `/runs/${id}/${route}`);
 
   return (
@@ -99,24 +135,19 @@ export function RunPage({ id }: { id: string }) {
             <p className="say row"><StatusIcon status="running" /> The lead is reading the request and choosing a workflow…</p>
           ) : null}
 
-          {visible.map((st) => (
-            <div key={st.id} className="stack" style={{ gap: 18 }}>
-              {st.type === 'fanout' ? (
-                <Workers run={run} st={st} events={events.data ?? []} />
-              ) : (
-                <StageBlock run={run} st={st} def={defOf(st.id)} files={files} events={events.data ?? []} onOpen={setOpen} />
+          {renderStages(original, originalRun, true)}
+
+          {groups.map((g) => (
+            <div key={g.n} className="stack" style={{ gap: 18 }}>
+              {g.info && (
+                <>
+                  <div className="bubble">{g.info.message}</div>
+                  <div className="meta-line"><span>Follow-up {g.n} · {ago(g.info.createdAt)}</span></div>
+                </>
               )}
-              {st.id === criteriaAfter && run.criteria.length > 0 && <Criteria run={run} />}
+              {renderStages(g.stages, g.run, false)}
             </div>
           ))}
-
-          {(skipped.length > 0 || upcoming.length > 0) && (
-            <p className="hint">
-              {upcoming.length > 0 && <>Up next: {upcoming.map((s) => s.id).join(' › ')}</>}
-              {upcoming.length > 0 && skipped.length > 0 && ' · '}
-              {skipped.length > 0 && <>Skipped: {skipped.map((s) => s.id).join(', ')}</>}
-            </p>
-          )}
 
           {run.status === 'completed' && (
             <div className="block">
@@ -145,6 +176,8 @@ export function RunPage({ id }: { id: string }) {
             </div>
           )}
 
+          <FollowUpBox run={run} />
+
           <Details run={run} events={events.data ?? []} files={files} onOpen={setOpen} />
         </div>
       </div>
@@ -170,7 +203,7 @@ function StageBlock({ run, st, def, files, events, onOpen }: {
       <div className="block-head">
         {isVerify ? <span className="agent-ico lg" style={{ background: 'rgba(69,210,124,.13)', color: 'var(--green)' }}><ShieldCheck size={16} /></span> : <AgentIcon name={st.agent} size="lg" />}
         <div>
-          <div className="title">{isVerify ? 'Verification' : title(st.id)}</div>
+          <div className="title">{followUpOf(st.id) !== undefined ? stageTitle(st.id) : isVerify ? 'Verification' : title(st.id)}</div>
           <div className="muted small">{st.agent}{isVerify && def?.fixAgent ? ` · fixes by ${def.fixAgent}` : ''}</div>
         </div>
         <span className="aside">
@@ -240,7 +273,6 @@ function Collapsible({ text: raw }: { text: string }) {
 }
 
 function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }) {
-  const [feedback, setFeedback] = useState('');
   const [doc, setDoc] = useState<string>();
   useEffect(() => {
     if (file) api<string>('GET', `/runs/${run.id}/artifacts/${file}`).then((t) => setDoc(String(t))).catch(() => setDoc(undefined));
@@ -269,11 +301,7 @@ function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }
           ))}
         </div>
       )}
-      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="What should change? (only needed to send it back)" />
-      <div className="row">
-        <Action kind="primary" onRun={() => api('POST', `/runs/${run.id}/approve`)}>Approve & continue</Action>
-        <Action disabled={!feedback.trim()} onRun={() => api('POST', `/runs/${run.id}/reject`, { feedback })}>Send back</Action>
-      </div>
+      <ApprovalControls run={run} />
     </div>
   );
 }
@@ -353,26 +381,6 @@ function Criteria({ run }: { run: Run }) {
   );
 }
 
-function InvocationLog({ events, ids, tall }: { events: LogEvent[]; ids?: string[]; tall?: boolean }) {
-  const box = useRef<HTMLDivElement>(null);
-  const shown = useMemo(() => (ids ? events.filter((e) => e.invocationId && ids.includes(e.invocationId)) : events), [events, ids]);
-  useEffect(() => {
-    if (box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [shown.length]);
-  return (
-    <div className={`log ${tall ? 'tall' : 'compact'}`} ref={box}>
-      {shown.map((e, i) => (
-        <div key={i} className={`log-line kind-${e.kind}`}>
-          <span className="log-time">{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-          {tall && <span className="log-who">{e.invocationId?.replace(/-\d+$/, '') ?? 'orchestrator'}</span>}
-          <span className="log-text">{e.text}</span>
-        </div>
-      ))}
-      {!shown.length && <div className="muted">Nothing yet.</div>}
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------- details
 
 function Details({ run, events, files, onOpen }: { run: Run; events: LogEvent[]; files: string[]; onOpen: (f: string) => void }) {
@@ -446,6 +454,62 @@ function Invocations({ run }: { run: Run }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- follow-up box
+
+const FOLLOW_UP_DISABLED: Record<string, string> = {
+  running: 'Agents are working. You can send a follow-up when this run finishes.',
+  queued: 'Agents are working. You can send a follow-up when this run finishes.',
+  awaiting_approval: 'Waiting for your approval. Approve or send back first.',
+  interrupted: 'Resume this run first, then you can follow up.',
+};
+
+function FollowUpBox({ run }: { run: Run }) {
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string>();
+  const enabled = ['completed', 'failed', 'cancelled'].includes(run.status);
+  const send = async () => {
+    if (!enabled || busy || !message.trim()) return;
+    setBusy(true);
+    setErr(undefined);
+    try {
+      await api('POST', `/runs/${run.id}/follow-up`, { message: message.trim() });
+      setMessage('');
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="followup-box">
+      <div className="followup-row">
+        <textarea
+          rows={2}
+          value={message}
+          disabled={!enabled || busy}
+          placeholder="Send a follow-up on this branch…"
+          aria-label="Follow-up message"
+          onChange={(e) => setMessage(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <button className="btn light" disabled={!enabled || busy || !message.trim()} onClick={send} aria-label="Send follow-up">
+          <SendHorizontal size={14} /> Send <span className="kbd">⌘↵</span>
+        </button>
+      </div>
+      {err && <span className="action-error">{err}</span>}
+      {!enabled && <p className="hint">{FOLLOW_UP_DISABLED[run.status]}</p>}
+      {enabled && run.status === 'failed' && <p className="hint">Add a hint about what to fix — it continues on the same branch.</p>}
+      {enabled && run.merged && <p className="hint">Follow-ups reopen this run; you'll merge the new commits again.</p>}
     </div>
   );
 }
