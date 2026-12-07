@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type MouseEvent, type RefObject } from 'react';
 import { marked } from 'marked';
-import { X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { api, navigate, type LogEvent, type Run } from './api.ts';
 
 export function Link({ to, children, className, title, 'aria-current': ariaCurrent }: { to: string; children: ReactNode; className?: string; title?: string; 'aria-current'?: 'page' }) {
@@ -90,6 +90,57 @@ export function Tabs<T extends string>({ tabs, value, onChange, ariaLabelledBy, 
       {tabs.map(([id, label]) => (
         <button key={id} role="tab" aria-selected={value === id} disabled={disabled} className={value === id ? 'active' : ''} onClick={() => onChange(id)}>
           {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Roving-tabindex radiogroup helper: arrows move focus and select. */
+function useRadioKeys<T extends string>(ids: T[], value: T | undefined, onChange: (v: T) => void) {
+  return (e: React.KeyboardEvent<HTMLElement>) => {
+    const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!dir || !ids.length) return;
+    e.preventDefault();
+    const i = value ? ids.indexOf(value) : -1;
+    const next = ids[(i + dir + ids.length) % ids.length];
+    onChange(next);
+    const group = e.currentTarget.closest('[role=radiogroup]');
+    requestAnimationFrame(() => group?.querySelectorAll<HTMLElement>('[role=radio]')[ids.indexOf(next)]?.focus());
+  };
+}
+
+/** Segmented control with radiogroup semantics, for settings (Tabs is for views). */
+export function RadioSeg<T extends string>({ items, value, onChange, label, labelledBy, disabled }: {
+  items: { id: T; label: ReactNode; icon?: ReactNode }[]; value: T; onChange: (v: T) => void; label?: string; labelledBy?: string; disabled?: boolean;
+}) {
+  const onKey = useRadioKeys(items.map((i) => i.id), value, onChange);
+  const tabbable = items.some((i) => i.id === value) ? value : items[0]?.id;
+  return (
+    <div className="seg" role="radiogroup" aria-label={label} aria-labelledby={labelledBy}>
+      {items.map((it) => (
+        <button key={it.id} type="button" role="radio" aria-checked={value === it.id} tabIndex={tabbable === it.id ? 0 : -1} disabled={disabled}
+          className={value === it.id ? 'active' : ''} onClick={() => onChange(it.id)} onKeyDown={onKey}>
+          {it.icon}{it.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Accent colour picker: round swatches, one tab stop, check mark on the selected one. */
+export function Swatches<T extends string>({ items, value, onChange, label, disabled }: {
+  items: { id: T; label: string }[]; value: T; onChange: (v: T) => void; label: string; disabled?: boolean;
+}) {
+  const onKey = useRadioKeys(items.map((i) => i.id), value, onChange);
+  const tabbable = items.some((i) => i.id === value) ? value : items[0]?.id;
+  return (
+    <div className="swatches" role="radiogroup" aria-label={label}>
+      {items.map((it) => (
+        <button key={it.id} type="button" role="radio" aria-checked={value === it.id} aria-label={it.label} title={it.label}
+          tabIndex={tabbable === it.id ? 0 : -1} disabled={disabled} className={`swatch ${value === it.id ? 'on' : ''}`}
+          style={{ background: `var(--swatch-${it.id})` }} onClick={() => onChange(it.id)} onKeyDown={onKey}>
+          {value === it.id && <Check size={14} aria-hidden="true" />}
         </button>
       ))}
     </div>
