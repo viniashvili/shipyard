@@ -103,6 +103,8 @@ pub fn router(state: AppState) -> Router {
         .route("/projects", get(list_projects).post(add_project))
         .route("/projects/{id}", delete(remove_project))
         .route("/projects/{id}/config", get(get_config).put(put_config).patch(patch_config))
+        .route("/projects/{id}/agents/{name}/disable", post(disable_agent))
+        .route("/projects/{id}/agents/{name}/enable", post(enable_agent))
         .route("/projects/{id}/chats", get(list_chats).post(create_chat))
         .route("/projects/{id}/chats/{chat}", get(get_chat).patch(rename_chat).delete(delete_chat))
         .route("/projects/{id}/chats/{chat}/messages", post(send_message))
@@ -178,6 +180,7 @@ async fn get_config(UrlPath(id): UrlPath<String>) -> ApiResult {
     let cfg = projects::load_config(&project);
     Ok(Json(json!({
         "raw": projects::read_config_raw(&project),
+        "disabledAgents": cfg.disabled_agents(),
         "chatAutoStart": cfg.chat_auto_start == Some(true),
         "chatAutoCompact": cfg.chat_auto_compact == Some(true),
         "chatCompactThreshold": projects::compact_threshold(&cfg),
@@ -209,6 +212,20 @@ async fn patch_config(UrlPath(id): UrlPath<String>, Json(b): Json<ConfigPatch>) 
     }
     projects::save_config_raw(&project, &raw)?;
     Ok(Json(json!({ "ok": true, "raw": raw })))
+}
+
+async fn set_agent_disabled(id: &str, name: &str, disabled: bool) -> ApiResult {
+    let project = projects::get_project(id)?;
+    let list = library::set_agent_disabled(&project, name, disabled)?;
+    Ok(Json(json!({ "ok": true, "disabledAgents": list })))
+}
+
+async fn disable_agent(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResult {
+    set_agent_disabled(&id, &name, true).await
+}
+
+async fn enable_agent(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResult {
+    set_agent_disabled(&id, &name, false).await
 }
 
 #[derive(Deserialize)]
@@ -332,8 +349,12 @@ async fn dismiss_proposal(State(s): State<AppState>, UrlPath((id, chat, pid)): U
 async fn get_library(Query(q): Query<Scope>) -> ApiResult {
     let p = q.project_path()?;
     let (workflows, errors) = library::load_workflows(p.as_deref());
+    let mut agents = library::load_agents(p.as_deref());
+    if let Some(id) = &q.project {
+        agents = library::mark_disabled(agents, projects::load_config(&projects::get_project(id)?).disabled_agents());
+    }
     Ok(Json(json!({
-        "agents": library::load_agents(p.as_deref()).into_values().collect::<Vec<_>>(),
+        "agents": agents.into_values().collect::<Vec<_>>(),
         "workflows": workflows.into_values().collect::<Vec<_>>(),
         "errors": errors,
     })))

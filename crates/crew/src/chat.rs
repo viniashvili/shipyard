@@ -23,7 +23,7 @@ use crate::claude::{claude_bin, describe_tool, track_child, untrack_child};
 use crate::engine::Engine;
 use crate::error::coded;
 use crate::git;
-use crate::library::{load_agents, load_workflows};
+use crate::library::{load_project_agents, load_workflows};
 use crate::models::effective_effort;
 use crate::paths::{clip, now, project_orch_dir, read_json, write_json};
 use crate::projects::{compact_threshold, get_project, list_projects, load_config};
@@ -717,7 +717,7 @@ impl ChatManager {
     }
 
     fn system_prompt(&self, project: &Project, meta: &ChatMeta) -> String {
-        let agents = load_agents(Some(&project.path));
+        let agents = load_project_agents(project);
         let base = agents.get("lead").map(|a| a.prompt.clone()).unwrap_or_else(|| {
             "You are the lead of a software team of AI agents. Answer questions about the project by reading its code. You never edit code: for any change, call propose_run or propose_follow_up.".to_string()
         });
@@ -737,7 +737,7 @@ impl ChatManager {
 
     /// The lead agent's effort; `chat_args` drops it when the chat model does not support it.
     fn effort_for(project: &Project) -> Option<String> {
-        load_agents(Some(&project.path)).get("lead").and_then(|a| a.effort.clone())
+        load_project_agents(project).get("lead").and_then(|a| a.effort.clone())
     }
 
     fn model_for(project: &Project) -> String {
@@ -745,7 +745,7 @@ impl ChatManager {
         config
             .models
             .and_then(|m| m.get("lead").cloned())
-            .or_else(|| load_agents(Some(&project.path)).get("lead").and_then(|a| a.model.clone()))
+            .or_else(|| load_project_agents(project).get("lead").and_then(|a| a.model.clone()))
             .unwrap_or_else(|| "sonnet".into())
     }
 
