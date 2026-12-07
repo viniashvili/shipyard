@@ -108,7 +108,7 @@ export function RunCard({ run, showProject }: { run: Run; showProject?: boolean 
       onKeyDown={(e) => e.key === 'Enter' && navigate(`/runs/${run.id}`)}>
       <div className="tcard-body">
         <span className="tcard-id mono">{shortId(run.id)}</span>
-        {current?.agent ? <AgentIcon name={current.agent} /> : <span className="agent-ico" style={{ background: 'rgba(255,255,255,.06)' }}><StatusIcon status={run.merged ? 'done' : run.status} size={13} /></span>}
+        {current?.agent ? <AgentIcon name={current.agent} /> : <span className="agent-ico neutral"><StatusIcon status={run.merged ? 'done' : run.status} size={13} /></span>}
         <div className="tcard-title">{firstLine(run.prompt)}</div>
         {showProject && project && (
           <div className="tcard-line"><Folder size={13} /><span>{project.name} · {run.workflow || run.requestedWorkflow}</span></div>

@@ -238,7 +238,7 @@ function StageBlock({ run, st, def, files, events, onOpen }: {
   return (
     <div className={`block ${awaiting ? 'needs' : st.status === 'failed' ? 'bad' : ''}`}>
       <div className="block-head">
-        {isVerify ? <span className="agent-ico lg" style={{ background: 'rgba(69,210,124,.13)', color: 'var(--green)' }}><ShieldCheck size={16} /></span> : <AgentIcon name={st.agent} size="lg" />}
+        {isVerify ? <span className="agent-ico lg ok"><ShieldCheck size={16} /></span> : <AgentIcon name={st.agent} size="lg" />}
         <div>
           <div className="title">{followUpOf(st.id) !== undefined ? stageTitle(st.id) : isVerify ? 'Verification' : title(st.id)}</div>
           <div className="muted small">{st.agent}{isVerify && def?.fixAgent ? ` · fixes by ${def.fixAgent}` : ''}</div>
