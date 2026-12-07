@@ -17,7 +17,8 @@ use crate::models;
 use crate::projects;
 use crate::types::Project;
 
-pub const DEFAULT_MODEL: &str = "haiku";
+pub const DEFAULT_MODEL: &str = "sonnet";
+pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 pub const BUDGET_USD: f64 = 1.0;
 pub const MAX_DESCRIPTION: usize = 4000;
 
@@ -37,6 +38,8 @@ pub struct GenerateRequest {
     #[serde(default)]
     pub description: String,
     pub project_id: Option<String>,
+    /// Model alias for the drafting call; overrides the project's lead model and the default.
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +103,16 @@ pub fn validate_description(d: &str) -> Result<String> {
     Ok(d.to_string())
 }
 
-pub fn context_for(kind: GenKind, project: Option<&Project>) -> GenContext {
+pub fn validate_model(m: Option<&str>) -> Result<Option<String>> {
+    match m {
+        None => Ok(None),
+        Some(m) if MODELS.contains(&m) => Ok(Some(m.to_string())),
+        Some(_) => Err(coded("BAD_REQUEST", format!("model must be one of {}", MODELS.join(", ")))),
+    }
+}
+
+/// `model` is an already validated override (see `validate_model`).
+pub fn context_for(kind: GenKind, project: Option<&Project>, model_override: Option<String>) -> GenContext {
     let (model, agents, existing) = match project {
         Some(p) => {
             let agents = library::load_project_agents(p);
@@ -120,7 +132,7 @@ pub fn context_for(kind: GenKind, project: Option<&Project>) -> GenContext {
         }
     };
     GenContext {
-        model,
+        model: model_override.unwrap_or(model),
         agents: agents.values().map(|a| AvailableAgent { name: a.name.clone(), description: a.description.clone() }).collect(),
         existing,
     }
@@ -379,6 +391,49 @@ mod tests {
             Generated::Agent { agent } => agent,
             _ => panic!("expected agent"),
         }
+    }
+
+    fn tmp_project() -> (PathBuf, Project) {
+        let dir = std::env::temp_dir().join(format!("gen-model-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = Project { id: "p".into(), name: "p".into(), path: dir.to_string_lossy().into(), added_at: String::new() };
+        (dir, p)
+    }
+
+    async fn model_seen(kind: GenKind, project: Option<&Project>, model: Option<&str>) -> String {
+        let ctx = context_for(kind, project, validate_model(model).unwrap());
+        let seen = std::sync::Mutex::new(String::new());
+        let _ = generate(kind, "a thing", &ctx, |req| {
+            *seen.lock().unwrap() = req.model.clone();
+            async { AgentResult::default() }
+        })
+        .await;
+        seen.into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn model_override_and_fallback() {
+        let (dir, p) = tmp_project();
+        std::fs::create_dir_all(dir.join(".shipyard")).ok();
+        for m in ["opus", "haiku", "sonnet"] {
+            assert_eq!(model_seen(GenKind::Agent, None, Some(m)).await, m);
+            assert_eq!(model_seen(GenKind::Workflow, Some(&p), Some(m)).await, m);
+        }
+        assert_eq!(model_seen(GenKind::Agent, None, None).await, DEFAULT_MODEL);
+        assert_eq!(DEFAULT_MODEL, "sonnet");
+        let lead = library::lead_model(&p, &projects::load_config(&p));
+        assert_eq!(model_seen(GenKind::Agent, Some(&p), None).await, lead);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn invalid_model_is_rejected() {
+        for m in ["gpt-4", "claude-opus-4", "Opus", "", " opus"] {
+            let e = validate_model(Some(m)).unwrap_err().to_string();
+            assert!(e.contains("opus, sonnet, haiku"), "{e}");
+        }
+        assert_eq!(validate_model(None).unwrap(), None);
+        assert_eq!(validate_model(Some("sonnet")).unwrap().as_deref(), Some("sonnet"));
     }
 
     #[tokio::test]

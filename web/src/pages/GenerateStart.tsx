@@ -3,6 +3,17 @@ import { Loader2, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../api.ts';
 import type { GenerateResult } from '../types.ts';
 
+const MODELS = ['opus', 'sonnet', 'haiku'] as const;
+type GenModel = typeof MODELS[number];
+const MODEL_KEY = 'shipyard.generateModel';
+
+function storedModel(): GenModel {
+  try {
+    const v = localStorage.getItem(MODEL_KEY);
+    return MODELS.find((m) => m === v) ?? 'sonnet';
+  } catch { return 'sonnet'; }
+}
+
 /** Start phase of "new agent / workflow": describe it for the model, or go straight to the blank form. Persists nothing. */
 export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel }: {
   kind: 'agent' | 'workflow'; projectId?: string;
@@ -12,6 +23,7 @@ export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState('');
+  const [model, setModel] = useState<GenModel>(storedModel);
   const abort = useRef<AbortController | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const loading = status === 'loading';
@@ -29,7 +41,7 @@ export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel
     setStatus('loading');
     setError('');
     try {
-      const r = await api<GenerateResult>('POST', '/library/generate', { kind, description: text, projectId }, ctl.signal);
+      const r = await api<GenerateResult>('POST', '/library/generate', { kind, description: text, projectId, model }, ctl.signal);
       if (ctl.signal.aborted) return;
       onGenerated(r);
     } catch (e) {
@@ -56,6 +68,14 @@ export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel
           onChange={(e) => setDescription(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } }} />
         <div className="row">
+          <select aria-label="Model" value={model} disabled={loading}
+            onChange={(e) => {
+              const m = e.target.value as GenModel;
+              setModel(m);
+              try { localStorage.setItem(MODEL_KEY, m); } catch { /* storage unavailable */ }
+            }}>
+            {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
           <button type="button" className="btn light" disabled={!description.trim() || loading} onClick={generate}>
             {loading ? <><Loader2 size={14} className="spin" aria-hidden /> Generating…</> : <><Sparkles size={14} aria-hidden /> Generate</>}
           </button>
