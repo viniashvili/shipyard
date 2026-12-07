@@ -86,11 +86,7 @@ code { background: rgba(255, 255, 255, 0.06); padding: 1px 5px; border-radius: 5
   padding: 14px 10px 10px; min-height: 0; overflow-y: auto;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 12px; font-weight: 650; font-size: 14px; }
-.logo { position: relative; width: 20px; height: 20px; flex: none; }
-.logo i { position: absolute; width: 8px; height: 8px; border-radius: 3px; }
-.logo i:nth-child(1) { background: var(--blue); left: 6px; top: 0; }
-.logo i:nth-child(2) { background: var(--green); left: 0; bottom: 1px; }
-.logo i:nth-child(3) { background: var(--amber); right: 0; bottom: 1px; }
+.logo { flex: none; display: block; }
 
 .side-search {
   display: flex; align-items: center; gap: 9px; width: 100%;
@@ -401,4 +397,6 @@ html.desktop .topbar, html.desktop .sidebar { -webkit-app-region: drag; }
 html.desktop .topbar :is(button, a, select, input, .seg, .badge, .action),
 html.desktop .sidebar :is(button, a, .row) { -webkit-app-region: no-drag; }
 html.desktop .topbar { user-select: none; }
+.drag-strip { display: none; }
+html.desktop .drag-strip { display: block; position: absolute; top: 0; left: 0; right: 0; height: 44px; }
 html.desktop .overlay { background: rgba(0, 0, 0, 0.35); }

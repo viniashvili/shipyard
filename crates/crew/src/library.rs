@@ -1,0 +1,242 @@
+//! Agent and workflow definitions, resolved in layers: built-in < global < project.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, anyhow, bail};
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_yaml::Value;
+
+use crate::frontmatter;
+use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir, slugify};
+use crate::types::{AgentDef, Layer, OutputKind, StageDef, StageType, WorkflowDef};
+
+const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
+
+fn layer_dirs(project_path: Option<&str>) -> Vec<(Layer, PathBuf)> {
+    let mut dirs = vec![(Layer::Builtin, builtin_library()), (Layer::Global, global_library())];
+    if let Some(p) = project_path {
+        dirs.push((Layer::Project, project_orch_dir(p)));
+    }
+    dirs
+}
+
+fn list_files(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return vec![] };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| exts.iter().any(|e| n.ends_with(e))))
+        .collect();
+    files.sort();
+    files
+}
+
+fn stem(p: &Path) -> String {
+    p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string()
+}
+
+fn parse_agent(file: &Path, source: Layer) -> Result<AgentDef> {
+    let (data, body) = frontmatter::parse(&fs::read_to_string(file)?);
+    let get = |k: &str| data.get(Value::String(k.into()));
+    let as_string = |v: Option<&Value>| match v {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::Bool(b)) => Some(b.to_string()),
+        _ => None,
+    };
+    let tools = match get("tools") {
+        Some(Value::Sequence(items)) => items.iter().filter_map(|v| as_string(Some(v))).collect(),
+        Some(Value::String(s)) => s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+        _ => DEFAULT_TOOLS.iter().map(|s| s.to_string()).collect(),
+    };
+    Ok(AgentDef {
+        name: as_string(get("name")).unwrap_or_else(|| stem(file)),
+        description: as_string(get("description")).unwrap_or_default(),
+        model: as_string(get("model")),
+        tools,
+        max_budget_usd: get("maxBudgetUsd").and_then(Value::as_f64),
+        prompt: body.trim().to_string(),
+        source,
+        path: file.display().to_string(),
+        overrides: vec![],
+    })
+}
+
+#[derive(Deserialize, Serialize, Debug)]
+pub struct ParsedWorkflow {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub stages: Vec<StageDef>,
+}
+
+fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+pub fn parse_workflow(raw: &str) -> Result<ParsedWorkflow> {
+    let w: ParsedWorkflow = serde_yaml::from_str(raw).map_err(|e| anyhow!("{e}"))?;
+    if !valid_id(&w.name) {
+        bail!("name must be lowercase letters, digits, dashes");
+    }
+    if w.stages.is_empty() {
+        bail!("a workflow needs at least one stage");
+    }
+    let mut ids = HashSet::new();
+    for s in &w.stages {
+        if !valid_id(&s.id) {
+            bail!("stage id \"{}\" must be lowercase letters, digits, dashes", s.id);
+        }
+        if !ids.insert(s.id.as_str()) {
+            bail!("duplicate stage id \"{}\"", s.id);
+        }
+        if matches!(s.kind, StageType::Agent | StageType::Verify) && s.agent.is_none() {
+            bail!("stage \"{}\" needs an agent", s.id);
+        }
+        if s.max_parallel.is_some_and(|n| !(1..=16).contains(&n)) {
+            bail!("stage \"{}\": maxParallel must be 1–16", s.id);
+        }
+        if s.max_iterations.is_some_and(|n| !(1..=10).contains(&n)) {
+            bail!("stage \"{}\": maxIterations must be 1–10", s.id);
+        }
+    }
+    let has_tasks = w.stages.iter().any(|s| s.output == Some(OutputKind::Tasks));
+    if w.stages.iter().any(|s| s.kind == StageType::Fanout) && !has_tasks {
+        bail!("a fanout stage needs an earlier stage with `output: tasks`");
+    }
+    if let Some(v) = w.stages.iter().position(|s| s.kind == StageType::Verify)
+        && !w.stages[..v].iter().any(|s| s.output == Some(OutputKind::Criteria)) {
+            bail!("a verify stage needs an earlier stage with `output: criteria`");
+        }
+    Ok(w)
+}
+
+pub fn load_agents(project_path: Option<&str>) -> IndexMap<String, AgentDef> {
+    let mut out: IndexMap<String, AgentDef> = IndexMap::new();
+    for (layer, dir) in layer_dirs(project_path) {
+        for file in list_files(&dir.join("agents"), &[".md"]) {
+            match parse_agent(&file, layer) {
+                Ok(mut a) => {
+                    if let Some(prev) = out.get(&a.name) {
+                        a.overrides = prev.overrides.clone();
+                        a.overrides.push(prev.source);
+                    }
+                    out.insert(a.name.clone(), a);
+                }
+                Err(e) => eprintln!("[library] skipping agent {}: {e}", file.display()),
+            }
+        }
+    }
+    out
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct WorkflowLoadError {
+    pub path: String,
+    pub source: Layer,
+    pub error: String,
+}
+
+pub fn load_workflows(project_path: Option<&str>) -> (IndexMap<String, WorkflowDef>, Vec<WorkflowLoadError>) {
+    let mut workflows: IndexMap<String, WorkflowDef> = IndexMap::new();
+    let mut errors = vec![];
+    for (layer, dir) in layer_dirs(project_path) {
+        for file in list_files(&dir.join("workflows"), &[".yaml", ".yml"]) {
+            let Ok(raw) = fs::read_to_string(&file) else { continue };
+            match parse_workflow(&raw) {
+                Ok(w) => {
+                    let overrides = workflows.get(&w.name).map(|p| {
+                        let mut o = p.overrides.clone();
+                        o.push(p.source);
+                        o
+                    });
+                    workflows.insert(
+                        w.name.clone(),
+                        WorkflowDef {
+                            name: w.name,
+                            description: w.description,
+                            stages: w.stages,
+                            source: layer,
+                            path: file.display().to_string(),
+                            overrides: overrides.unwrap_or_default(),
+                            raw,
+                        },
+                    );
+                }
+                Err(e) => errors.push(WorkflowLoadError { path: file.display().to_string(), source: layer, error: e.to_string() }),
+            }
+        }
+    }
+    (workflows, errors)
+}
+
+fn target_dir(layer: Layer, kind: &str, project_path: Option<&str>) -> Result<PathBuf> {
+    let dir = match layer {
+        Layer::Project => project_orch_dir(project_path.ok_or_else(|| anyhow!("project layer needs a project"))?).join(kind),
+        Layer::Global => global_library().join(kind),
+        Layer::Builtin => bail!("built-in definitions are read-only"),
+    };
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    pub max_budget_usd: Option<f64>,
+    pub prompt: String,
+}
+
+pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, tools: Value, max_budget: Option<f64>, prompt: &str) -> String {
+    frontmatter::stringify(
+        vec![
+            ("name", Value::String(name.into())),
+            ("description", Value::String(description.into())),
+            ("model", model.map(|m| Value::String(m.into())).unwrap_or(Value::Null)),
+            ("tools", tools),
+            ("maxBudgetUsd", max_budget.map(|b| Value::Number(b.into())).unwrap_or(Value::Null)),
+        ],
+        prompt,
+    )
+}
+
+pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) -> Result<PathBuf> {
+    let name = slugify(&input.name);
+    let file = target_dir(layer, "agents", project_path)?.join(format!("{name}.md"));
+    let tools = Value::Sequence(input.tools.iter().map(|t| Value::String(t.clone())).collect());
+    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), tools, input.max_budget_usd, &input.prompt))?;
+    Ok(file)
+}
+
+pub fn save_workflow(layer: Layer, raw: &str, project_path: Option<&str>) -> Result<PathBuf> {
+    let w = parse_workflow(raw)?; // readable error on invalid input
+    let file = target_dir(layer, "workflows", project_path)?.join(format!("{}.yaml", w.name));
+    fs::write(&file, if raw.ends_with('\n') { raw.to_string() } else { format!("{raw}\n") })?;
+    Ok(file)
+}
+
+/// Delete from one editable layer; lower layers (if any) become visible again.
+pub fn delete_from_layer(kind: &str, layer: Layer, name: &str, project_path: Option<&str>) -> Result<()> {
+    let dir = target_dir(layer, kind, project_path)?;
+    let exts: &[&str] = if kind == "agents" { &["md"] } else { &["yaml", "yml"] };
+    let mut removed = false;
+    for ext in exts {
+        let f = dir.join(format!("{}.{ext}", slugify(name)));
+        if f.exists() {
+            fs::remove_file(f)?;
+            removed = true;
+        }
+    }
+    if !removed {
+        bail!("{} \"{name}\" not found in {} layer", kind.trim_end_matches('s'), layer.as_str());
+    }
+    Ok(())
+}

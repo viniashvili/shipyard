@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, LogEvent, Project, Run, WorkflowDef } from '../../server/src/types.ts';
+import type { AgentDef, LogEvent, Project, Run, WorkflowDef } from './types.ts';
 
 export type { AgentDef, LogEvent, Project, Run, WorkflowDef };
 export type ProjectRow = Project & { exists: boolean };

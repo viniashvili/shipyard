@@ -102,7 +102,7 @@ export function AddProjectDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <span className="hint">Tip: <code>aorch init</code> inside a folder does the same.</span>
+          <span className="hint">Tip: <code>shipyard init</code> inside a folder does the same.</span>
           <span className="spacer" />
           {needsGit
             ? <button className="btn light" disabled={busy} onClick={() => submit(true)}>Initialise git & add</button>

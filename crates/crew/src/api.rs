@@ -1,0 +1,395 @@
+//! REST API + WebSocket live feed + static UI. Same routes and JSON as the original TypeScript server.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::engine::Engine;
+use crate::error::Coded;
+use crate::export::export_claude_agents;
+use crate::library::{self, AgentInput};
+use crate::paths::web_dist;
+use crate::projects;
+use crate::types::{Layer, Project};
+
+/// Native features only the desktop app can provide (folder picker, opening links).
+pub struct DesktopHooks {
+    pub pick_folder: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    pub open_url: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub engine: Arc<Engine>,
+    pub desktop: Option<Arc<DesktopHooks>>,
+}
+
+pub struct ApiError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        ApiError(e.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let code = self.0.downcast_ref::<Coded>().map(|c| c.code);
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": self.0.to_string(), "code": code }))).into_response()
+    }
+}
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+fn ok() -> ApiResult {
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn to_json<T: serde::Serialize>(v: T) -> ApiResult {
+    Ok(Json(serde_json::to_value(v)?))
+}
+
+#[derive(Deserialize, Default)]
+struct Scope {
+    project: Option<String>,
+    layer: Option<String>,
+}
+
+impl Scope {
+    /// Library endpoints are optionally scoped to a project: ?project=<id>.
+    fn project_path(&self) -> Result<Option<String>, ApiError> {
+        Ok(match &self.project {
+            Some(id) => Some(projects::get_project(id)?.path),
+            None => None,
+        })
+    }
+}
+
+fn editable_layer(v: Option<&str>) -> Result<Layer, ApiError> {
+    match v {
+        Some("global") => Ok(Layer::Global),
+        Some("project") => Ok(Layer::Project),
+        _ => Err(anyhow::anyhow!("layer must be \"global\" or \"project\"").into()),
+    }
+}
+
+fn project_row(p: &Project) -> Value {
+    let mut v = serde_json::to_value(p).unwrap_or_default();
+    v["exists"] = json!(projects::exists(p));
+    v
+}
+
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/projects", get(list_projects).post(add_project))
+        .route("/projects/{id}", delete(remove_project))
+        .route("/projects/{id}/config", get(get_config).put(put_config))
+        .route("/projects/{id}/export-claude", post(export_claude))
+        .route("/library", get(get_library))
+        .route("/library/agents", put(put_agent))
+        .route("/library/agents/{name}", delete(delete_agent))
+        .route("/library/agents/{name}/raw", get(agent_raw))
+        .route("/library/workflows", put(put_workflow))
+        .route("/library/workflows/validate", post(validate_workflow))
+        .route("/library/workflows/{name}", delete(delete_workflow))
+        .route("/runs", get(list_runs).post(create_run))
+        .route("/runs/{id}", get(get_run).delete(delete_run))
+        .route("/runs/{id}/events", get(run_events))
+        .route("/runs/{id}/approve", post(approve))
+        .route("/runs/{id}/reject", post(reject))
+        .route("/runs/{id}/cancel", post(cancel))
+        .route("/runs/{id}/resume", post(resume))
+        .route("/runs/{id}/merge", post(merge))
+        .route("/runs/{id}/diff", get(diff))
+        .route("/runs/{id}/artifacts", get(list_artifacts))
+        .route("/runs/{id}/artifacts/{name}", get(get_artifact))
+        .route("/runs/{id}/logs/{inv}", get(get_log))
+        .route("/pick-folder", post(pick_folder))
+        .route("/open-external", post(open_external));
+
+    let dist = web_dist();
+    let app = Router::new().nest("/api", api).route("/ws", get(ws));
+    let app = if dist.join("index.html").exists() {
+        app.fallback_service(ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))))
+    } else {
+        app.fallback(|| async { "UI not built. Run `npm run build`, or `npm run dev:web` for development." })
+    };
+    app.with_state(state)
+}
+
+// ---------------------------------------------------------------- projects
+
+async fn list_projects() -> ApiResult {
+    Ok(Json(Value::Array(projects::list_projects().iter().map(project_row).collect())))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddProject {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    init_git: bool,
+    name: Option<String>,
+}
+
+async fn add_project(Json(b): Json<AddProject>) -> ApiResult {
+    let (project, created_git) = projects::add_project(&b.path, b.init_git, b.name).await?;
+    Ok(Json(json!({ "project": project, "createdGit": created_git })))
+}
+
+async fn remove_project(UrlPath(id): UrlPath<String>) -> ApiResult {
+    projects::remove_project(&id)?;
+    ok()
+}
+
+async fn get_config(UrlPath(id): UrlPath<String>) -> ApiResult {
+    Ok(Json(json!({ "raw": projects::read_config_raw(&projects::get_project(&id)?) })))
+}
+
+#[derive(Deserialize)]
+struct RawBody {
+    #[serde(default)]
+    raw: String,
+}
+
+async fn put_config(UrlPath(id): UrlPath<String>, Json(b): Json<RawBody>) -> ApiResult {
+    projects::save_config_raw(&projects::get_project(&id)?, &b.raw)?;
+    ok()
+}
+
+#[derive(Deserialize, Default)]
+struct ExportBody {
+    #[serde(default)]
+    overwrite: bool,
+}
+
+async fn export_claude(UrlPath(id): UrlPath<String>, body: Option<Json<ExportBody>>) -> ApiResult {
+    let overwrite = body.map(|b| b.overwrite).unwrap_or(false);
+    to_json(export_claude_agents(&projects::get_project(&id)?, overwrite)?)
+}
+
+// ---------------------------------------------------------------- library
+
+async fn get_library(Query(q): Query<Scope>) -> ApiResult {
+    let p = q.project_path()?;
+    let (workflows, errors) = library::load_workflows(p.as_deref());
+    Ok(Json(json!({
+        "agents": library::load_agents(p.as_deref()).into_values().collect::<Vec<_>>(),
+        "workflows": workflows.into_values().collect::<Vec<_>>(),
+        "errors": errors,
+    })))
+}
+
+#[derive(Deserialize)]
+struct AgentBody {
+    layer: Option<String>,
+    agent: AgentInput,
+}
+
+async fn put_agent(Query(q): Query<Scope>, Json(b): Json<AgentBody>) -> ApiResult {
+    let layer = editable_layer(b.layer.as_deref())?;
+    if b.agent.name.trim().is_empty() || b.agent.prompt.trim().is_empty() {
+        return Err(anyhow::anyhow!("agent needs a name and a prompt").into());
+    }
+    let p = if layer == Layer::Project { q.project_path()? } else { None };
+    Ok(Json(json!({ "path": library::save_agent(layer, &b.agent, p.as_deref())? })))
+}
+
+async fn delete_agent(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> ApiResult {
+    let layer = editable_layer(q.layer.as_deref())?;
+    let p = if layer == Layer::Project { q.project_path()? } else { None };
+    library::delete_from_layer("agents", layer, &name, p.as_deref())?;
+    ok()
+}
+
+async fn agent_raw(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> ApiResult {
+    let agents = library::load_agents(q.project_path()?.as_deref());
+    let a = agents.get(&name).ok_or_else(|| anyhow::anyhow!("not found"))?;
+    let tools = serde_yaml::Value::Sequence(a.tools.iter().map(|t| serde_yaml::Value::String(t.clone())).collect());
+    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), tools, a.max_budget_usd, &a.prompt) })))
+}
+
+#[derive(Deserialize)]
+struct WorkflowBody {
+    layer: Option<String>,
+    #[serde(default)]
+    raw: String,
+}
+
+async fn put_workflow(Query(q): Query<Scope>, Json(b): Json<WorkflowBody>) -> ApiResult {
+    let layer = editable_layer(b.layer.as_deref())?;
+    let p = if layer == Layer::Project { q.project_path()? } else { None };
+    Ok(Json(json!({ "path": library::save_workflow(layer, &b.raw, p.as_deref())? })))
+}
+
+async fn validate_workflow(Json(b): Json<RawBody>) -> ApiResult {
+    Ok(Json(match library::parse_workflow(&b.raw) {
+        Ok(w) => json!({ "ok": true, "workflow": w }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }))
+}
+
+async fn delete_workflow(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> ApiResult {
+    let layer = editable_layer(q.layer.as_deref())?;
+    let p = if layer == Layer::Project { q.project_path()? } else { None };
+    library::delete_from_layer("workflows", layer, &name, p.as_deref())?;
+    ok()
+}
+
+// ---------------------------------------------------------------- runs
+
+async fn list_runs(State(s): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
+    to_json(s.engine.store.list(q.project.as_deref()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateRun {
+    project_id: String,
+    #[serde(default)]
+    prompt: String,
+    workflow: Option<String>,
+    model_override: Option<String>,
+}
+
+async fn create_run(State(s): State<AppState>, Json(b): Json<CreateRun>) -> ApiResult {
+    to_json(s.engine.create_run(&b.project_id, &b.prompt, b.workflow, b.model_override).await?)
+}
+
+async fn get_run(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    to_json(s.engine.store.snapshot(&id)?)
+}
+
+async fn delete_run(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    s.engine.delete_run(&id).await?;
+    ok()
+}
+
+async fn run_events(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    to_json(s.engine.store.read_events(&id))
+}
+
+async fn approve(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    s.engine.approve(&id)?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct Feedback {
+    #[serde(default)]
+    feedback: String,
+}
+
+async fn reject(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(b): Json<Feedback>) -> ApiResult {
+    s.engine.reject(&id, &b.feedback)?;
+    ok()
+}
+
+async fn cancel(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    s.engine.cancel(&id)?;
+    ok()
+}
+
+async fn resume(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    s.engine.resume(&id)?;
+    ok()
+}
+
+async fn merge(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    s.engine.merge_run(&id).await?;
+    ok()
+}
+
+async fn diff(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let (stat, patch) = s.engine.run_diff(&id).await?;
+    Ok(Json(json!({ "stat": stat, "patch": patch })))
+}
+
+async fn list_artifacts(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let run = s.engine.store.snapshot(&id)?;
+    let mut items: Vec<Value> = fs::read_dir(&run.artifacts_dir)
+        .map(|d| d.flatten().map(|e| json!({ "name": e.file_name().to_string_lossy(), "size": e.metadata().map(|m| m.len()).unwrap_or(0) })).collect())
+        .unwrap_or_default();
+    items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(Json(Value::Array(items)))
+}
+
+/// Only plain file names: no directories, no traversal.
+fn plain_name(name: &str) -> Result<&str, ApiError> {
+    if Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name) && name != ".." {
+        Ok(name)
+    } else {
+        Err(anyhow::anyhow!("bad path").into())
+    }
+}
+
+fn text(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
+}
+
+async fn get_artifact(State(s): State<AppState>, UrlPath((id, name)): UrlPath<(String, String)>) -> Result<Response, ApiError> {
+    let run = s.engine.store.snapshot(&id)?;
+    Ok(text(fs::read_to_string(Path::new(&run.artifacts_dir).join(plain_name(&name)?))?))
+}
+
+async fn get_log(State(s): State<AppState>, UrlPath((id, inv)): UrlPath<(String, String)>) -> Result<Response, ApiError> {
+    let file = s.engine.store.dir(&id)?.join("logs").join(format!("{}.jsonl", plain_name(&inv)?));
+    Ok(text(fs::read_to_string(file)?))
+}
+
+// ---------------------------------------------------------------- desktop
+
+async fn pick_folder(State(s): State<AppState>) -> ApiResult {
+    let hooks = s.desktop.clone().ok_or_else(|| anyhow::anyhow!("folder picker is only available in the desktop app"))?;
+    let path = tokio::task::spawn_blocking(move || (hooks.pick_folder)()).await?;
+    Ok(Json(json!({ "path": path })))
+}
+
+async fn open_external(State(s): State<AppState>, Json(b): Json<HashMap<String, String>>) -> ApiResult {
+    let hooks = s.desktop.clone().ok_or_else(|| anyhow::anyhow!("only available in the desktop app"))?;
+    let url = b.get("url").cloned().unwrap_or_default();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(anyhow::anyhow!("only http(s) links can be opened").into());
+    }
+    (hooks.open_url)(&url);
+    ok()
+}
+
+// ---------------------------------------------------------------- live feed
+
+async fn ws(State(s): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| feed(socket, s))
+}
+
+async fn feed(mut socket: WebSocket, s: AppState) {
+    let mut rx = s.engine.store.events.subscribe();
+    loop {
+        tokio::select! {
+            msg = rx.recv() => match msg {
+                Ok(text) => {
+                    if socket.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            },
+        }
+    }
+}

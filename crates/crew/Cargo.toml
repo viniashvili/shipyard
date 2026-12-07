@@ -1,0 +1,24 @@
+[package]
+name = "crew"
+description = "Shipyard core: agent library, pipeline engine, git worktrees, HTTP/WebSocket API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs"] }
+serde_yaml = "0.9"
+indexmap = { version = "2", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rand = "0.9"
+sha1_smol = "1"
+dirs = "6"
+tokio-util = "0.7"
+futures-util = "0.3"
+parking_lot = "0.12"
+libc = "0.2"

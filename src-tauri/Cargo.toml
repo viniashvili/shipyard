@@ -1,0 +1,16 @@
+[package]
+name = "shipyard-desktop"
+description = "Shipyard desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+crew.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"

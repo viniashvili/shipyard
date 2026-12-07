@@ -1,0 +1,46 @@
+//! Bind first, then load state: a second instance fails before it touches run files.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use tokio::net::TcpListener;
+
+use crate::api::{self, AppState, DesktopHooks};
+use crate::engine::Engine;
+use crate::paths::{ensure_dir, orch_home};
+use crate::store::Store;
+
+pub const HOST: &str = "127.0.0.1";
+
+pub fn default_port() -> u16 {
+    std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4317)
+}
+
+/// Start the HTTP + WebSocket server on 127.0.0.1:`port` in the background.
+/// Fails with an `io::ErrorKind::AddrInUse` error (and no side effects) if the port is taken.
+pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<Engine>> {
+    ensure_dir(orch_home())?;
+    let listener = TcpListener::bind((HOST, port)).await?;
+    let store = Arc::new(Store::new());
+    store.load();
+    let engine = Engine::new(store);
+    let app = api::router(AppState { engine: engine.clone(), desktop });
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            eprintln!("server stopped: {e}");
+        }
+    });
+    Ok(engine)
+}
+
+/// True if an Shipyard server already answers on this port.
+pub async fn is_running(port: u16) -> bool {
+    let Ok(mut stream) = tokio::net::TcpStream::connect((HOST, port)).await else { return false };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let req = format!("GET /api/projects HTTP/1.1\r\nHost: {HOST}:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).await.is_err() {
+        return false;
+    }
+    let mut buf = vec![0u8; 64];
+    matches!(tokio::time::timeout(std::time::Duration::from_millis(1500), stream.read(&mut buf)).await, Ok(Ok(n)) if String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"))
+}

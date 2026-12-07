@@ -1,4 +1,4 @@
-# Agent Crew
+# Shipyard
 
 A local web platform for running a team of role-based AI agents (lead, product manager,
 designer, architect, backend/frontend engineers, integrator, tester, reviewer) on **any
@@ -7,48 +7,49 @@ pipeline, runs independent work in parallel, verifies every acceptance criterion
 evidence, and leaves the result on a git branch for you to merge.
 
 Agents are powered by Claude Code in headless mode, so they use your existing Claude login.
+The backend (engine, API, CLI, desktop shell) is Rust; the UI is React.
 The full requirements are in [SPEC.md](SPEC.md).
 
-## Setup (once)
+## Install
+
+1. Open `Shipyard_<version>_aarch64.dmg` and drag **Shipyard** to Applications.
+2. First launch: **right-click → Open** (the app is ad-hoc signed, not notarized).
+3. Optional, for the terminal: **Shipyard menu → Install Command Line Tool…** puts `shipyard`
+   in `/usr/local/bin` (asks for your password once).
+
+Nothing else to install — the app contains the server, the UI and the CLI. You only need git and
+the `claude` CLI logged in, since agents run on Claude Code.
+
+The app and `shipyard` share data (`~/.agents-orchestrator`) and the same server on port 4317: whichever
+starts first serves, the other attaches. Quitting the app stops its agents; their runs can be resumed.
+
+## Build from source
+
+Requires Rust (`rustup`) and Node 20+ (Node is only used to build the UI).
 
 ```bash
-cd ~/Desktop/agents-orchestrator
 npm install
-npm link              # puts the `aorch` command on your PATH
-aorch start           # builds the UI on first start, serves http://127.0.0.1:4317
+npm run dist:mac      # → target/release/bundle/dmg/Shipyard_<version>_aarch64.dmg
+npm run app:dev       # run the desktop app from source
+cargo install --path crates/shipyard-cli   # CLI only, without the app
 ```
 
-Requires Node 20+, git, and the `claude` CLI logged in.
-
-## Desktop app (macOS)
-
-```bash
-npm run dist:mac      # → release/Agent Crew-<version>-arm64.dmg
-npm run app:dev       # run the desktop shell from source
-```
-
-Open the `.dmg` and drag **Agent Crew** to Applications. The app runs the same server inside itself
-and shares data with the CLI (`~/.agents-orchestrator`). If `aorch start` is already running it attaches
-to that server instead of starting a second one. Closing the window keeps runs going; quitting stops the
-agents, and their runs can be resumed later.
-
-The build is ad-hoc signed, not notarized, so the first time you open it, **right-click → Open**
-(or allow it in System Settings → Privacy & Security). Distributing it to others requires an Apple
-Developer ID plus notarization (`mac.identity` / `notarize` in the `build` section of `package.json`).
+Distributing to other Macs without the "unidentified developer" prompt requires an Apple Developer ID
+and notarization (`bundle.macOS.signingIdentity` in `src-tauri/tauri.conf.json`).
 
 ## Use it in any project
 
 ```bash
 cd ~/code/my-app
-aorch init                                   # register (offers git init if needed)
-aorch run "Add password reset by email"      # or use the UI
-aorch run "Fix: totals off by one" -w bugfix
-aorch run "Rename the settings page" -w quick --economy   # all agents on Haiku
-aorch status
-aorch open                                   # open the UI
+shipyard init                                   # register (offers git init if needed)
+shipyard run "Add password reset by email"      # or use the UI
+shipyard run "Fix: totals off by one" -w bugfix
+shipyard run "Rename the settings page" -w quick --economy   # all agents on Haiku
+shipyard status
+shipyard open                                   # open the UI
 ```
 
-Or add the folder from the UI's **Overview → Add a project**.
+Or add the folder in the UI: **Projects → +** (the desktop app has a native folder picker).
 
 ## How a run works
 
@@ -84,7 +85,7 @@ Definitions resolve in three layers. A later layer overrides an earlier one by n
 | global | `~/.agents-orchestrator/library/{agents,workflows}/` | all your projects |
 | project | `<project>/.orchestrator/{agents,workflows}/` | that project only |
 
-Edit them in the UI (**Global library**, or a project's **Agents / Workflows** tabs) or as files.
+Edit them in the UI (**Library**, or a project's **Agents / Workflows** tabs) or as files.
 
 **Agent** = Markdown with frontmatter (the same shape as Claude Code subagents):
 
@@ -127,7 +128,7 @@ stages:
 sees, test command, default workflow, per-agent model overrides, run budget (USD), max parallel
 agents, and which Claude Code settings agents load.
 
-**Use the same agents interactively:** `aorch export-claude` (or Settings → Export agents)
+**Use the same agents interactively:** `shipyard export-claude` (or Settings → Export agents)
 writes them to `<project>/.claude/agents/` as Claude Code subagents.
 
 ## Where things are stored
@@ -152,9 +153,9 @@ writes them to `<project>/.claude/agents/` as Claude Code subagents.
 ## Development
 
 ```bash
-npm run dev:server   # API on :4317 with reload
-npm run dev:web      # Vite on :5173, proxies /api and /ws
-npm run typecheck
+cargo run -p shipyard-cli -- serve   # API + UI on :4317
+npm run dev:web               # Vite on :5173 with hot reload, proxies /api and /ws
+cargo clippy --workspace && npm run typecheck
 ```
 
 `ORCH_HOME` relocates all data (useful for testing). `PORT` changes the port.
@@ -164,12 +165,14 @@ npm run typecheck
 
 | Path | What |
 |---|---|
-| `server/src/engine/engine.ts` | pipeline execution: triage, stages, fan-out, verify loop, approvals, cancel/resume, budget |
-| `server/src/claude.ts` | runs one agent via `claude -p --output-format stream-json` |
-| `server/src/schemas.ts` | structured-output schemas that make handoffs checkable |
-| `server/src/library.ts` | layered agent/workflow loading and validation |
-| `server/src/git.ts` | worktrees, commits, merges |
-| `server/src/api.ts` | REST API; `index.ts` adds the WebSocket live feed |
-| `web/src/pages/` | UI: overview, project, run view, library editor |
-| `bin/aorch.js` | CLI |
+| `crates/crew/src/engine.rs` | pipeline execution: triage, stages, fan-out, verify loop, approvals, cancel/resume, budget |
+| `crates/crew/src/claude.rs` | runs one agent via `claude -p --output-format stream-json` |
+| `crates/crew/src/schemas.rs` | structured-output schemas that make handoffs checkable |
+| `crates/crew/src/library.rs` | layered agent/workflow loading and validation |
+| `crates/crew/src/git.rs` | worktrees, commits, merges |
+| `crates/crew/src/api.rs` | REST API + WebSocket live feed + static UI (axum) |
+| `crates/crew/src/types.rs` | data model; `web/src/types.ts` mirrors it for the UI |
+| `crates/shipyard-cli/` | CLI (`shipyard`), including `shipyard serve` |
+| `src-tauri/` | desktop app (Tauri) embedding the server |
+| `web/src/pages/` | UI: board, project, run view, library editor |
 | `library/` | built-in agents and workflows |

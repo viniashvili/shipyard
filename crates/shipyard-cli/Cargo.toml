@@ -1,0 +1,19 @@
+[package]
+name = "shipyard-cli"
+description = "Shipyard command line: run the server and drive pipelines from any project folder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "shipyard"
+path = "src/main.rs"
+
+[dependencies]
+crew.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+ureq = { version = "2", features = ["json"] }
+libc = "0.2"

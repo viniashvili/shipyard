@@ -1,4 +1,4 @@
-# Agent Crew — Build Spec
+# Shipyard — Build Spec
 
 This is the prompt/spec the platform was built from. It is the source of truth for
 what the system must do; every requirement has an ID so nothing is silently dropped.
@@ -24,10 +24,10 @@ review. It must work for **any** project on disk, not one hard-wired repo.
 |---|---|---|
 | Agent runtime (LLM + file/bash tools loop) | Claude Code headless (`claude -p --output-format stream-json`) | Full coding agent, uses the user's existing login, structured output via `--json-schema` |
 | Isolation for parallel agents | `git worktree` | Each agent edits its own checkout/branch; merges are explicit |
-| Server | Node + Express + `ws` | Small, well known |
-| UI | React + Vite | Standard |
-| Markdown / YAML | `marked`, `yaml` | Rendering artifacts, parsing agent/workflow files |
-| Validation | `zod` | Workflow + structured output validation |
+| Server, engine, CLI | Rust: tokio + axum, clap | Single native binary, low idle footprint |
+| Desktop app | Tauri | Native window using the system WebView; ~6 MB download |
+| UI | React + Vite | Standard; rendered in the browser or the Tauri WebView |
+| Markdown / YAML | `marked`, `serde_yaml` | Rendering artifacts, parsing agent/workflow files |
 
 ## Requirements
 
@@ -35,12 +35,12 @@ review. It must work for **any** project on disk, not one hard-wired repo.
 - R1.1 Agents and workflows resolve in three layers, later overriding earlier by name:
   **built-in** (shipped in `library/`) → **global** (`~/.agents-orchestrator/library/`) →
   **project** (`<project>/.orchestrator/{agents,workflows}/`).
-- R1.2 Any directory can be registered as a project (`aorch init` or "Add project" in UI).
+- R1.2 Any directory can be registered as a project (`shipyard init` or "Add project" in UI).
   Non-git directories are offered `git init`.
 - R1.3 Per-project config `<project>/.orchestrator/config.yaml`: context notes, test
   command, default workflow, model overrides, budget cap, max parallel agents.
 - R1.4 UI can copy any agent/workflow into the global or project layer and edit it there.
-- R1.5 `aorch export-claude` writes the resolved agents to `<project>/.claude/agents/`
+- R1.5 `shipyard export-claude` writes the resolved agents to `<project>/.claude/agents/`
   so the same roles work interactively in Claude Code.
 
 ### R2 Agent definitions
@@ -85,7 +85,7 @@ review. It must work for **any** project on disk, not one hard-wired repo.
 - R5.4 Global cap on concurrently running agents.
 
 ### R6 Runs, control and visibility
-- R6.1 Start a run from UI or CLI (`aorch run "…"`). Optional "economy" model override.
+- R6.1 Start a run from UI or CLI (`shipyard run "…"`). Optional "economy" model override.
 - R6.2 Live streaming of agent activity (text + tool calls) to the UI over WebSocket.
 - R6.3 Approval gates: run pauses in `awaiting_approval`; Approve continues, Reject
   re-runs that stage with your feedback.
@@ -118,7 +118,7 @@ review. It must work for **any** project on disk, not one hard-wired repo.
 ```
 
 ## Acceptance checks for the platform itself
-- A1 `npm run build` succeeds; `aorch start` serves the UI on 127.0.0.1.
+- A1 `npm run build` succeeds; `shipyard start` serves the UI on 127.0.0.1.
 - A2 Registering a fresh directory and running `quick` on it in economy mode
   produces a branch with the change, all criteria verified, status `completed`.
 - A3 The `feature` workflow fans out ≥2 tasks in parallel worktrees and merges them.

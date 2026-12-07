@@ -1,0 +1,16 @@
+//! Shipyard core: role-based AI agent pipelines on any git project.
+
+pub mod api;
+pub mod claude;
+pub mod engine;
+pub mod error;
+pub mod export;
+pub mod frontmatter;
+pub mod git;
+pub mod library;
+pub mod paths;
+pub mod projects;
+pub mod schemas;
+pub mod server;
+pub mod store;
+pub mod types;

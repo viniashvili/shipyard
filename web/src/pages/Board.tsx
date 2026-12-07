@@ -6,6 +6,7 @@ import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { NewTaskButton, Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
+import { Logo } from '../Logo.tsx';
 
 const COLUMNS = [
   { id: 'working', label: 'Working', color: 'var(--blue)' },
@@ -30,14 +31,14 @@ function Welcome() {
   const ui = useUi();
   return (
     <div className="empty">
-      <span className="logo" style={{ width: 34, height: 34, transform: 'scale(1.6)' }} aria-hidden><i /><i /><i /></span>
+      <Logo size={64} />
       <h2>Add a project to get started</h2>
       <p className="muted" style={{ maxWidth: 460, margin: 0 }}>
         Point it at any folder. A lead agent triages each task, a product manager writes acceptance criteria, engineers build
         in parallel worktrees, and a tester verifies everything before you merge.
       </p>
       <button className="btn light" onClick={ui.addProject}>Add project</button>
-      <p className="hint">or run <code>aorch init</code> inside the folder</p>
+      <p className="hint">or run <code>shipyard init</code> inside the folder</p>
     </div>
   );
 }

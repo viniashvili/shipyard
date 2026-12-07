@@ -11,6 +11,7 @@ import { LibraryPage } from './pages/Library.tsx';
 import { NewTaskDialog, AddProjectDialog } from './pages/Dialogs.tsx';
 import { Palette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
+import { Logo } from './Logo.tsx';
 
 export function App() {
   const path = usePath();
@@ -80,9 +81,10 @@ function Sidebar({ section, id, connected }: { section?: string; id?: string; co
 
   return (
     <aside className="sidebar">
+      <div className="drag-strip" data-tauri-drag-region />
       <Link to="/" className="brand">
-        <span className="logo" aria-hidden><i /><i /><i /></span>
-        Agent Crew
+        <Logo />
+        Shipyard
       </Link>
       <button className="side-search" onClick={ui.openPalette}>
         <Search size={15} /> Search <span className="kbd">⌘K</span>
@@ -136,12 +138,12 @@ function Sidebar({ section, id, connected }: { section?: string; id?: string; co
 export function Topbar({ icon, title, sub, actions }: { icon?: ReactNode; title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
   const ui = useUi();
   return (
-    <header className="topbar">
+    <header className="topbar" data-tauri-drag-region>
       <button className="icon-btn menu-btn" onClick={(e) => { e.stopPropagation(); ui.toggleNav(); }} aria-label="Menu"><Menu size={17} /></button>
-      <div className="topbar-title">
+      <div className="topbar-title" data-tauri-drag-region>
         {icon}
-        <h1>{title}</h1>
-        {sub && <span className="sub">{sub}</span>}
+        <h1 data-tauri-drag-region>{title}</h1>
+        {sub && <span className="sub" data-tauri-drag-region>{sub}</span>}
       </div>
       <div className="topbar-actions">{actions}</div>
     </header>

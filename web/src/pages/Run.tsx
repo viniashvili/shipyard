@@ -6,7 +6,7 @@ import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
-import type { StageDef, StageState, Task } from '../../../server/src/types.ts';
+import type { StageDef, StageState, Task } from '../types.ts';
 
 type DetailTab = 'changes' | 'artifacts' | 'calls' | 'log';
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');

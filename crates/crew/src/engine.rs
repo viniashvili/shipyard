@@ -1,0 +1,1255 @@
+//! Pipeline execution: triage, stages, parallel fan-out in worktrees, verify/fix loop,
+//! approvals, cancel/resume and budget.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow, bail};
+use indexmap::IndexMap;
+use parking_lot::Mutex;
+use serde_json::Value;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
+use crate::git::{self, MergeResult};
+use crate::library::{load_agents, load_workflows};
+use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
+use crate::projects::{get_project, load_config};
+use crate::schemas;
+use crate::store::{SharedRun, Store};
+use crate::types::*;
+
+/// Ends a run outright (cancel, budget, broken setup) rather than failing one stage.
+#[derive(Debug)]
+pub struct StopRun(pub String);
+
+impl fmt::Display for StopRun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StopRun {}
+
+struct Ctx {
+    run_id: String,
+    run: SharedRun,
+    project: Project,
+    config: ProjectConfig,
+    agents: IndexMap<String, AgentDef>,
+    workflows: IndexMap<String, WorkflowDef>,
+    slots: Arc<Semaphore>,
+    token: CancellationToken,
+}
+
+struct InvokeOpts {
+    agent: String,
+    stage_id: String,
+    task_id: Option<String>,
+    label: String,
+    cwd: PathBuf,
+    prompt: String,
+    schema: Option<Value>,
+}
+
+pub struct Engine {
+    pub store: Arc<Store>,
+    /// Caps agents across all runs on this machine.
+    global_slots: Arc<Semaphore>,
+    active: Mutex<HashSet<String>>,
+    tokens: Mutex<HashMap<String, CancellationToken>>,
+    /// Why a run must stop (user cancel, budget). Checked before every agent starts.
+    stop_reason: Mutex<HashMap<String, (RunStatus, String)>>,
+    last_activity_save: Mutex<HashMap<String, Instant>>,
+}
+
+fn stage_mut<'a>(r: &'a mut Run, id: &str) -> &'a mut StageState {
+    r.stages.iter_mut().find(|s| s.id == id).expect("stage exists")
+}
+
+fn task_mut<'a>(r: &'a mut Run, id: &str) -> &'a mut Task {
+    r.tasks.iter_mut().find(|t| t.id == id).expect("task exists")
+}
+
+fn summary_of(structured: &Option<Value>) -> Option<String> {
+    structured.as_ref()?.get("summary")?.as_str().filter(|s| !s.is_empty()).map(String::from)
+}
+
+impl Engine {
+    pub fn new(store: Arc<Store>) -> Arc<Self> {
+        let max: usize = std::env::var("ORCH_MAX_AGENTS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+        Arc::new(Self {
+            store,
+            global_slots: Arc::new(Semaphore::new(max.max(1))),
+            active: Mutex::new(HashSet::new()),
+            tokens: Mutex::new(HashMap::new()),
+            stop_reason: Mutex::new(HashMap::new()),
+            last_activity_save: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Mutate a run and persist + broadcast the result.
+    fn update<R>(&self, run: &SharedRun, f: impl FnOnce(&mut Run) -> R) -> R {
+        let mut guard = run.lock();
+        let out = f(&mut guard);
+        let _ = self.store.save(&mut guard);
+        out
+    }
+
+    fn info(&self, run_id: &str, text: impl Into<String>) {
+        self.store.log(run_id, None, LogKind::Info, text);
+    }
+
+    fn stop_run(&self, run_id: &str, status: RunStatus, message: &str) {
+        self.stop_reason.lock().insert(run_id.to_string(), (status, message.to_string()));
+        if let Some(t) = self.tokens.lock().get(run_id) {
+            t.cancel();
+        }
+    }
+
+    pub fn spawn_execute(self: &Arc<Self>, run_id: String) {
+        let engine = self.clone();
+        tokio::spawn(async move { engine.execute(run_id).await });
+    }
+
+    // ------------------------------------------------------------ public API
+
+    pub async fn create_run(self: &Arc<Self>, project_id: &str, prompt: &str, workflow: Option<String>, model_override: Option<String>) -> Result<Run> {
+        let project = get_project(project_id)?;
+        let config = load_config(&project);
+        let requested = workflow.filter(|w| !w.is_empty()).or(config.default_workflow.clone()).unwrap_or_else(|| "auto".into());
+        if requested != "auto" && !load_workflows(Some(&project.path)).0.contains_key(&requested) {
+            bail!("unknown workflow \"{requested}\"");
+        }
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            bail!("prompt is empty");
+        }
+
+        let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S");
+        let id = format!("{stamp}-{:04x}", rand::random::<u16>());
+        let dir = project_runs_dir(&project.path).join(&id);
+        let artifacts = dir.join("artifacts");
+        ensure_dir(&artifacts)?;
+        let repo = Path::new(&project.path);
+        let branch = format!("orch/{id}/main");
+        let worktree = worktrees_root().join(&project.id).join(&id).join("main");
+        let base_commit = git::head_commit(repo).await?;
+        let base_dirty = git::is_dirty(repo).await?;
+        let run = Run {
+            id: id.clone(),
+            project_id: project.id.clone(),
+            prompt: prompt.to_string(),
+            requested_workflow: requested.clone(),
+            workflow: if requested == "auto" { String::new() } else { requested },
+            status: RunStatus::Queued,
+            created_at: now(),
+            updated_at: now(),
+            base_branch: git::current_branch(repo).await?,
+            base_commit: base_commit.clone(),
+            base_dirty,
+            branch: branch.clone(),
+            worktree: worktree.display().to_string(),
+            artifacts_dir: artifacts.display().to_string(),
+            model_override: model_override.filter(|m| !m.is_empty()),
+            triage: None,
+            stages: vec![],
+            tasks: vec![],
+            criteria: vec![],
+            invocations: vec![],
+            cost_usd: 0.0,
+            error: None,
+            merged: None,
+            activity: None,
+        };
+        git::add_worktree(repo, &worktree, &branch, &base_commit).await?;
+        self.store.create(run.clone(), dir)?;
+        if base_dirty {
+            self.info(
+                &id,
+                format!(
+                    "Note: {} has uncommitted changes; the run starts from the last commit ({}) and does not include them.",
+                    project.path,
+                    &base_commit[..8.min(base_commit.len())]
+                ),
+            );
+        }
+        self.spawn_execute(id);
+        Ok(run)
+    }
+
+    pub fn approve(self: &Arc<Self>, run_id: &str) -> Result<()> {
+        let run = self.store.get(run_id)?;
+        let id = self.update(&run, |r| {
+            let st = r.stages.iter_mut().find(|s| s.status == StageStatus::AwaitingApproval).ok_or_else(|| anyhow!("nothing is waiting for approval"))?;
+            st.status = StageStatus::Done;
+            st.ended_at = Some(now());
+            Ok::<_, anyhow::Error>(st.id.clone())
+        })?;
+        self.info(run_id, format!("Stage \"{id}\" approved."));
+        self.spawn_execute(run_id.to_string());
+        Ok(())
+    }
+
+    pub fn reject(self: &Arc<Self>, run_id: &str, feedback: &str) -> Result<()> {
+        let feedback = feedback.trim();
+        if feedback.is_empty() {
+            bail!("say what should change");
+        }
+        let run = self.store.get(run_id)?;
+        let id = self.update(&run, |r| {
+            let st = r.stages.iter_mut().find(|s| s.status == StageStatus::AwaitingApproval).ok_or_else(|| anyhow!("nothing is waiting for approval"))?;
+            st.feedback.push(feedback.to_string());
+            st.status = StageStatus::Pending;
+            Ok::<_, anyhow::Error>(st.id.clone())
+        })?;
+        self.info(run_id, format!("Stage \"{id}\" sent back with feedback: {feedback}"));
+        self.spawn_execute(run_id.to_string());
+        Ok(())
+    }
+
+    pub fn cancel(&self, run_id: &str) -> Result<()> {
+        let run = self.store.get(run_id)?;
+        if matches!(run.lock().status, RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled) {
+            return Ok(());
+        }
+        self.stop_run(run_id, RunStatus::Cancelled, "cancelled by user");
+        if !self.active.lock().contains(run_id) {
+            self.update(&run, |r| r.status = RunStatus::Cancelled);
+        }
+        self.info(run_id, "Run cancelled.");
+        Ok(())
+    }
+
+    pub fn resume(self: &Arc<Self>, run_id: &str) -> Result<()> {
+        if self.active.lock().contains(run_id) {
+            bail!("run is already executing");
+        }
+        let run = self.store.get(run_id)?;
+        self.update(&run, |r| {
+            if !matches!(r.status, RunStatus::Failed | RunStatus::Interrupted | RunStatus::Cancelled) {
+                bail!("cannot resume a {} run", serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
+            }
+            for s in r.stages.iter_mut().filter(|s| matches!(s.status, StageStatus::Failed | StageStatus::Running)) {
+                s.status = StageStatus::Pending;
+                s.error = None;
+                s.iterations = Some(0);
+            }
+            for t in r.tasks.iter_mut().filter(|t| t.status != TaskStatus::Done) {
+                t.status = TaskStatus::Pending;
+                t.error = None;
+                t.attempts = 0;
+            }
+            r.error = None;
+            Ok(())
+        })?;
+        self.info(run_id, "Resuming run.");
+        self.spawn_execute(run_id.to_string());
+        Ok(())
+    }
+
+    pub async fn merge_run(&self, run_id: &str) -> Result<()> {
+        let snap = self.store.snapshot(run_id)?;
+        let project = get_project(&snap.project_id)?;
+        let repo = Path::new(&project.path);
+        if snap.status != RunStatus::Completed {
+            bail!("only completed runs can be merged — resume or fix it first");
+        }
+        if snap.merged == Some(true) {
+            bail!("already merged");
+        }
+        if git::is_dirty(repo).await? {
+            bail!("{} has uncommitted changes; commit or stash them first", project.path);
+        }
+        let current = git::current_branch(repo).await?;
+        if current != snap.base_branch {
+            bail!("check out \"{}\" in {} first (currently on \"{current}\")", snap.base_branch, project.path);
+        }
+        let first_line = snap.prompt.lines().next().unwrap_or_default();
+        let msg = format!("Merge Shipyard run {}: {}", snap.id, clip(first_line, 60));
+        if let MergeResult::Conflicts(files) = git::merge(repo, &snap.branch, &msg).await? {
+            git::abort_merge(repo).await;
+            bail!("merge conflicts in: {} — merge {} manually", files.join(", "), snap.branch);
+        }
+        let run = self.store.get(run_id)?;
+        self.update(&run, |r| r.merged = Some(true));
+        self.info(run_id, format!("Merged {} into {}.", snap.branch, snap.base_branch));
+        Ok(())
+    }
+
+    pub async fn delete_run(&self, run_id: &str) -> Result<()> {
+        if self.active.lock().contains(run_id) {
+            bail!("cancel the run first");
+        }
+        let snap = self.store.snapshot(run_id)?;
+        let project = get_project(&snap.project_id)?;
+        let repo = Path::new(&project.path);
+        let run_wt = worktrees_root().join(&project.id).join(&snap.id);
+        for t in &snap.tasks {
+            git::remove_worktree(repo, &run_wt.join(format!("t-{}", t.id))).await;
+            git::delete_branch(repo, &format!("orch/{}/t-{}", snap.id, t.id)).await;
+        }
+        git::remove_worktree(repo, Path::new(&snap.worktree)).await;
+        git::delete_branch(repo, &snap.branch).await;
+        let _ = fs::remove_dir_all(&run_wt);
+        let _ = fs::remove_dir_all(self.store.dir(run_id)?);
+        self.store.forget(run_id);
+        Ok(())
+    }
+
+    pub async fn run_diff(&self, run_id: &str) -> Result<(String, String)> {
+        let snap = self.store.snapshot(run_id)?;
+        let project = get_project(&snap.project_id)?;
+        git::diff(Path::new(&project.path), &snap.base_commit, &snap.branch).await
+    }
+
+    // ------------------------------------------------------------ execution
+
+    async fn execute(self: Arc<Self>, run_id: String) {
+        if !self.active.lock().insert(run_id.clone()) {
+            return;
+        }
+        self.stop_reason.lock().remove(&run_id);
+        let token = CancellationToken::new();
+        self.tokens.lock().insert(run_id.clone(), token.clone());
+
+        if let Ok(run) = self.store.get(&run_id) {
+            self.update(&run, |r| {
+                r.status = RunStatus::Running;
+                r.error = None;
+            });
+            if let Err(e) = self.execute_inner(&run_id, run.clone(), token).await {
+                let reason = self.stop_reason.lock().get(&run_id).cloned();
+                let message = reason.as_ref().map(|r| r.1.clone()).unwrap_or_else(|| e.to_string());
+                self.update(&run, |r| {
+                    r.status = reason.map(|r| r.0).unwrap_or(RunStatus::Failed);
+                    r.error = Some(message.clone());
+                    for inv in r.invocations.iter_mut().filter(|i| i.status == InvocationStatus::Running) {
+                        inv.status = InvocationStatus::Cancelled;
+                    }
+                });
+                self.store.log(&run_id, None, LogKind::Error, message);
+            }
+            let mut guard = run.lock();
+            if guard.activity.is_some() {
+                guard.activity = None;
+                let _ = self.store.save(&mut guard);
+            }
+        }
+        self.tokens.lock().remove(&run_id);
+        self.active.lock().remove(&run_id);
+    }
+
+    fn context(&self, run_id: &str, run: SharedRun, token: CancellationToken) -> Result<Ctx> {
+        let project = get_project(&run.lock().project_id).map_err(|e| StopRun(e.to_string()))?;
+        let config = load_config(&project);
+        let slots = Arc::new(Semaphore::new(config.max_parallel_agents.unwrap_or(3).max(1) as usize));
+        Ok(Ctx {
+            run_id: run_id.to_string(),
+            agents: load_agents(Some(&project.path)),
+            workflows: load_workflows(Some(&project.path)).0,
+            run,
+            project,
+            config,
+            slots,
+            token,
+        })
+    }
+
+    async fn execute_inner(self: &Arc<Self>, run_id: &str, run: SharedRun, token: CancellationToken) -> Result<()> {
+        let ctx = Arc::new(self.context(run_id, run, token)?);
+        self.triage(&ctx).await?;
+        let wf_name = ctx.run.lock().workflow.clone();
+        let wf = ctx.workflows.get(&wf_name).cloned().ok_or_else(|| StopRun(format!("workflow \"{wf_name}\" no longer exists")))?;
+        self.update(&ctx.run, |r| sync_stages(r, &wf));
+
+        for def in &wf.stages {
+            let status = ctx.run.lock().stages.iter().find(|s| s.id == def.id).map(|s| s.status);
+            match status {
+                Some(StageStatus::Done | StageStatus::Skipped) => continue,
+                Some(StageStatus::AwaitingApproval) => {
+                    self.update(&ctx.run, |r| r.status = RunStatus::AwaitingApproval);
+                    return Ok(());
+                }
+                _ => {}
+            }
+            self.update(&ctx.run, |r| {
+                let st = stage_mut(r, &def.id);
+                st.status = StageStatus::Running;
+                st.started_at = Some(now());
+                st.error = None;
+            });
+            let kind = serde_json::to_value(def.kind).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+            let agent = def.agent.as_ref().map(|a| format!(": {a}")).unwrap_or_default();
+            self.info(run_id, format!("▶ Stage \"{}\" ({kind}{agent})", def.id));
+
+            let res = match def.kind {
+                StageType::Agent => self.agent_stage(&ctx, def).await,
+                StageType::Fanout => self.fanout_stage(&ctx, def).await,
+                StageType::Verify => self.verify_stage(&ctx, def).await,
+            };
+            if let Err(e) = res {
+                self.update(&ctx.run, |r| {
+                    let st = stage_mut(r, &def.id);
+                    st.status = StageStatus::Failed;
+                    st.ended_at = Some(now());
+                    st.error = Some(e.to_string());
+                });
+                return Err(e);
+            }
+            if def.approval == Some(true) {
+                self.update(&ctx.run, |r| {
+                    stage_mut(r, &def.id).status = StageStatus::AwaitingApproval;
+                    r.status = RunStatus::AwaitingApproval;
+                });
+                self.info(run_id, format!("⏸ Stage \"{}\" is waiting for your approval.", def.id));
+                return Ok(());
+            }
+            self.update(&ctx.run, |r| {
+                let st = stage_mut(r, &def.id);
+                st.status = StageStatus::Done;
+                st.ended_at = Some(now());
+            });
+        }
+
+        let completed = self.update(&ctx.run, |r| {
+            let unmet: Vec<String> = r.criteria.iter().filter(|c| c.status != CriterionStatus::Pass).map(|c| c.id.clone()).collect();
+            if unmet.is_empty() {
+                r.status = RunStatus::Completed;
+                true
+            } else {
+                r.status = RunStatus::Failed;
+                r.error = Some(format!("unverified acceptance criteria: {}", unmet.join(", ")));
+                false
+            }
+        });
+        if completed {
+            let branch = ctx.run.lock().branch.clone();
+            self.info(run_id, format!("✔ Run completed. Review branch {branch} and merge when ready."));
+        }
+        Ok(())
+    }
+
+    async fn triage(self: &Arc<Self>, ctx: &Arc<Ctx>) -> Result<()> {
+        let (requested, prompt, worktree) = {
+            let r = ctx.run.lock();
+            if r.triage.is_some() || (!r.workflow.is_empty() && !r.stages.is_empty()) {
+                return Ok(());
+            }
+            (r.requested_workflow.clone(), r.prompt.clone(), PathBuf::from(&r.worktree))
+        };
+        let candidates: Vec<&WorkflowDef> = if requested == "auto" {
+            ctx.workflows.values().collect()
+        } else {
+            vec![ctx.workflows.get(&requested).ok_or_else(|| StopRun(format!("workflow \"{requested}\" no longer exists")))?]
+        };
+        if candidates.is_empty() {
+            return Err(StopRun("no workflows are defined".into()).into());
+        }
+        let mut optional: Vec<String> = vec![];
+        for s in candidates.iter().flat_map(|w| w.stages.iter()).filter(|s| s.is_optional()) {
+            if !optional.contains(&s.id) {
+                optional.push(s.id.clone());
+            }
+        }
+        if requested != "auto" && optional.is_empty() {
+            self.update(&ctx.run, |r| r.workflow = requested.clone());
+            return Ok(());
+        }
+        if !ctx.agents.contains_key("lead") {
+            let chosen = if requested == "auto" {
+                if ctx.workflows.contains_key("feature") { "feature".to_string() } else { candidates[0].name.clone() }
+            } else {
+                requested.clone()
+            };
+            self.update(&ctx.run, |r| {
+                r.workflow = chosen.clone();
+                r.triage = Some(Triage { workflow: chosen, skip_stages: vec![], reasoning: "no lead agent defined; default workflow used".into() });
+            });
+            return Ok(());
+        }
+
+        let list = candidates
+            .iter()
+            .map(|w| {
+                let stages: Vec<String> = w.stages.iter().map(|s| format!("{}{}", s.id, if s.is_optional() { " (optional)" } else { "" })).collect();
+                format!("- **{}** — {}\n  stages: {}", w.name, w.description, stages.join(" → "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let names: Vec<String> = candidates.iter().map(|w| w.name.clone()).collect();
+        let res = self
+            .invoke(
+                ctx,
+                InvokeOpts {
+                    agent: "lead".into(),
+                    stage_id: "triage".into(),
+                    task_id: None,
+                    label: "Triage request".into(),
+                    cwd: worktree,
+                    schema: Some(schemas::triage(&names, &optional)),
+                    prompt: format!(
+                        "# Request\n{prompt}\n\n# Workflows you can choose from\n{list}\n\nPick the workflow and list the optional stages to skip (only ones marked optional). Return structured output."
+                    ),
+                },
+            )
+            .await?;
+        if !res.ok {
+            return Err(StopRun(format!("triage failed: {}", res.error.unwrap_or_default())).into());
+        }
+        let out = res.structured.unwrap_or(Value::Null);
+        let picked = out.get("workflow").and_then(Value::as_str).unwrap_or_default();
+        let chosen = ctx.workflows.get(picked).unwrap_or(candidates[0]);
+        let allowed: HashSet<&str> = chosen.stages.iter().filter(|s| s.is_optional()).map(|s| s.id.as_str()).collect();
+        let skip: Vec<String> = out
+            .get("skipStages")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).filter(|s| allowed.contains(s)).map(String::from).collect())
+            .unwrap_or_default();
+        let reasoning = out.get("reasoning").and_then(Value::as_str).unwrap_or_default().to_string();
+        let skipping = if skip.is_empty() { String::new() } else { format!(", skipping {}", skip.join(", ")) };
+        self.info(&ctx.run_id, format!("Lead chose workflow \"{}\"{skipping}. {reasoning}", chosen.name));
+        self.update(&ctx.run, |r| {
+            r.workflow = chosen.name.clone();
+            r.triage = Some(Triage { workflow: chosen.name.clone(), skip_stages: skip, reasoning });
+        });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ stages
+
+    async fn agent_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
+        let agent = def.agent.clone().unwrap_or_default();
+        let implementers: Vec<&AgentDef> = ctx.agents.values().filter(|a| a.name != "lead").collect();
+        let schema = match def.output {
+            Some(OutputKind::Criteria) => Some(schemas::criteria()),
+            Some(OutputKind::Tasks) => Some(schemas::tasks(&implementers.iter().map(|a| a.name.clone()).collect::<Vec<_>>())),
+            Some(OutputKind::Verdict) => Some(schemas::verdict()),
+            None => None,
+        };
+        let worktree = PathBuf::from(&ctx.run.lock().worktree);
+
+        let mut problems: Vec<String> = vec![];
+        for attempt in 1..=3 {
+            let mut extra = vec![];
+            if def.output == Some(OutputKind::Tasks) {
+                extra.push(implementer_list(&implementers));
+            }
+            if !problems.is_empty() {
+                extra.push(format!("# Your previous attempt was rejected\nFix these problems:\n{}", bullets(&problems)));
+            }
+            let res = self
+                .invoke(
+                    ctx,
+                    InvokeOpts {
+                        agent: agent.clone(),
+                        stage_id: def.id.clone(),
+                        task_id: None,
+                        label: if attempt > 1 { format!("{} (retry {})", def.id, attempt - 1) } else { def.id.clone() },
+                        cwd: worktree.clone(),
+                        prompt: self.stage_prompt(ctx, Some(def), extra),
+                        schema: schema.clone(),
+                    },
+                )
+                .await?;
+            if !res.ok {
+                bail!("{agent} failed: {}", res.error.unwrap_or_default());
+            }
+            let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
+            problems = self.update(&ctx.run, |r| {
+                let mut p = missing_artifacts(r, def);
+                match def.output {
+                    Some(OutputKind::Criteria) => p.extend(apply_criteria(r, &res.structured)),
+                    Some(OutputKind::Tasks) => p.extend(apply_tasks(r, &ctx.agents, &res.structured)),
+                    Some(OutputKind::Verdict) => apply_verdict(r, &res.structured),
+                    None => {}
+                }
+                stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
+                p
+            });
+            if problems.is_empty() {
+                break;
+            }
+            self.store.log(&ctx.run_id, None, LogKind::Error, format!("Stage \"{}\" output rejected:\n- {}", def.id, problems.join("\n- ")));
+            if attempt == 3 {
+                bail!("stage output still invalid after 3 attempts: {}", problems.join("; "));
+            }
+        }
+        git::commit_all(&worktree, &format!("[orch] {} ({agent})", def.id)).await?;
+        Ok(())
+    }
+
+    async fn fanout_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
+        if ctx.run.lock().tasks.is_empty() {
+            bail!("no tasks to run — an earlier stage must produce `output: tasks`");
+        }
+        let cap = def.max_parallel.or(ctx.config.max_parallel_agents).unwrap_or(3).max(1) as usize;
+        self.update(&ctx.run, |r| {
+            for t in r.tasks.iter_mut().filter(|t| t.status != TaskStatus::Done) {
+                t.status = TaskStatus::Pending;
+            }
+        });
+
+        let merge_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let mut set = JoinSet::new();
+        let mut running = 0usize;
+        loop {
+            let start: Vec<String> = self.update(&ctx.run, |r| {
+                let status: HashMap<String, TaskStatus> = r.tasks.iter().map(|t| (t.id.clone(), t.status)).collect();
+                for t in r.tasks.iter_mut().filter(|t| t.status == TaskStatus::Pending) {
+                    if t.depends_on.iter().any(|d| matches!(status.get(d), Some(TaskStatus::Failed | TaskStatus::Blocked))) {
+                        t.status = TaskStatus::Blocked;
+                        t.error = Some("a dependency failed".into());
+                    }
+                }
+                let status: HashMap<String, TaskStatus> = r.tasks.iter().map(|t| (t.id.clone(), t.status)).collect();
+                let ready: Vec<String> = r
+                    .tasks
+                    .iter()
+                    .filter(|t| t.status == TaskStatus::Pending && t.depends_on.iter().all(|d| status.get(d) == Some(&TaskStatus::Done)))
+                    .map(|t| t.id.clone())
+                    .take(cap.saturating_sub(running))
+                    .collect();
+                for id in &ready {
+                    task_mut(r, id).status = TaskStatus::Running;
+                }
+                ready
+            });
+            for id in start {
+                running += 1;
+                set.spawn(self.clone().run_task(ctx.clone(), id, merge_lock.clone()));
+            }
+            if running == 0 {
+                break;
+            }
+            if set.join_next().await.is_some() {
+                running -= 1;
+            }
+        }
+
+        let bad = self.update(&ctx.run, |r| {
+            let bad: Vec<String> = r
+                .tasks
+                .iter()
+                .filter(|t| t.status != TaskStatus::Done)
+                .map(|t| {
+                    let st = serde_json::to_value(t.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+                    format!("{} ({st}{})", t.id, t.error.as_ref().map(|e| format!(": {e}")).unwrap_or_default())
+                })
+                .collect();
+            stage_mut(r, &def.id).summary = Some(format!("{}/{} tasks merged into {}", r.tasks.len() - bad.len(), r.tasks.len(), r.branch));
+            bad
+        });
+        if !bad.is_empty() {
+            bail!("tasks not completed: {}", bad.join(", "));
+        }
+        Ok(())
+    }
+
+    async fn run_task(self: Arc<Self>, ctx: Arc<Ctx>, task_id: String, merge_lock: Arc<tokio::sync::Mutex<()>>) {
+        let (task, others, run_worktree) = {
+            let r = ctx.run.lock();
+            let task = r.tasks.iter().find(|t| t.id == task_id).cloned().expect("task exists");
+            let others: Vec<Task> = r.tasks.iter().filter(|t| t.id != task_id).cloned().collect();
+            (task, others, PathBuf::from(&r.worktree))
+        };
+        let repo = PathBuf::from(&ctx.project.path);
+        let branch = format!("orch/{}/t-{}", ctx.run_id, task.id);
+        let wt = worktrees_root().join(&ctx.project.id).join(&ctx.run_id).join(format!("t-{}", task.id));
+
+        let outcome: Result<()> = async {
+            git::remove_worktree(&repo, &wt).await;
+            git::delete_branch(&repo, &branch).await;
+            git::add_worktree(&repo, &wt, &branch, &git::head_commit(&run_worktree).await?).await?;
+            self.update(&ctx.run, |r| task_mut(r, &task.id).branch = Some(branch.clone()));
+
+            let mut section = vec![format!("# Your task: {} — {}", task.id, task.title), task.description.clone()];
+            if !task.covers.is_empty() {
+                section.push(format!("Acceptance criteria this task covers: {}", task.covers.join(", ")));
+            }
+            if !task.depends_on.is_empty() {
+                section.push(format!("Already merged into your branch (dependencies): {}", task.depends_on.join(", ")));
+            }
+            if !others.is_empty() {
+                let list: Vec<String> = others.iter().map(|t| format!("- {}: {} ({})", t.id, t.title, t.agent)).collect();
+                section.push(format!("Other tasks owned by other agents — do not do their work or edit their files:\n{}", list.join("\n")));
+            }
+            let section = section.join("\n\n");
+
+            let mut last: Option<AgentResult> = None;
+            loop {
+                let attempt = self.update(&ctx.run, |r| {
+                    let t = task_mut(r, &task.id);
+                    if t.attempts >= 2 {
+                        return None;
+                    }
+                    t.attempts += 1;
+                    Some(t.attempts)
+                });
+                let Some(attempt) = attempt else { break };
+                let mut extra = vec![section.clone()];
+                if attempt > 1
+                    && let Some(err) = last.as_ref().and_then(|r| r.error.clone()) {
+                        extra.push(format!("# Previous attempt failed\n{err}\nContinue from the current state of the worktree."));
+                    }
+                let res = self
+                    .invoke(
+                        &ctx,
+                        InvokeOpts {
+                            agent: task.agent.clone(),
+                            stage_id: "build".into(),
+                            task_id: Some(task.id.clone()),
+                            label: if attempt > 1 { format!("{} (retry)", task.id) } else { task.id.clone() },
+                            cwd: wt.clone(),
+                            prompt: self.stage_prompt(&ctx, None, extra),
+                            schema: None,
+                        },
+                    )
+                    .await?;
+                let stop = res.ok || res.cancelled;
+                last = Some(res);
+                if stop {
+                    break;
+                }
+            }
+            let res = match last {
+                Some(r) if r.ok => r,
+                Some(r) => bail!("{}", r.error.unwrap_or_else(|| "agent failed".into())),
+                None => bail!("agent failed"),
+            };
+            self.update(&ctx.run, |r| task_mut(r, &task.id).summary = Some(clip(&res.text, 2000)));
+            git::commit_all(&wt, &format!("[orch] task {}: {}", task.id, task.title)).await?;
+
+            self.update(&ctx.run, |r| task_mut(r, &task.id).status = TaskStatus::Merging);
+            {
+                let _guard = merge_lock.lock().await;
+                self.merge_task(&ctx, &task, &branch, &run_worktree).await?;
+            }
+            git::remove_worktree(&repo, &wt).await;
+            self.update(&ctx.run, |r| {
+                let t = task_mut(r, &task.id);
+                t.status = TaskStatus::Done;
+                t.error = None;
+            });
+            self.info(&ctx.run_id, format!("✔ Task \"{}\" merged.", task.id));
+            Ok(())
+        }
+        .await;
+
+        if let Err(e) = outcome {
+            let msg = e.to_string();
+            self.update(&ctx.run, |r| {
+                let t = task_mut(r, &task.id);
+                t.status = TaskStatus::Failed;
+                t.error = Some(msg.clone());
+            });
+            self.store.log(&ctx.run_id, None, LogKind::Error, format!("Task \"{}\" failed: {msg}", task.id));
+        }
+    }
+
+    async fn merge_task(self: &Arc<Self>, ctx: &Arc<Ctx>, task: &Task, branch: &str, run_worktree: &Path) -> Result<()> {
+        let conflicts = match git::merge(run_worktree, branch, &format!("[orch] merge task {}", task.id)).await? {
+            MergeResult::Clean => return Ok(()),
+            MergeResult::Conflicts(files) => files,
+        };
+        self.info(&ctx.run_id, format!("Merge conflict for \"{}\" in {} — handing to integrator.", task.id, conflicts.join(", ")));
+        let fixer = if ctx.agents.contains_key("integrator") { "integrator" } else { "engineer" };
+        let res = self
+            .invoke(
+                ctx,
+                InvokeOpts {
+                    agent: fixer.into(),
+                    stage_id: "build".into(),
+                    task_id: Some(task.id.clone()),
+                    label: format!("resolve conflicts: {}", task.id),
+                    cwd: run_worktree.to_path_buf(),
+                    schema: None,
+                    prompt: self.stage_prompt(
+                        ctx,
+                        None,
+                        vec![format!(
+                            "# Resolve merge conflicts\nBranch `{branch}` (task \"{}: {}\") is being merged into this worktree and conflicts in:\n{}\n\nTask description:\n{}\n\nKeep the intent of both sides. Remove every conflict marker. Do not commit — the orchestrator commits the merge.",
+                            task.id,
+                            task.title,
+                            bullets(&conflicts),
+                            task.description
+                        )],
+                    ),
+                },
+            )
+            .await;
+        let markers: Vec<&String> = conflicts
+            .iter()
+            .filter(|f| fs::read_to_string(run_worktree.join(f)).is_ok_and(|s| s.lines().any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> "))))
+            .collect();
+        let failure = match &res {
+            Err(e) => Some(e.to_string()),
+            Ok(r) if !r.ok => Some(r.error.clone().unwrap_or_default()),
+            _ if !markers.is_empty() => Some(format!("markers left in {}", markers.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))),
+            _ => None,
+        };
+        if let Some(why) = failure {
+            git::abort_merge(run_worktree).await;
+            bail!("could not resolve merge conflicts ({why})");
+        }
+        git::commit_all(run_worktree, &format!("[orch] merge task {} (conflicts resolved)", task.id)).await?;
+        Ok(())
+    }
+
+    async fn verify_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
+        if ctx.run.lock().criteria.is_empty() {
+            bail!("no acceptance criteria to verify — an earlier stage must produce `output: criteria`");
+        }
+        let max = def.max_iterations.unwrap_or(3);
+        let worktree = PathBuf::from(&ctx.run.lock().worktree);
+        let checker = def.agent.clone().unwrap_or_default();
+        loop {
+            let (round, ids) = self.update(&ctx.run, |r| {
+                let st = stage_mut(r, &def.id);
+                let round = st.iterations.unwrap_or(0) + 1;
+                st.iterations = Some(round);
+                for c in r.criteria.iter_mut() {
+                    c.status = CriterionStatus::Pending;
+                }
+                (round, r.criteria.iter().map(|c| c.id.clone()).collect::<Vec<_>>().join(", "))
+            });
+            let res = self
+                .invoke(
+                    ctx,
+                    InvokeOpts {
+                        agent: checker.clone(),
+                        stage_id: def.id.clone(),
+                        task_id: None,
+                        label: format!("verify #{round}"),
+                        cwd: worktree.clone(),
+                        schema: Some(schemas::verdict()),
+                        prompt: self.stage_prompt(
+                            ctx,
+                            Some(def),
+                            vec![format!("# Verification round {round} of {max}\nReturn a verdict (pass/fail + evidence) for **every** acceptance criterion: {ids}.")],
+                        ),
+                    },
+                )
+                .await?;
+            if !res.ok {
+                bail!("{checker} failed: {}", res.error.unwrap_or_default());
+            }
+            let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
+            let failing: Vec<Criterion> = self.update(&ctx.run, |r| {
+                apply_verdict(r, &res.structured);
+                stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
+                r.criteria.iter().filter(|c| c.status != CriterionStatus::Pass).cloned().collect()
+            });
+            git::commit_all(&worktree, &format!("[orch] {} #{round}", def.id)).await?;
+            if failing.is_empty() {
+                return Ok(());
+            }
+            if round >= max {
+                bail!("criteria still failing after {max} round(s): {}", failing.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(", "));
+            }
+
+            let fixer = def.fix_agent.clone().unwrap_or_else(|| "engineer".into());
+            let details: Vec<String> = failing.iter().map(|c| format!("## {}: {}\nEvidence: {}", c.id, c.text, c.evidence.as_deref().unwrap_or("(none)"))).collect();
+            let fix = self
+                .invoke(
+                    ctx,
+                    InvokeOpts {
+                        agent: fixer.clone(),
+                        stage_id: def.id.clone(),
+                        task_id: None,
+                        label: format!("fix #{round}"),
+                        cwd: worktree.clone(),
+                        schema: None,
+                        prompt: self.stage_prompt(
+                            ctx,
+                            None,
+                            vec![format!(
+                                "# Fix failed verification (round {round})\nThe tester reported these acceptance criteria as failing:\n\n{}\n\nFix the root causes in the code. Re-run the failing checks yourself before finishing.",
+                                details.join("\n\n")
+                            )],
+                        ),
+                    },
+                )
+                .await?;
+            if !fix.ok {
+                bail!("{fixer} failed while fixing: {}", fix.error.unwrap_or_default());
+            }
+            git::commit_all(&worktree, &format!("[orch] fix #{round} ({fixer})")).await?;
+        }
+    }
+
+    // ------------------------------------------------------------ prompts
+
+    fn stage_prompt(&self, ctx: &Ctx, def: Option<&StageDef>, extra: Vec<String>) -> String {
+        let r = ctx.run.lock();
+        let mut parts = vec![format!("# Request\n{}", r.prompt), format!("# Artifacts from earlier steps (read the ones relevant to you)\n{}", list_artifacts(&r))];
+        if !r.criteria.is_empty() && def.and_then(|d| d.output) != Some(OutputKind::Criteria) {
+            let list: Vec<String> = r.criteria.iter().map(|c| format!("- {}: {}", c.id, c.text)).collect();
+            parts.push(format!("# Acceptance criteria\n{}", list.join("\n")));
+        }
+        if let Some(def) = def {
+            parts.push(format!("# Your step: {}{}", def.id, def.instructions.as_ref().map(|i| format!("\n{i}")).unwrap_or_default()));
+            if let Some(produces) = def.produces.as_ref().filter(|p| !p.is_empty()) {
+                parts.push(format!("# Required outputs\nWrite these files into the artifacts directory ({}):\n{}", r.artifacts_dir, bullets(produces)));
+            }
+            match def.output {
+                Some(OutputKind::Criteria) => parts.push("When done, return the acceptance criteria as structured output. They must match the ones in your spec.".into()),
+                Some(OutputKind::Tasks) => parts.push("When done, return the task breakdown as structured output. Every acceptance criterion must be covered by at least one task.".into()),
+                _ => {}
+            }
+            if let Some(st) = r.stages.iter().find(|s| s.id == def.id).filter(|s| !s.feedback.is_empty()) {
+                parts.push(format!("# Feedback from the human reviewer on your previous version — address all of it\n{}", bullets(&st.feedback)));
+            }
+        }
+        parts.extend(extra);
+        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
+
+    fn system_prompt(&self, ctx: &Ctx, agent: &AgentDef, cwd: &Path) -> String {
+        let artifacts = ctx.run.lock().artifacts_dir.clone();
+        let mut lines = vec![
+            agent.prompt.clone(),
+            "# Orchestration context".into(),
+            format!("You are the \"{}\" agent in an automated multi-agent pipeline. No human is available during your step: do not ask questions — make reasonable assumptions and write them down.", agent.name),
+            format!("- Your working directory is a git worktree of the project: {}", cwd.display()),
+            format!("- Shared artifacts directory (specs, designs, reports from other agents): {artifacts}. Write documents you are asked for there, with exactly the requested file names."),
+            "- Do not run git commands that change history or branches (commit, merge, rebase, checkout, reset, stash, push). The orchestrator commits your work when you finish.".into(),
+        ];
+        if let Some(cmd) = ctx.config.test_command.as_ref().filter(|c| !c.trim().is_empty()) {
+            lines.push(format!("- Test command for this project: `{cmd}`"));
+        }
+        if let Some(notes) = ctx.config.context.as_ref().map(|c| c.trim()).filter(|c| !c.is_empty()) {
+            lines.push(format!("\n# Project notes\n{notes}"));
+        }
+        lines.join("\n")
+    }
+
+    // ------------------------------------------------------------ invocation
+
+    fn note_activity(&self, run: &SharedRun, text: String) {
+        let mut guard = run.lock();
+        guard.activity = Some(clip(&text, 120));
+        let mut last = self.last_activity_save.lock();
+        let due = last.get(&guard.id).is_none_or(|t| t.elapsed() > Duration::from_secs(2));
+        if due {
+            last.insert(guard.id.clone(), Instant::now());
+            let _ = self.store.save(&mut guard);
+        }
+    }
+
+    async fn invoke(self: &Arc<Self>, ctx: &Arc<Ctx>, o: InvokeOpts) -> Result<AgentResult> {
+        let agent = ctx.agents.get(&o.agent).cloned().ok_or_else(|| anyhow!("agent \"{}\" is not defined", o.agent))?;
+        if let Some((_, msg)) = self.stop_reason.lock().get(&ctx.run_id).cloned() {
+            return Err(StopRun(msg).into());
+        }
+        let model = ctx
+            .run
+            .lock()
+            .model_override
+            .clone()
+            .or_else(|| ctx.config.models.as_ref().and_then(|m| m.get(&agent.name).cloned()))
+            .or_else(|| agent.model.clone())
+            .unwrap_or_else(|| "sonnet".into());
+
+        let run_permit = ctx.slots.clone().acquire_owned().await?;
+        let global_permit = self.global_slots.clone().acquire_owned().await?;
+        let cancel = ctx.token.child_token();
+        if self.stop_reason.lock().contains_key(&ctx.run_id) {
+            cancel.cancel();
+        }
+
+        let inv_id = self.update(&ctx.run, |r| {
+            let id = format!("{}{}-{}", o.stage_id, o.task_id.as_ref().map(|t| format!("-{t}")).unwrap_or_default(), r.invocations.len() + 1);
+            r.invocations.push(Invocation {
+                id: id.clone(),
+                agent: agent.name.clone(),
+                model: model.clone(),
+                stage_id: o.stage_id.clone(),
+                task_id: o.task_id.clone(),
+                label: o.label.clone(),
+                status: InvocationStatus::Running,
+                started_at: now(),
+                ended_at: None,
+                cost_usd: None,
+                summary: None,
+                error: None,
+                pid: None,
+            });
+            id
+        });
+        self.store.log(&ctx.run_id, Some(&inv_id), LogKind::Info, format!("{} ({model}) started: {}", agent.name, o.label));
+
+        let on_activity: claude::ActivityFn = {
+            let engine = self.clone();
+            let (run, run_id, inv_id, name) = (ctx.run.clone(), ctx.run_id.clone(), inv_id.clone(), agent.name.clone());
+            Arc::new(move |kind, text: String| {
+                let log_kind = if kind == ActivityKind::Tool { LogKind::Tool } else { LogKind::Text };
+                engine.store.log(&run_id, Some(&inv_id), log_kind, text.clone());
+                if kind == ActivityKind::Tool {
+                    engine.note_activity(&run, format!("{name} · {text}"));
+                }
+            })
+        };
+        let on_spawn = {
+            let engine = self.clone();
+            let (run, inv_id) = (ctx.run.clone(), inv_id.clone());
+            Arc::new(move |pid: u32| {
+                engine.update(&run, |r| {
+                    if let Some(inv) = r.invocations.iter_mut().find(|i| i.id == inv_id) {
+                        inv.pid = Some(pid);
+                    }
+                });
+            })
+        };
+        let artifacts = PathBuf::from(&ctx.run.lock().artifacts_dir);
+        let res = claude::run_agent(AgentCall {
+            system_prompt: self.system_prompt(ctx, &agent, &o.cwd),
+            cwd: o.cwd,
+            prompt: o.prompt,
+            model,
+            tools: agent.tools.clone(),
+            add_dirs: vec![artifacts],
+            json_schema: o.schema,
+            max_budget_usd: agent.max_budget_usd,
+            setting_sources: ctx.config.setting_sources.clone().unwrap_or_else(|| "project".into()),
+            permission_mode: ctx.config.permission_mode.clone().unwrap_or_else(|| "acceptEdits".into()),
+            log_file: self.store.dir(&ctx.run_id)?.join("logs").join(format!("{inv_id}.jsonl")),
+            cancel,
+            on_activity,
+            on_spawn,
+        })
+        .await;
+        drop(global_permit);
+        drop(run_permit);
+
+        let cost = self.update(&ctx.run, |r| {
+            if let Some(inv) = r.invocations.iter_mut().find(|i| i.id == inv_id) {
+                inv.pid = None;
+                inv.status = if res.cancelled {
+                    InvocationStatus::Cancelled
+                } else if res.ok {
+                    InvocationStatus::Done
+                } else {
+                    InvocationStatus::Failed
+                };
+                inv.ended_at = Some(now());
+                inv.cost_usd = Some(res.cost_usd);
+                inv.summary = Some(clip(&res.text, 2000));
+                inv.error = res.error.clone();
+            }
+            r.cost_usd += res.cost_usd;
+            r.cost_usd
+        });
+        let (kind, text) = if res.ok {
+            (LogKind::Result, format!("{} finished (${:.3})", agent.name, res.cost_usd))
+        } else {
+            (LogKind::Error, format!("{} failed: {}", agent.name, res.error.clone().unwrap_or_default()))
+        };
+        self.store.log(&ctx.run_id, Some(&inv_id), kind, text);
+
+        if let Some(budget) = ctx.config.budget_usd.filter(|b| *b > 0.0)
+            && cost > budget && !self.stop_reason.lock().contains_key(&ctx.run_id) {
+                self.stop_run(
+                    &ctx.run_id,
+                    RunStatus::Failed,
+                    &format!("budget of ${budget} exceeded (${cost:.2} spent) — raise budgetUsd in config.yaml and resume"),
+                );
+            }
+        if let Some((_, msg)) = self.stop_reason.lock().get(&ctx.run_id).cloned() {
+            return Err(StopRun(msg).into());
+        }
+        Ok(res)
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn sync_stages(r: &mut Run, wf: &WorkflowDef) {
+    let skip: HashSet<String> = r.triage.as_ref().map(|t| t.skip_stages.iter().cloned().collect()).unwrap_or_default();
+    let previous = std::mem::take(&mut r.stages);
+    r.stages = wf
+        .stages
+        .iter()
+        .map(|def| {
+            previous.iter().find(|s| s.id == def.id).cloned().unwrap_or_else(|| StageState {
+                id: def.id.clone(),
+                kind: def.kind,
+                agent: def.agent.clone(),
+                status: if def.is_optional() && skip.contains(&def.id) { StageStatus::Skipped } else { StageStatus::Pending },
+                started_at: None,
+                ended_at: None,
+                error: None,
+                feedback: vec![],
+                iterations: None,
+                summary: None,
+            })
+        })
+        .collect();
+}
+
+fn bullets(items: &[String]) -> String {
+    items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")
+}
+
+fn implementer_list(agents: &[&AgentDef]) -> String {
+    format!("# Agents you can assign tasks to\n{}", agents.iter().map(|a| format!("- {}: {}", a.name, a.description)).collect::<Vec<_>>().join("\n"))
+}
+
+fn list_artifacts(r: &Run) -> String {
+    let mut files: Vec<String> = fs::read_dir(&r.artifacts_dir)
+        .map(|d| d.flatten().map(|e| e.path().display().to_string()).collect())
+        .unwrap_or_default();
+    files.sort();
+    if files.is_empty() { "(none yet)".into() } else { bullets(&files) }
+}
+
+fn missing_artifacts(r: &Run, def: &StageDef) -> Vec<String> {
+    def.produces
+        .iter()
+        .flatten()
+        .filter(|f| !Path::new(&r.artifacts_dir).join(f).exists())
+        .map(|f| format!("required artifact \"{f}\" was not written to {}", r.artifacts_dir))
+        .collect()
+}
+
+fn apply_criteria(r: &mut Run, out: &Option<Value>) -> Vec<String> {
+    let list = out.as_ref().and_then(|o| o.get("acceptanceCriteria")).and_then(Value::as_array).cloned().unwrap_or_default();
+    if list.is_empty() {
+        return vec!["no acceptance criteria returned".into()];
+    }
+    let mut seen = HashSet::new();
+    let mut problems = vec![];
+    r.criteria = list
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let raw = c.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| format!("AC-{}", i + 1));
+            let mut id = raw.to_uppercase();
+            if !seen.insert(id.clone()) {
+                problems.push(format!("duplicate criterion id {id}"));
+                id = format!("{id}-{}", i + 1);
+                seen.insert(id.clone());
+            }
+            Criterion { id, text: c.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), status: CriterionStatus::Pending, evidence: None, covered_by: vec![] }
+        })
+        .collect();
+    problems
+}
+
+fn task_slug(s: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in s.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || c == '-' {
+            out.push(c);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Value>) -> Vec<String> {
+    let raw = out.as_ref().and_then(|o| o.get("tasks")).and_then(Value::as_array).cloned().unwrap_or_default();
+    if raw.is_empty() {
+        return vec!["no tasks returned".into()];
+    }
+    let str_list = |v: Option<&Value>| -> Vec<String> { v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default() };
+    let mut problems = vec![];
+    let mut ids = HashSet::new();
+    let tasks: Vec<Task> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut id = task_slug(t.get("id").and_then(Value::as_str).unwrap_or_default());
+            if id.is_empty() {
+                id = format!("task-{}", i + 1);
+            }
+            if !ids.insert(id.clone()) {
+                problems.push(format!("duplicate task id \"{id}\""));
+            }
+            let agent = t.get("agent").and_then(Value::as_str).unwrap_or_default().to_string();
+            if !agents.contains_key(&agent) {
+                problems.push(format!("task \"{id}\" uses unknown agent \"{agent}\""));
+            }
+            Task {
+                title: t.get("title").and_then(Value::as_str).map(String::from).unwrap_or_else(|| id.clone()),
+                description: t.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
+                agent: if agent.is_empty() { "engineer".into() } else { agent },
+                depends_on: str_list(t.get("dependsOn")).iter().map(|d| d.to_lowercase()).collect(),
+                covers: str_list(t.get("covers")).iter().map(|c| c.to_uppercase()).collect(),
+                status: TaskStatus::Pending,
+                branch: None,
+                attempts: 0,
+                error: None,
+                summary: None,
+                id,
+            }
+        })
+        .collect();
+    for t in &tasks {
+        for d in &t.depends_on {
+            if !ids.contains(d) {
+                problems.push(format!("task \"{}\" depends on unknown task \"{d}\"", t.id));
+            }
+        }
+        for c in &t.covers {
+            if !r.criteria.iter().any(|x| &x.id == c) {
+                problems.push(format!("task \"{}\" covers unknown criterion \"{c}\"", t.id));
+            }
+        }
+    }
+    // Cycle check (DFS): 1 = visiting, 2 = done.
+    fn visit(id: &str, tasks: &[Task], state: &mut HashMap<String, u8>) -> bool {
+        match state.get(id) {
+            Some(1) => return true,
+            Some(2) => return false,
+            _ => {}
+        }
+        state.insert(id.to_string(), 1);
+        let deps = tasks.iter().find(|t| t.id == id).map(|t| t.depends_on.clone()).unwrap_or_default();
+        let cyclic = deps.iter().any(|d| visit(d, tasks, state));
+        state.insert(id.to_string(), 2);
+        cyclic
+    }
+    let mut state = HashMap::new();
+    if tasks.iter().any(|t| visit(&t.id, &tasks, &mut state)) {
+        problems.push("task dependencies contain a cycle".into());
+    }
+    let uncovered: Vec<String> = r.criteria.iter().filter(|c| !tasks.iter().any(|t| t.covers.contains(&c.id))).map(|c| c.id.clone()).collect();
+    if !uncovered.is_empty() {
+        problems.push(format!("acceptance criteria not covered by any task: {}", uncovered.join(", ")));
+    }
+    if problems.is_empty() {
+        for c in r.criteria.iter_mut() {
+            c.covered_by = tasks.iter().filter(|t| t.covers.contains(&c.id)).map(|t| t.id.clone()).collect();
+        }
+        r.tasks = tasks;
+    }
+    problems
+}
+
+fn apply_verdict(r: &mut Run, out: &Option<Value>) {
+    let verdicts = out.as_ref().and_then(|o| o.get("criteria")).and_then(Value::as_array).cloned().unwrap_or_default();
+    for c in r.criteria.iter_mut() {
+        let v = verdicts.iter().find(|v| v.get("id").and_then(Value::as_str).is_some_and(|id| id.to_uppercase() == c.id));
+        match v {
+            None => {
+                c.status = CriterionStatus::Fail;
+                c.evidence = Some("no verdict returned by the verifier for this criterion".into());
+            }
+            Some(v) => {
+                c.status = if v.get("status").and_then(Value::as_str) == Some("pass") { CriterionStatus::Pass } else { CriterionStatus::Fail };
+                c.evidence = v.get("evidence").and_then(Value::as_str).map(String::from);
+            }
+        }
+    }
+}

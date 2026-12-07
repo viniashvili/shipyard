@@ -1,105 +1,30 @@
 {
-  "name": "agents-orchestrator",
-  "version": "0.1.0",
-  "description": "Local web platform for role-based AI agent pipelines on any project",
+  "name": "shipyard",
+  "version": "0.2.0",
+  "description": "Shipyard web UI (the backend is Rust: see crates/)",
   "type": "module",
   "private": true,
-  "bin": {
-    "aorch": "bin/aorch.js"
-  },
   "scripts": {
     "build": "vite build",
-    "start": "node --import tsx/esm server/src/index.ts",
-    "dev:server": "tsx watch server/src/index.ts",
     "dev:web": "vite",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "app:bundle": "vite build && node electron/build.mjs",
-    "app:dev": "npm run app:bundle && electron .",
-    "dist:mac": "npm run app:bundle && electron-builder --mac dmg --arm64"
-  },
-  "engines": {
-    "node": ">=20"
+    "tauri": "tauri",
+    "app:dev": "tauri dev --no-watch",
+    "dist:mac": "tauri build --bundles dmg"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "@types/express": "^5.0.6",
-    "@types/node": "^26.6.11",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
-    "electron": "^45.6.1",
-    "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2",
-    "express": "^5.3.0",
     "lucide-react": "^1.88.0",
     "marked": "^18.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1",
-    "ws": "^8.23.1",
-    "yaml": "^2.9.1",
-    "zod": "^4.6.7"
+    "vite": "^8.4.1"
   },
-  "main": "dist-electron/main.mjs",
-  "author": "Agent Crew",
-  "build": {
-    "appId": "dev.agentcrew.desktop",
-    "productName": "Agent Crew",
-    "directories": {
-      "output": "release",
-      "buildResources": "build"
-    },
-    "files": [
-      "dist-electron/**",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "library",
-        "to": "library"
-      },
-      {
-        "from": "web/dist",
-        "to": "web/dist"
-      }
-    ],
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
-        }
-      ],
-      "category": "public.app-category.developer-tools",
-      "icon": "build/icon.png",
-      "darkModeSupport": true,
-      "identity": "-",
-      "hardenedRuntime": false
-    },
-    "dmg": {
-      "title": "Agent Crew",
-      "contents": [
-        {
-          "x": 150,
-          "y": 190
-        },
-        {
-          "x": 400,
-          "y": 190,
-          "type": "link",
-          "path": "/Applications"
-        }
-      ],
-      "window": {
-        "width": 550,
-        "height": 380
-      }
-    }
-  }
+  "author": "Shipyard"
 }

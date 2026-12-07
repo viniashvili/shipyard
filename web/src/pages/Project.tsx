@@ -82,7 +82,7 @@ function Settings({ projectId, name, path }: { projectId: string; name: string; 
         <h2>Remove project</h2>
         <p className="hint">Unregisters it here. Files, branches and run history in {path} are left alone.</p>
         <div>
-          <Action kind="danger" confirm={`Remove ${name} from Agent Crew?`} onRun={async () => {
+          <Action kind="danger" confirm={`Remove ${name} from Shipyard?`} onRun={async () => {
             await api('DELETE', `/projects/${projectId}`);
             ui.reloadProjects();
             navigate('/');

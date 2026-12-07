@@ -1,0 +1,262 @@
+//! One headless Claude Code invocation: an agent with a role prompt working in a directory.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, LazyLock};
+
+use parking_lot::Mutex;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
+
+use crate::paths::clip;
+
+pub type ActivityFn = Arc<dyn Fn(ActivityKind, String) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityKind {
+    Text,
+    Tool,
+}
+
+pub struct AgentCall {
+    pub cwd: PathBuf,
+    pub system_prompt: String,
+    pub prompt: String,
+    pub model: String,
+    pub tools: Vec<String>,
+    pub add_dirs: Vec<PathBuf>,
+    pub json_schema: Option<Value>,
+    pub max_budget_usd: Option<f64>,
+    pub setting_sources: String,
+    pub permission_mode: String,
+    pub log_file: PathBuf,
+    pub cancel: CancellationToken,
+    pub on_activity: ActivityFn,
+    pub on_spawn: Arc<dyn Fn(u32) + Send + Sync>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AgentResult {
+    pub ok: bool,
+    pub text: String,
+    pub structured: Option<Value>,
+    pub cost_usd: f64,
+    pub error: Option<String>,
+    pub cancelled: bool,
+}
+
+pub fn claude_bin() -> String {
+    std::env::var("ORCH_CLAUDE_BIN").unwrap_or_else(|_| "claude".into())
+}
+
+/// Live agent processes, so they can be stopped when the server shuts down.
+static CHILDREN: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub fn kill_all_agents() {
+    for pid in CHILDREN.lock().iter() {
+        unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+    }
+}
+
+/// Kill an agent left over from a crashed server, but only if the pid is still a claude agent.
+pub fn reap_orphan(pid: u32) {
+    let Ok(out) = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output() else { return };
+    let cmd = String::from_utf8_lossy(&out.stdout);
+    if cmd.contains(&claude_bin()) && cmd.contains(" -p ") {
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+}
+
+/// "Edit: src/app.ts" — file paths shown relative to the agent's worktree.
+fn describe_tool(name: &str, input: &Value, cwd: &Path) -> String {
+    let cwd_s = cwd.to_string_lossy();
+    for key in ["file_path", "path", "notebook_path"] {
+        if let Some(file) = input.get(key).and_then(Value::as_str) {
+            let shown = match file.strip_prefix(&format!("{cwd_s}/")) {
+                Some(rel) => rel.to_string(),
+                None => Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string()),
+            };
+            return format!("{name}: {shown}");
+        }
+    }
+    let pick = ["command", "pattern", "url", "query", "description"].iter().find_map(|k| input.get(*k)).map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    match pick {
+        Some(text) => {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(&format!("{cwd_s}/"), "");
+            format!("{name}: {}", clip(&text, 200))
+        }
+        None => name.to_string(),
+    }
+}
+
+pub async fn run_agent(call: AgentCall) -> AgentResult {
+    let tools = call.tools.join(",");
+    let mut args: Vec<String> = vec![
+        "-p".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
+        "--model".into(),
+        call.model.clone(),
+        "--append-system-prompt".into(),
+        call.system_prompt.clone(),
+        "--permission-mode".into(),
+        call.permission_mode.clone(),
+        "--setting-sources".into(),
+        call.setting_sources.clone(),
+        "--no-session-persistence".into(),
+        "--tools".into(),
+        tools.clone(),
+        "--allowedTools".into(),
+        tools,
+    ];
+    for d in &call.add_dirs {
+        args.push("--add-dir".into());
+        args.push(d.display().to_string());
+    }
+    if let Some(schema) = &call.json_schema {
+        args.push("--json-schema".into());
+        args.push(schema.to_string());
+    }
+    if let Some(b) = call.max_budget_usd {
+        args.push("--max-budget-usd".into());
+        args.push(b.to_string());
+    }
+
+    if let Some(parent) = call.log_file.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let mut log = tokio::fs::OpenOptions::new().create(true).append(true).open(&call.log_file).await.ok();
+
+    let child = Command::new(claude_bin())
+        .args(&args)
+        .current_dir(&call.cwd)
+        .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return AgentResult { error: Some(format!("could not start {}: {e}", claude_bin())), ..Default::default() },
+    };
+    let pid = child.id().unwrap_or(0);
+    CHILDREN.lock().insert(pid);
+    (call.on_spawn)(pid);
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let prompt = call.prompt.clone();
+        tokio::spawn(async move {
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+        });
+    }
+    let stderr_task = child.stderr.take().map(|mut err| {
+        tokio::spawn(async move {
+            let mut buf = String::new();
+            let _ = err.read_to_string(&mut buf).await;
+            buf
+        })
+    });
+
+    let mut lines = BufReader::new(child.stdout.take().expect("stdout piped")).lines();
+    let mut result: Option<AgentResult> = None;
+    let mut last_text = String::new();
+    let mut cancelled = false;
+
+    loop {
+        tokio::select! {
+            _ = call.cancel.cancelled(), if !cancelled => {
+                cancelled = true;
+                let _ = child.start_kill();
+            }
+            line = lines.next_line() => {
+                let Ok(Some(line)) = line else { break };
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some(f) = log.as_mut() {
+                    let _ = f.write_all(format!("{line}\n").as_bytes()).await;
+                }
+                let Ok(ev) = serde_json::from_str::<Value>(line) else { continue };
+                match ev.get("type").and_then(Value::as_str) {
+                    Some("assistant") if ev.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+                        let blocks = ev.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
+                        for block in blocks {
+                            match block.get("type").and_then(Value::as_str) {
+                                Some("text") => {
+                                    let text = block.get("text").and_then(Value::as_str).unwrap_or_default();
+                                    if !text.trim().is_empty() {
+                                        last_text = text.to_string();
+                                        (call.on_activity)(ActivityKind::Text, clip(text.trim(), 4000));
+                                    }
+                                }
+                                Some("tool_use") => {
+                                    let name = block.get("name").and_then(Value::as_str).unwrap_or_default();
+                                    if name != "StructuredOutput" {
+                                        let input = block.get("input").cloned().unwrap_or(Value::Null);
+                                        (call.on_activity)(ActivityKind::Tool, describe_tool(name, &input, &call.cwd));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some("result") => {
+                        let ok = ev.get("subtype").and_then(Value::as_str) == Some("success") && ev.get("is_error").and_then(Value::as_bool) != Some(true);
+                        let structured = ev.get("structured_output").filter(|v| !v.is_null()).cloned();
+                        let result_text = ev.get("result").and_then(Value::as_str).unwrap_or_default().to_string();
+                        // With structured output the result is the JSON itself; keep the agent's own closing words.
+                        let text = if structured.is_none() && !result_text.is_empty() { result_text.clone() } else { last_text.clone() };
+                        let subtype = ev.get("subtype").and_then(Value::as_str).unwrap_or("error");
+                        result = Some(AgentResult {
+                            ok,
+                            text,
+                            structured,
+                            cost_usd: ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
+                            error: (!ok).then(|| if result_text.is_empty() { subtype.to_string() } else { format!("{subtype}: {}", clip(&result_text, 500)) }),
+                            cancelled: false,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let status = child.wait().await;
+    CHILDREN.lock().remove(&pid);
+    let stderr = match stderr_task {
+        Some(t) => t.await.unwrap_or_default(),
+        None => String::new(),
+    };
+
+    if cancelled || call.cancel.is_cancelled() {
+        return AgentResult { text: last_text, cost_usd: result.map(|r| r.cost_usd).unwrap_or(0.0), error: Some("cancelled".into()), cancelled: true, ..Default::default() };
+    }
+    match result {
+        Some(mut r) => {
+            if r.ok && call.json_schema.is_some() && r.structured.is_none() {
+                r.ok = false;
+                r.error = Some("agent finished without returning the required structured output".into());
+            }
+            r
+        }
+        None => AgentResult {
+            text: last_text,
+            error: Some(format!(
+                "claude exited with code {}: {}",
+                status.ok().and_then(|s| s.code()).map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                clip(stderr.trim(), 1000)
+            )),
+            ..Default::default()
+        },
+    }
+}
