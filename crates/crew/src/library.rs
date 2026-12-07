@@ -451,6 +451,23 @@ mod tests {
     }
 
     #[test]
+    fn project_without_local_definitions_uses_builtins() {
+        let dir = tmp("empty-project");
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::create_dir_all(dir.join(".orchestrator/workflows")).unwrap();
+        let p = dir.to_str().unwrap();
+        let agents = load_agents(Some(p));
+        assert!(!agents.is_empty() && agents.values().all(|a| a.source != Layer::Project));
+        let (wfs, _) = load_workflows(Some(p));
+        assert!(!wfs.is_empty() && wfs.values().all(|w| w.source != Layer::Project));
+        assert!(wfs.contains_key("feature"));
+        assert!(agents.contains_key("lead"));
+        assert_eq!(fs::read_dir(dir.join(".orchestrator/agents")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(dir.join(".orchestrator/workflows")).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn mark_disabled_flags_only_listed_names() {
         let mut m = IndexMap::new();
         m.insert("a".to_string(), fake("a", Layer::Builtin));

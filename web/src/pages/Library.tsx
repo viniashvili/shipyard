@@ -35,8 +35,14 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
   const q = projectId ? `?project=${projectId}` : '';
   const lib = useFetch<Library>(`/library${q}`, [kind]);
   const [selected, setSelected] = useState<string | null>(null);
+  // Project scope: 'new' shows built-in/global suggestions before the blank form.
+  const [template, setTemplate] = useState<AgentDef | WorkflowDef | 'blank' | null>(null);
   const items: (AgentDef | WorkflowDef)[] = kind === 'agents' ? lib.data?.agents ?? [] : lib.data?.workflows ?? [];
   const current = items.find((i) => i.name === selected);
+  const suggestions = items.filter((i) => i.source !== 'project');
+  const choosing = !!projectId && selected === '' && template === null;
+  const startNew = () => { setTemplate(null); setSelected(''); };
+  const pick = (name: string) => { setTemplate(null); setSelected(name); };
 
   useEffect(() => {
     if (selected === null && items.length) setSelected(items[0].name);
@@ -48,12 +54,12 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
         <div className="row">
           <h2>{kind === 'agents' ? 'Agents' : 'Workflows'}</h2>
           <span className="spacer" />
-          <button className="btn small" onClick={() => setSelected('')}><Plus size={13} /> New</button>
+          <button className="btn small" onClick={startNew}><Plus size={13} /> New</button>
         </div>
         <ul className="pick-list">
           {items.map((i) => (
             <li key={i.name}>
-              <button className={`${selected === i.name ? 'pick active' : 'pick'}${projectId && (i as AgentDef).disabled ? ' disabled' : ''}`} onClick={() => setSelected(i.name)}>
+              <button className={`${selected === i.name ? 'pick active' : 'pick'}${projectId && (i as AgentDef).disabled ? ' disabled' : ''}`} onClick={() => pick(i.name)}>
                 {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'var(--accent-soft)', color: 'var(--run)' }}><Workflow size={13} /></span>}
                 <span className="pick-name">{i.name}</span>
                 {kind === 'agents' && projectId && (i as AgentDef).disabled
@@ -73,15 +79,41 @@ export function LibraryEditor({ kind, projectId }: { kind: 'agents' | 'workflows
       <div className="card editor-card">
         {selected === null ? (
           <p className="muted">Select an item.</p>
+        ) : choosing ? (
+          <Suggestions kind={kind} items={suggestions} onPick={setTemplate} />
         ) : kind === 'agents' ? (
-          <AgentForm key={`${selected}-${current?.source}`} agent={current as AgentDef | undefined} projectId={projectId}
+          <AgentForm key={`${selected}-${current?.source}-${template && template !== 'blank' ? template.name : ''}`} agent={current as AgentDef | undefined}
+            prefill={template && template !== 'blank' ? template as AgentDef : undefined} projectId={projectId}
             onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }}
             onToggled={() => lib.reload()} />
         ) : (
-          <WorkflowForm key={`${selected}-${current?.source}`} workflow={current as WorkflowDef | undefined} projectId={projectId}
+          <WorkflowForm key={`${selected}-${current?.source}-${template && template !== 'blank' ? template.name : ''}`} workflow={current as WorkflowDef | undefined}
+            prefill={template && template !== 'blank' ? template as WorkflowDef : undefined} projectId={projectId}
             onSaved={(name) => { setSelected(name); lib.reload(); }} onDeleted={() => { setSelected(null); lib.reload(); }} />
         )}
       </div>
+    </div>
+  );
+}
+
+function Suggestions({ kind, items, onPick }: { kind: 'agents' | 'workflows'; items: (AgentDef | WorkflowDef)[]; onPick: (t: AgentDef | WorkflowDef | 'blank') => void }) {
+  const noun = kind === 'agents' ? 'agent' : 'workflow';
+  return (
+    <div className="stack">
+      <h2>New {noun}</h2>
+      <p className="hint">Projects start empty and use the built-in and global {kind} automatically. Start from one of them to make your own project copy, or write one from scratch.</p>
+      <button className="btn" onClick={() => onPick('blank')}><Plus size={13} /> Blank / custom {noun}</button>
+      <ul className="pick-list">
+        {items.map((i) => (
+          <li key={i.name}>
+            <button className="pick" onClick={() => onPick(i)}>
+              <span className="pick-name">{i.name}</span>
+              <Badge value={i.source} />
+              <span className="pick-desc">{i.description}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -162,18 +194,19 @@ function EffortField({ model, custom, effort, note, onChange }: { model: string;
   );
 }
 
-function AgentForm({ agent, projectId, onSaved, onDeleted, onToggled }: {
-  agent?: AgentDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void; onToggled: () => void;
+function AgentForm({ agent, prefill, projectId, onSaved, onDeleted, onToggled }: {
+  agent?: AgentDef; prefill?: AgentDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void; onToggled: () => void;
 }) {
-  const [name, setName] = useState(agent?.name ?? '');
-  const [description, setDescription] = useState(agent?.description ?? '');
-  const [model, setModel] = useState(agent?.model ?? 'sonnet');
-  const [custom, setCustom] = useState(() => !modelInfo(agent?.model ?? 'sonnet'));
-  const [effort, setEffort] = useState(agent?.effort ?? '');
+  const init = agent ?? prefill;
+  const [name, setName] = useState(init?.name ?? '');
+  const [description, setDescription] = useState(init?.description ?? '');
+  const [model, setModel] = useState(init?.model ?? 'sonnet');
+  const [custom, setCustom] = useState(() => !modelInfo(init?.model ?? 'sonnet'));
+  const [effort, setEffort] = useState(init?.effort ?? '');
   const [effortNote, setEffortNote] = useState('');
-  const [tools, setTools] = useState<string[]>(agent?.tools ?? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']);
-  const [budget, setBudget] = useState(agent?.maxBudgetUsd?.toString() ?? '');
-  const [prompt, setPrompt] = useState(agent?.prompt ?? '');
+  const [tools, setTools] = useState<string[]>(init?.tools ?? ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']);
+  const [budget, setBudget] = useState(init?.maxBudgetUsd?.toString() ?? '');
+  const [prompt, setPrompt] = useState(init?.prompt ?? '');
   const [layer, setLayer] = useState<Layer>(agent?.source === 'global' || !projectId ? 'global' : 'project');
   const extraTools = tools.filter((t) => !TOOLS.includes(t));
 
@@ -283,10 +316,10 @@ stages:
     maxIterations: 2
 `;
 
-function WorkflowForm({ workflow, projectId, onSaved, onDeleted }: {
-  workflow?: WorkflowDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void;
+function WorkflowForm({ workflow, prefill, projectId, onSaved, onDeleted }: {
+  workflow?: WorkflowDef; prefill?: WorkflowDef; projectId?: string; onSaved: (name: string) => void; onDeleted: () => void;
 }) {
-  const [raw, setRaw] = useState(workflow?.raw ?? NEW_WORKFLOW);
+  const [raw, setRaw] = useState(workflow?.raw ?? prefill?.raw ?? NEW_WORKFLOW);
   const [layer, setLayer] = useState<Layer>(workflow?.source === 'global' || !projectId ? 'global' : 'project');
   const [check, setCheck] = useState<{ ok: boolean; error?: string; workflow?: WorkflowDef }>();
 
