@@ -638,3 +638,5 @@ html.desktop .followup-box { background: linear-gradient(to top, rgba(22, 22, 25
 }
 
 .review-row.bulk { margin-top: 0; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: var(--radius); }
+.pick.disabled .agent-ico, .pick.disabled .pick-name { opacity: .6; }
+.pick-badges { display: inline-flex; gap: 4px; }

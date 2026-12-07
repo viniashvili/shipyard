@@ -13,6 +13,8 @@ export interface AgentDef {
   path: string;
   /** Layers this name is also defined in, lower priority first. */
   overrides: Layer[];
+  /** Disabled for the requested project (project scope only). */
+  disabled?: boolean;
 }
 
 export type OutputKind = 'criteria' | 'tasks' | 'verdict' | 'followup';
