@@ -52,6 +52,7 @@ pub enum OutputKind {
     Criteria,
     Tasks,
     Verdict,
+    Followup,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -111,6 +112,8 @@ pub struct ProjectConfig {
     /// Passed to `claude --setting-sources`. Default "project".
     pub setting_sources: Option<String>,
     pub permission_mode: Option<String>,
+    /// Chat proposals start immediately instead of waiting for the user. Absent = false.
+    pub chat_auto_start: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -185,6 +188,9 @@ pub struct Task {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Follow-up number this task belongs to; none for the original plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +271,21 @@ pub struct Triage {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct FollowUp {
+    pub n: u32,
+    pub message: String,
+    pub created_at: String,
+    /// Worktree HEAD when the follow-up was created.
+    pub start_commit: String,
+    /// Set by the follow-up spec stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large: Option<bool>,
+    #[serde(default)]
+    pub stage_ids: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Run {
     pub id: String,
     pub project_id: String,
@@ -302,6 +323,8 @@ pub struct Run {
     /// Latest tool call of any running agent, for live status lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<FollowUp>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

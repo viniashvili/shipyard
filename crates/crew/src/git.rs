@@ -102,6 +102,17 @@ pub async fn add_worktree(repo: &Path, dir: &Path, branch: &str, from: &str) -> 
     Ok(())
 }
 
+/// Make sure the run's worktree exists, re-adding it from the existing branch if it was removed.
+pub async fn ensure_worktree(repo: &Path, dir: &Path, branch: &str) -> Result<()> {
+    if dir.join(".git").exists() {
+        return Ok(());
+    }
+    if !branch_exists(repo, branch).await {
+        bail!("branch {branch} no longer exists");
+    }
+    add_worktree(repo, dir, branch, branch).await
+}
+
 pub async fn remove_worktree(repo: &Path, dir: &Path) {
     let _ = git(repo, &["worktree", "remove", "--force", &dir.to_string_lossy()], true).await;
     let _ = fs::remove_dir_all(dir);
