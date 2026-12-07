@@ -53,6 +53,14 @@ export interface WorkflowDef {
   path: string;
   overrides: Layer[];
   raw: string;
+  /** Set by the server when a stage uses an agent hidden by the library mode. */
+  warnings?: string[];
+}
+
+export type LibraryMode = 'starter' | 'full' | 'empty';
+export interface Settings {
+  libraryMode: LibraryMode;
+  onboardingCompleted: boolean;
 }
 
 export interface ProjectConfig {

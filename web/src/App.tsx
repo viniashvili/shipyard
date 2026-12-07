@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
-import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run } from './api.ts';
-import { DryDock, Link, ToastHost } from './components.tsx';
+import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run, type Settings } from './api.ts';
+import { DryDock, Link, ToastHost, toast } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
 import { UiContext, useUi, type Ui } from './ui.tsx';
 import { BoardPage } from './pages/Board.tsx';
@@ -12,6 +12,7 @@ import { LibraryPage } from './pages/Library.tsx';
 import { NewTaskDialog, AddProjectDialog } from './pages/Dialogs.tsx';
 import { Palette as CommandPalette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
+import { Welcome } from './pages/Welcome.tsx';
 import { Logo } from './Logo.tsx';
 
 export function App() {
@@ -19,6 +20,7 @@ export function App() {
   const connected = useConnected();
   const projects = useFetch<ProjectRow[]>('/projects');
   const runsQ = useFetch<Run[]>('/runs');
+  const settings = useFetch<Settings>('/settings');
   const [dialog, setDialog] = useState<null | { kind: 'task'; projectId?: string } | { kind: 'project' } | { kind: 'palette' }>(null);
   const [navOpen, setNavOpen] = useState(false);
 
@@ -53,7 +55,19 @@ export function App() {
     addProject: () => setDialog({ kind: 'project' }),
     openPalette: () => setDialog({ kind: 'palette' }),
     toggleNav: () => setNavOpen((x) => !x),
-  }), [projects.data, runsQ.data, projects.reload]);
+    settings: settings.data ?? null,
+    setSettings: (s: Settings) => settings.setData(s),
+  }), [projects.data, runsQ.data, projects.reload, settings.data]);
+
+  // A failed settings load must never lock existing users out: show the app and say so.
+  useEffect(() => {
+    if (settings.error) toast({ text: "Couldn't load settings", kind: 'error' });
+  }, [settings.error]);
+
+  if (!settings.data && !settings.error) return <><div className="window" /><ToastHost /></>;
+  if (settings.data && !settings.data.onboardingCompleted) {
+    return <><Welcome initial={settings.data.libraryMode} onDone={(s) => settings.setData(s)} /><ToastHost /></>;
+  }
 
   const [, section, id, tab, sub] = path.split('?')[0].split('/');
   let page: ReactNode;

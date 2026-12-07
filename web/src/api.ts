@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef } from './types.ts';
+import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef } from './types.ts';
 
-export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, ToolUse, WorkflowDef };
+export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef };
+export type { LibraryMode } from './types.ts';
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
   agents: AgentDef[];
@@ -17,6 +18,10 @@ export const setEnabled = (projectId: string, kind: DefKind, op: 'add' | 'remove
 
 export const fetchCatalog = (projectId: string, kind: DefKind) =>
   api<{ items: CatalogItem[] }>('GET', `/projects/${projectId}/library/catalog?kind=${kind}`).then((r) => r.items);
+
+export const fetchSettings = () => api<Settings>('GET', '/settings');
+export const saveSettings = (patch: Partial<Settings>) => api<Settings>('PUT', '/settings', patch);
+export const resetSettings = () => api<Settings>('POST', '/settings/reset');
 
 export class ApiError extends Error {
   constructor(message: string, public code?: string) {

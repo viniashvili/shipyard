@@ -84,11 +84,11 @@ export function Action({
 }
 
 /** Segmented control. */
-export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: [T, string][]; value: T; onChange: (t: T) => void }) {
+export function Tabs<T extends string>({ tabs, value, onChange, ariaLabelledBy, disabled }: { tabs: [T, string][]; value: T; onChange: (t: T) => void; ariaLabelledBy?: string; disabled?: boolean }) {
   return (
-    <div className="seg" role="tablist">
+    <div className="seg" role="tablist" aria-labelledby={ariaLabelledBy}>
       {tabs.map(([id, label]) => (
-        <button key={id} role="tab" aria-selected={value === id} className={value === id ? 'active' : ''} onClick={() => onChange(id)}>
+        <button key={id} role="tab" aria-selected={value === id} disabled={disabled} className={value === id ? 'active' : ''} onClick={() => onChange(id)}>
           {label}
         </button>
       ))}
