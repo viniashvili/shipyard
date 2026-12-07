@@ -9,6 +9,7 @@ import { AgentIcon, StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
 import { RunCard } from './RunCard.tsx';
+import { COMPACT_HINT, CompactButton, CompactedDivider, ContextMeter, HandoffChip, HandoffDialog } from './ChatContext.tsx';
 
 type ProposalMsg = Extract<ChatMessage, { kind: 'proposal' }>;
 interface Draft { id: string; text: string; tools: ToolUse[] }
@@ -200,6 +201,8 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
   const [sending, setSending] = useState(false);
   const [composerErr, setComposerErr] = useState<string>();
   const [hint, setHint] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const compacting = !!summary?.compacting;
   const [newBelow, setNewBelow] = useState(false);
   const thread = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -283,7 +286,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
   const send = async (body: string): Promise<boolean> => {
     const value = body.trim();
     if (!value) return false;
-    if (streaming) { setHint(true); return false; }
+    if (streaming || compacting) { setHint(true); return false; }
     setSending(true);
     setComposerErr(undefined);
     setHint(false);
@@ -310,7 +313,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
   const submit = () => {
     const v = text;
     if (!v.trim() || sending) return;
-    if (streaming) { setHint(true); return; }
+    if (streaming || compacting) { setHint(true); return; }
     setText('');
     send(v).then((ok) => { if (!ok) setText((cur) => cur || v); });
   };
@@ -349,6 +352,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
         <button className="btn ghost small chat-list-toggle" onClick={onToggleList}><MessageSquare size={14} /> Chats</button>
         <span className="chat-pane-title">{title}</span>
         {!!summary?.costUsd && <span className="hint" title="Total chat cost">{money(summary.costUsd)}</span>}
+        {chatId && <HandoffChip summary={summary} onOpen={() => setHandoffOpen(true)} />}
       </div>
       <div className="chat-thread" ref={thread} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation">
         <div className="chat-thread-inner">
@@ -382,10 +386,11 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
                 return (
                   <div key={m.id} className="note bad chat-error">
                     <span>{m.text}</span>
-                    {retry && <button className="btn ghost small" disabled={streaming || sending} onClick={() => send(retry)}>Retry</button>}
+                    {retry && !/^(Compact|Auto-compact)/.test(m.text) && <button className="btn ghost small" disabled={streaming || sending} onClick={() => send(retry)}>Retry</button>}
                   </div>
                 );
               }
+              case 'compacted': return <CompactedDivider key={m.id} msg={m} />;
               case 'proposal': return (
                 <ProposalCard key={m.id} projectId={projectId} chatId={chatId!} msg={m} workflows={lib.data?.workflows.map((w) => w.name) ?? []} onUpdate={patchMessage} />
               );
@@ -424,21 +429,32 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
           />
           <div className="row chat-composer-foot">
             <span className="hint"><span className="mono">↵</span> to send · <span className="mono">⇧↵</span> for new line</span>
-            {hint && <span className="action-error">{HINT_BUSY}</span>}
+            {(hint || compacting) && <span className="action-error">{compacting ? COMPACT_HINT : HINT_BUSY}</span>}
             {composerErr && <span className="action-error">{composerErr}</span>}
             <span className="spacer" />
+            <ContextMeter tokens={summary?.contextTokens} window={summary?.contextWindow} busy={streaming || compacting} />
+            <CompactButton
+              projectId={projectId} chatId={chatId} summary={summary} streaming={streaming} disabled={!!disabled}
+              hasMessages={messages.length > 0} onError={setComposerErr}
+            />
             {streaming ? (
               <button className="btn danger" onClick={stop} disabled={stopping} aria-label="Stop">
                 {stopping ? <StatusIcon status="running" size={13} /> : <Square size={13} />} Stop
               </button>
             ) : (
-              <button className="btn light" onClick={submit} disabled={disabled || sending || !text.trim()} aria-label="Send">
+              <button className="btn light" onClick={submit} disabled={disabled || compacting || sending || !text.trim()} aria-label="Send">
                 {sending ? <StatusIcon status="running" size={13} /> : <ArrowUp size={14} />} Send
               </button>
             )}
           </div>
         </div>
       </div>
+      {handoffOpen && chatId && (
+        <HandoffDialog
+          projectId={projectId} chatId={chatId} summary={summary} onClose={() => setHandoffOpen(false)}
+          onSaved={(h) => summary && onSummary({ ...summary, handoffAt: h.updatedAt })}
+        />
+      )}
     </section>
   );
 }
