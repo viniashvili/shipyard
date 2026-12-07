@@ -16,24 +16,21 @@ const stageName = (id: string) => {
 };
 const shorten = (text: string) => text.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1');
 
-interface Row { run: Run; inv: Invocation; project: string }
+export interface Row { run: Run; inv: Invocation; project: string }
 
-/** Running agent invocations across all runs, or just one project's. */
-export function useRunningAgents(projectId?: string): Row[] {
+/** Running agent invocations across all runs. */
+export function useRunningAgents(): Row[] {
   const ui = useUi();
   const rows: Row[] = [];
   for (const run of ui.runs) {
-    if (projectId && run.projectId !== projectId) continue;
     const project = ui.projects.find((p) => p.id === run.projectId)?.name ?? run.projectId;
     for (const inv of run.invocations) if (inv.status === 'running') rows.push({ run, inv, project });
   }
   return rows.sort((a, b) => a.inv.startedAt.localeCompare(b.inv.startedAt));
 }
 
-export function AgentsPanel({ projectId }: { projectId?: string }) {
-  const ui = useUi();
-  const connected = useConnected();
-  const rows = useRunningAgents(projectId);
+/** Live list of running invocations with their current action and elapsed time. */
+export function AgentRows({ rows, showProject }: { rows: Row[]; showProject: boolean }) {
   const last = useLastActions();
   const [, tick] = useState(0);
 
@@ -42,6 +39,22 @@ export function AgentsPanel({ projectId }: { projectId?: string }) {
     const t = setInterval(() => tick((x) => x + 1), 1000);
     return () => clearInterval(t);
   }, [rows.length > 0]);
+
+  return (
+    <div className="block" role="list">
+      {rows.map((r) => {
+        const same = r.run.invocations.filter((i) => i.status === 'running').length === 1;
+        const action = last[r.inv.id] ?? r.inv.activity ?? (same ? r.run.activity : undefined) ?? 'Starting…';
+        return <AgentRow key={`${r.run.id}/${r.inv.id}`} row={r} action={shorten(action)} showProject={showProject} />;
+      })}
+    </div>
+  );
+}
+
+export function AgentsPanel() {
+  const ui = useUi();
+  const connected = useConnected();
+  const rows = useRunningAgents();
 
   if (!ui.runs.length && !ui.projects.length) return <p className="hint">Loading…</p>;
 
@@ -52,22 +65,16 @@ export function AgentsPanel({ projectId }: { projectId?: string }) {
         <div className="empty">
           <Bot size={28} className="muted" />
           <h2>No agents working right now</h2>
-          <p className="hint">Start a task or ask the assistant in a project chat — agents show up here while they work. No agents yet? Add some under Definitions.</p>
+          <p className="hint">Start a task or ask the assistant in a project chat — agents show up here while they work.</p>
         </div>
       ) : (
-        <div className="block" role="list">
-          {rows.map((r) => {
-            const same = r.run.invocations.filter((i) => i.status === 'running').length === 1;
-            const action = last[r.inv.id] ?? r.inv.activity ?? (same ? r.run.activity : undefined) ?? 'Starting…';
-            return <AgentRow key={`${r.run.id}/${r.inv.id}`} row={r} action={shorten(action)} showProject={!projectId} />;
-          })}
-        </div>
+        <AgentRows rows={rows} showProject />
       )}
     </div>
   );
 }
 
-function AgentRow({ row, action, showProject }: { row: Row; action: string; showProject: boolean }) {
+export function AgentRow({ row, action, showProject }: { row: Row; action: string; showProject: boolean }) {
   const { run, inv, project } = row;
   const [open, setOpen] = useState(false);
   const [events, setEvents] = useState<LogEvent[]>();
@@ -110,7 +117,7 @@ function AgentRow({ row, action, showProject }: { row: Row; action: string; show
         <div className="agent-main">
           <div className="agent-name">{inv.agent} <span className="mono small muted">{modelLabel(inv.model)}{inv.effort ? ` · ${inv.effort}` : ''}</span></div>
           <div className="sub agent-action">{action}</div>
-          <div className="sub agent-where">{showProject && `${project} · `}{firstLine(run.prompt)} · {where}</div>
+          <div className="sub agent-where">{showProject && `${project} · `}<span className="agent-prompt">{firstLine(run.prompt)} · </span>{where}</div>
         </div>
         <div className="agent-run">
           <Link to={`/runs/${run.id}`} className="agent-run-link"><span onClick={(e) => e.stopPropagation()}>{showProject && <span className="muted">{project} · </span>}{firstLine(run.prompt)}</span></Link>
@@ -124,7 +131,7 @@ function AgentRow({ row, action, showProject }: { row: Row; action: string; show
       {open && (
         <div className="agent-log" aria-live="off">
           {events ? <InvocationLog events={events} ids={[inv.id]} tall /> : <p className="hint">Loading…</p>}
-          <div className="row" style={{ marginTop: 8 }}><Link to={`/runs/${run.id}`} className="c-blue small">Open run</Link></div>
+          <div className="row agent-open" style={{ marginTop: 8 }}><Link to={`/runs/${run.id}`} className="c-blue small">Open run</Link></div>
         </div>
       )}
     </div>
