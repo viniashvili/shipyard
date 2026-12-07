@@ -214,7 +214,7 @@ export function HandoffDialog({ projectId, chatId, summary, onClose, onSaved }: 
             <>
               <p className="hint">
                 {empty ? 'No handoff yet. One is written automatically before every compaction. ' : saved?.updatedAt ? `Written ${agoText(saved.updatedAt)}. ` : ''}
-                Injected into the lead's context after a compaction. Each new compaction overwrites this file, including your edits.
+                Injected into the assistant's context after a compaction. Each new compaction overwrites this file, including your edits.
               </p>
               {compacting && <div className="note info">A compaction is running and will overwrite this file.</div>}
               {replaced && <div className="note warn">Your unsaved edits were replaced by the new handoff.</div>}
@@ -264,7 +264,7 @@ export function CompactedDivider({ msg }: { msg: Extract<ChatMessage, { kind: 'c
     <div className={`ctx-divider ${msg.auto ? 'ctx-auto' : ''}`} role="separator" aria-label={`${label}${time ? ` at ${time}` : ''}`} title={isNaN(d.getTime()) ? undefined : d.toLocaleString()}>
       <div className="ctx-divider-body">
         <span className="ctx-divider-label"><Minimize2 size={12} /> {label}{time && ` · ${time}`}</span>
-        <span className="ctx-divider-sub">Earlier messages are kept here. The lead continues from the handoff.</span>
+        <span className="ctx-divider-sub">Earlier messages are kept here. The assistant continues from the handoff.</span>
       </div>
     </div>
   );

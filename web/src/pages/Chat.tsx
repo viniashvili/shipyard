@@ -361,8 +361,11 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
           {empty && (
             <div className="empty chat-empty">
               <AgentIcon name="lead" size="lg" />
-              <h2>Ask the lead about {project?.name ?? 'this project'}</h2>
-              <p className="hint">It reads your code to answer questions. For changes it proposes a run — nothing starts or costs money until you press Start.</p>
+              <h2>Chat about {project?.name ?? 'this project'}</h2>
+              <p className="hint">The assistant can answer questions, look through the repo and propose tasks. Nothing starts or costs money until you press Start.</p>
+              {lib.data && lib.data.agents.length === 0 && (
+                <p className="hint">No agents yet — tasks will run with the default assistant. <Link to={`/projects/${projectId}/agents/definitions`}>Add agents in Definitions</Link>.</p>
+              )}
               <div className="row wrap" style={{ justifyContent: 'center' }}>
                 {SUGGESTIONS.map((s) => (
                   <button key={s} className="chip" onClick={() => { setText(s); input.current?.focus(); }}>{s}</button>
@@ -461,7 +464,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
 
 /**
  * The lead proposes runs mid-reply, so a proposal is stored before the reply text it belongs to.
- * Show each turn's proposals after the lead's reply, so the card follows its explanation.
+ * Show each turn's proposals after the assistant's reply, so the card follows its explanation.
  */
 function inTurnOrder<M extends { kind: string }>(messages: M[]): { m: M; i: number }[] {
   const out: { m: M; i: number }[] = [];
@@ -551,7 +554,7 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
           <label className="field">
             <span>Workflow</span>
             <select value={workflow} onChange={(e) => setWorkflow(e.target.value)}>
-              {options.map((w) => <option key={w} value={w}>{w === 'auto' ? 'auto — let the lead decide' : w}</option>)}
+              {options.map((w) => <option key={w} value={w}>{w === 'auto' ? 'auto — let the assistant decide' : w}</option>)}
             </select>
           </label>
         ) : p.targetRunId && (

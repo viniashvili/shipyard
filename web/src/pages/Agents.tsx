@@ -52,7 +52,7 @@ export function AgentsPanel({ projectId }: { projectId?: string }) {
         <div className="empty">
           <Bot size={28} className="muted" />
           <h2>No agents working right now</h2>
-          <p className="hint">Start a task or ask the lead in a project chat — agents show up here while they work. No agents yet? Add some under Definitions.</p>
+          <p className="hint">Start a task or ask the assistant in a project chat — agents show up here while they work. No agents yet? Add some under Definitions.</p>
         </div>
       ) : (
         <div className="block" role="list">

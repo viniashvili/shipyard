@@ -89,7 +89,7 @@ function footerText(run: Run): string {
   if (s.column === 'working') {
     if (run.activity) return tidy(run.activity);
     const st = run.stages.find((x) => x.status === 'running');
-    return st ? `${st.id}${st.agent ? ` · ${st.agent}` : ''}` : run.stages.length ? 'Starting…' : 'Lead is triaging';
+    return st ? `${st.id}${st.agent ? ` · ${st.agent}` : ''}` : run.stages.length ? 'Starting…' : 'Assistant is triaging';
   }
   if (run.status === 'failed') return run.error ? tidy(run.error) : 'Failed';
   if (s.column === 'ready' && run.criteria.length) return `${run.criteria.filter(resolved).length}/${run.criteria.length} criteria verified`;
