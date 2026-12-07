@@ -8,6 +8,7 @@ pub mod engine;
 pub mod error;
 pub mod export;
 pub mod frontmatter;
+pub mod generate;
 pub mod git;
 pub mod library;
 pub mod mcp;
