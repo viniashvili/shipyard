@@ -9,6 +9,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
+use crate::error::coded;
 use crate::frontmatter;
 use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir, slugify};
 use crate::models::{is_effort_level, validate_effort};
@@ -69,63 +70,78 @@ fn agent_from_markdown(src: &str, file: &Path, source: Layer) -> AgentDef {
         source,
         path: file.display().to_string(),
         overrides: vec![],
-        disabled: false,
     }
 }
 
-/// Drop agents whose name is in `disabled`. Order of the rest is unchanged.
-pub fn without_disabled(agents: IndexMap<String, AgentDef>, disabled: &[String]) -> IndexMap<String, AgentDef> {
-    agents.into_iter().filter(|(name, _)| !disabled.contains(name)).collect()
+/// Name of the synthesized fallback agent and workflow used when a project has nothing enabled.
+pub const GENERALIST: &str = "generalist";
+
+/// Keep project-layer items always, and builtin/global items only when named in `enabled`.
+/// `None` (legacy, unmigrated config) keeps everything. Unknown names in the list are ignored.
+pub fn filter_enabled<T>(all: IndexMap<String, T>, enabled: Option<&[String]>, source: impl Fn(&T) -> Layer) -> IndexMap<String, T> {
+    let Some(enabled) = enabled else { return all };
+    all.into_iter().filter(|(name, item)| source(item) == Layer::Project || enabled.contains(name)).collect()
 }
 
-/// Set `disabled = true` on the listed names; every agent is kept.
-pub fn mark_disabled(mut agents: IndexMap<String, AgentDef>, disabled: &[String]) -> IndexMap<String, AgentDef> {
-    for a in agents.values_mut() {
-        a.disabled = disabled.contains(&a.name);
-    }
-    agents
-}
-
-/// Project-aware resolution: all layers minus the project's `disabledAgents`.
+/// Project-aware resolution: project-layer agents plus the library agents enabled in the config.
 pub fn load_project_agents(project: &Project) -> IndexMap<String, AgentDef> {
+    migrate_logged(project);
     let cfg = projects::load_config(project);
-    without_disabled(load_agents(Some(&project.path)), cfg.disabled_agents())
+    filter_enabled(load_agents(Some(&project.path)), cfg.enabled_agents.as_deref(), |a| a.source)
 }
 
-/// First agent of the workflow (a stage's `agent`, then its `fixAgent`) that is disabled.
-pub fn workflow_disabled_agent(wf: &WorkflowDef, disabled: &[String]) -> Option<String> {
-    wf.stages
-        .iter()
-        .flat_map(|s| [s.agent.as_ref(), s.fix_agent.as_ref()])
-        .flatten()
-        .find(|a| disabled.contains(a))
-        .cloned()
+pub fn load_project_workflows(project: &Project) -> (IndexMap<String, WorkflowDef>, Vec<WorkflowLoadError>) {
+    migrate_logged(project);
+    let cfg = projects::load_config(project);
+    let (all, errors) = load_workflows(Some(&project.path));
+    (filter_enabled(all, cfg.enabled_workflows.as_deref(), |w| w.source), errors)
 }
 
-/// Add or remove `name` in the project's `disabledAgents` and write config.yaml. Idempotent; disabling
-/// an unknown agent fails and leaves the config untouched. Returns the new list.
-pub fn set_agent_disabled(project: &Project, name: &str, disabled: bool) -> Result<Vec<String>> {
-    let raw = projects::read_config_raw(project);
-    let parsed: Value = serde_yaml::from_str(&raw).map_err(|e| anyhow!("invalid YAML in config.yaml: {e}"))?;
+fn migrate_logged(project: &Project) {
+    if let Err(e) = migrate_project(project) {
+        eprintln!("[library] could not migrate {}: {e}", project.name);
+    }
+}
+
+/// Pure core of the migration: the config text with `enabledAgents`/`enabledWorkflows` filled in from
+/// everything the builtin and global layers offer (minus the old `disabledAgents`) and `disabledAgents`
+/// removed. None when both lists are already present. Err when the YAML doesn't parse.
+pub fn migrated_config(raw: &str) -> Result<Option<String>> {
+    let parsed: Value = serde_yaml::from_str(raw).map_err(|e| anyhow!("invalid YAML in config.yaml: {e}"))?;
     let cfg: ProjectConfig = match parsed {
         Value::Null => ProjectConfig::default(),
         v => serde_yaml::from_value(v).map_err(|e| anyhow!("invalid setting in config.yaml: {e}"))?,
     };
-    let mut list: Vec<String> = cfg.disabled_agents().to_vec();
-    if disabled {
-        if !load_agents(Some(&project.path)).contains_key(name) {
-            bail!("no agent named \"{name}\"");
-        }
-        if !list.iter().any(|n| n == name) {
-            list.push(name.to_string());
-        }
-    } else {
-        list.retain(|n| n != name);
+    if cfg.enabled_agents.is_some() && cfg.enabled_workflows.is_some() {
+        return Ok(None);
     }
-    if list.as_slice() != cfg.disabled_agents() {
-        projects::save_config_raw(project, &projects::set_config_list(&raw, "disabledAgents", &list))?;
+    let disabled = cfg.disabled_agents.clone().unwrap_or_default();
+    let mut out = raw.to_string();
+    if cfg.enabled_agents.is_none() {
+        let agents: Vec<String> = load_agents(None).into_keys().filter(|n| !disabled.contains(n)).collect();
+        out = projects::set_config_list(&out, "enabledAgents", &agents);
     }
-    Ok(list)
+    if cfg.enabled_workflows.is_none() {
+        let workflows: Vec<String> = load_workflows(None).0.into_keys().collect();
+        out = projects::set_config_list(&out, "enabledWorkflows", &workflows);
+    }
+    Ok(Some(projects::remove_config_key(&out, "disabledAgents")))
+}
+
+/// One-time move of a legacy project config to the enabled-list model. Returns true when config.yaml
+/// was rewritten. Never writes when the YAML is broken.
+pub fn migrate_project(project: &Project) -> Result<bool> {
+    let raw = projects::read_config_raw(project);
+    let Some(new_raw) = migrated_config(&raw)? else { return Ok(false) };
+    let old = serde_yaml::from_str::<Option<ProjectConfig>>(&raw).ok().flatten().unwrap_or_default();
+    let project_layer = load_agents(Some(&project.path));
+    for name in old.disabled_agents.iter().flatten() {
+        if project_layer.get(name).is_some_and(|a| a.source == Layer::Project) {
+            eprintln!("[library] {}: agent \"{name}\" was disabled, but project definitions are always on now", project.name);
+        }
+    }
+    projects::save_config_raw(project, &new_raw)?;
+    Ok(true)
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -309,6 +325,221 @@ pub fn delete_from_layer(kind: &str, layer: Layer, name: &str, project_path: Opt
     Ok(())
 }
 
+/// The project's lead agent: all layers, regardless of the enabled lists (the lead is a system role).
+pub fn lead_agent(project: &Project) -> Option<AgentDef> {
+    load_agents(Some(&project.path)).get("lead").cloned()
+}
+
+/// Model for the lead: `models.lead`, else the lead agent's model, else sonnet.
+pub fn lead_model(project: &Project, cfg: &ProjectConfig) -> String {
+    cfg.models
+        .as_ref()
+        .and_then(|m| m.get("lead").cloned())
+        .or_else(|| lead_agent(project).and_then(|a| a.model))
+        .unwrap_or_else(|| "sonnet".to_string())
+}
+
+/// Engineer-style agent synthesized when a project has no agent for the job.
+pub fn generalist_agent(model: String) -> AgentDef {
+    AgentDef {
+        name: GENERALIST.into(),
+        description: "Default generalist: implements the request end to end.".into(),
+        model: Some(model),
+        effort: None,
+        tools: DEFAULT_TOOLS.iter().map(|s| s.to_string()).collect(),
+        max_budget_usd: None,
+        prompt: "You are a generalist software engineer working in the project's git worktree. Read the request, \
+explore the code to learn its conventions, then implement the request end to end: make the change, add or update \
+tests, run the project's checks, and fix what fails. Keep changes focused on the request and follow the style of the \
+surrounding code. When you are done, commit your work with a clear message and summarize what changed and what you ran."
+            .into(),
+        source: Layer::Builtin,
+        path: String::new(),
+        overrides: vec![],
+    }
+}
+
+/// Single-stage workflow that runs the generalist.
+pub fn generalist_workflow() -> WorkflowDef {
+    let stage: StageDef = serde_yaml::from_str(&format!("id: build\ntype: agent\nagent: {GENERALIST}\n")).expect("static stage");
+    WorkflowDef {
+        name: GENERALIST.into(),
+        description: "One build step by the default generalist.".into(),
+        raw: format!("name: {GENERALIST}\nstages:\n  - id: build\n    type: agent\n    agent: {GENERALIST}\n"),
+        stages: vec![stage],
+        source: Layer::Builtin,
+        path: String::new(),
+        overrides: vec![],
+    }
+}
+
+/// First agent of the workflow (a stage's `agent`, then its `fixAgent`) that isn't in `agents`.
+pub fn workflow_missing_agent(wf: &WorkflowDef, agents: &IndexMap<String, AgentDef>) -> Option<String> {
+    wf.stages
+        .iter()
+        .flat_map(|s| [s.agent.as_ref(), s.fix_agent.as_ref()])
+        .flatten()
+        .find(|a| !agents.contains_key(*a))
+        .cloned()
+}
+
+/// Can this explicitly requested workflow run in the project? Errors name the workflow and the agent.
+pub fn check_workflow_runnable(project: &Project, name: &str) -> Result<()> {
+    let (all, _) = load_workflows(Some(&project.path));
+    let Some(wf) = all.get(name) else {
+        if name == GENERALIST {
+            return Ok(());
+        }
+        bail!("unknown workflow \"{name}\"");
+    };
+    if !load_project_workflows(project).0.contains_key(name) {
+        bail!("workflow \"{name}\" is not enabled for this project");
+    }
+    if let Some(a) = workflow_missing_agent(wf, &load_project_agents(project)) {
+        bail!("workflow \"{name}\" needs agent \"{a}\", which is not enabled for this project");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefKind {
+    Agents,
+    Workflows,
+}
+
+impl std::str::FromStr for DefKind {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "agents" => Ok(DefKind::Agents),
+            "workflows" => Ok(DefKind::Workflows),
+            _ => Err(coded("BAD_REQUEST", "kind must be \"agents\" or \"workflows\"")),
+        }
+    }
+}
+
+impl DefKind {
+    fn key(self) -> &'static str {
+        match self {
+            DefKind::Agents => "enabledAgents",
+            DefKind::Workflows => "enabledWorkflows",
+        }
+    }
+    fn noun(self) -> &'static str {
+        match self {
+            DefKind::Agents => "agent",
+            DefKind::Workflows => "workflow",
+        }
+    }
+    /// (library names, project-layer names) for this kind.
+    fn names(self, project: &Project) -> (Vec<String>, Vec<String>) {
+        let layered = |all: Vec<(String, Layer)>| all.into_iter().filter(|(_, l)| *l == Layer::Project).map(|(n, _)| n).collect();
+        match self {
+            DefKind::Agents => (
+                load_agents(None).into_keys().collect(),
+                layered(load_agents(Some(&project.path)).into_iter().map(|(n, a)| (n, a.source)).collect()),
+            ),
+            DefKind::Workflows => (
+                load_workflows(None).0.into_keys().collect(),
+                layered(load_workflows(Some(&project.path)).0.into_iter().map(|(n, w)| (n, w.source)).collect()),
+            ),
+        }
+    }
+    fn enabled(self, cfg: &ProjectConfig) -> Vec<String> {
+        match self {
+            DefKind::Agents => cfg.enabled_agents.clone(),
+            DefKind::Workflows => cfg.enabled_workflows.clone(),
+        }
+        .unwrap_or_default()
+    }
+}
+
+/// Enable (`enabled`) or un-enable library definitions for the project by writing config.yaml.
+/// All names are validated before anything is written; idempotent; project-layer names are a no-op;
+/// definition files are never touched. Returns the new list.
+pub fn set_enabled(project: &Project, kind: DefKind, names: &[String], enabled: bool) -> Result<Vec<String>> {
+    if names.is_empty() {
+        return Err(coded("BAD_REQUEST", format!("no {} names given", kind.noun())));
+    }
+    migrate_project(project)?;
+    let raw = projects::read_config_raw(project);
+    let cfg: ProjectConfig = serde_yaml::from_str::<Option<ProjectConfig>>(&raw).map_err(|e| anyhow!("invalid YAML in config.yaml: {e}"))?.unwrap_or_default();
+    let current = kind.enabled(&cfg);
+    let (library, project_layer) = kind.names(project);
+    for n in names {
+        let known = library.contains(n) || project_layer.contains(n) || (!enabled && current.contains(n));
+        if !known {
+            return Err(coded("BAD_REQUEST", format!("no {} named \"{n}\" in the library", kind.noun())));
+        }
+    }
+    let mut list = current.clone();
+    for n in names {
+        if enabled {
+            if library.contains(n) && !list.contains(n) {
+                list.push(n.clone());
+            }
+        } else {
+            list.retain(|x| x != n);
+        }
+    }
+    if list != current {
+        projects::save_config_raw(project, &projects::set_config_list(&raw, kind.key(), &list))?;
+    }
+    Ok(list)
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogItem {
+    pub name: String,
+    pub description: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub source: Layer,
+    pub added: bool,
+    /// Workflow stage ids; empty for agents.
+    pub stages: Vec<String>,
+    /// Distinct agent and fixAgent names a workflow uses; empty for agents.
+    pub agents: Vec<String>,
+}
+
+/// Every builtin/global definition of `kind`, flagged with whether the project has it.
+pub fn catalog(project: &Project, kind: DefKind) -> Vec<CatalogItem> {
+    migrate_logged(project);
+    let cfg = projects::load_config(project);
+    let enabled = kind.enabled(&cfg);
+    let (_, project_layer) = kind.names(project);
+    let added = |name: &str| enabled.iter().any(|n| n == name) || project_layer.iter().any(|n| n == name);
+    match kind {
+        DefKind::Agents => load_agents(None)
+            .into_values()
+            .map(|a| CatalogItem { added: added(&a.name), name: a.name, description: a.description, model: a.model, effort: a.effort, source: a.source, stages: vec![], agents: vec![] })
+            .collect(),
+        DefKind::Workflows => load_workflows(None)
+            .0
+            .into_values()
+            .map(|w| {
+                let mut agents: Vec<String> = vec![];
+                for n in w.stages.iter().flat_map(|s| [s.agent.as_ref(), s.fix_agent.as_ref()]).flatten() {
+                    if !agents.contains(n) {
+                        agents.push(n.clone());
+                    }
+                }
+                CatalogItem {
+                    added: added(&w.name),
+                    stages: w.stages.iter().map(|s| s.id.clone()).collect(),
+                    agents,
+                    name: w.name,
+                    description: w.description,
+                    model: None,
+                    effort: None,
+                    source: w.source,
+                }
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,145 +617,263 @@ mod tests {
         d
     }
 
-    fn names(m: &IndexMap<String, AgentDef>) -> Vec<String> {
+    fn names<T>(m: &IndexMap<String, T>) -> Vec<String> {
         m.keys().cloned().collect()
     }
 
     fn fake(name: &str, source: Layer) -> AgentDef {
-        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: "p".into(), source, path: String::new(), overrides: vec![], disabled: false }
+        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: "p".into(), source, path: String::new(), overrides: vec![] }
     }
 
     fn project_at(dir: &Path) -> Project {
         Project { id: "t".into(), name: "t".into(), path: dir.display().to_string(), added_at: String::new() }
     }
 
-    fn disabled_in(p: &Project) -> Vec<String> {
-        projects::load_config(p).disabled_agents().to_vec()
+    fn project_with_config(tag: &str, config: &str) -> (PathBuf, Project) {
+        let dir = tmp(tag);
+        fs::create_dir_all(dir.join(".orchestrator")).unwrap();
+        fs::write(dir.join(".orchestrator/config.yaml"), config).unwrap();
+        let p = project_at(&dir);
+        (dir, p)
+    }
+
+    fn cfg_path(dir: &Path) -> PathBuf {
+        dir.join(".orchestrator/config.yaml")
+    }
+
+    fn wf(src: &str) -> WorkflowDef {
+        let w = parse_workflow(src).unwrap();
+        WorkflowDef { name: w.name, description: String::new(), stages: w.stages, source: Layer::Builtin, path: String::new(), overrides: vec![], raw: src.into() }
+    }
+
+    fn lib_hash() -> String {
+        let mut files = vec![];
+        for sub in ["agents", "workflows"] {
+            files.extend(list_files(&builtin_library().join(sub), &["md", "yaml", "yml"]));
+        }
+        let mut all = String::new();
+        for f in files {
+            all.push_str(&f.display().to_string());
+            all.push_str(&fs::read_to_string(f).unwrap());
+        }
+        sha1_smol::Sha1::from(&all).digest().to_string()
+    }
+
+    const LEGACY: &str = "# my note\nbudgetUsd: 5\ndisabledAgents: [reviewer]\n# trailing comment\nmodels: {}\n";
+
+    #[test]
+    fn filter_enabled_cases() {
+        let mut m = IndexMap::new();
+        m.insert("p".to_string(), fake("p", Layer::Project));
+        m.insert("a".to_string(), fake("a", Layer::Builtin));
+        m.insert("b".to_string(), fake("b", Layer::Global));
+        let src = |a: &AgentDef| a.source;
+        assert_eq!(names(&filter_enabled(m.clone(), None, src)), ["p", "a", "b"]);
+        assert_eq!(names(&filter_enabled(m.clone(), Some(&[]), src)), ["p"]);
+        assert_eq!(names(&filter_enabled(m.clone(), Some(&["b".to_string(), "ghost".to_string()]), src)), ["p", "b"]);
     }
 
     #[test]
-    fn disabling_a_builtin_hides_only_it_and_enabling_restores_it() {
-        let dir = tmp("builtin");
-        let all = load_agents(Some(dir.to_str().unwrap()));
-        assert!(all.contains_key("reviewer"));
-        let off = without_disabled(all.clone(), &["reviewer".to_string()]);
-        assert!(!off.contains_key("reviewer"));
-        assert_eq!(off.len(), all.len() - 1);
-        for (n, a) in &off {
-            assert_eq!(a.prompt, all[n].prompt);
-            assert_eq!(a.source, all[n].source);
-        }
-        assert_eq!(names(&without_disabled(all.clone(), &[])), names(&all));
-        let back = without_disabled(all.clone(), &[]);
-        assert_eq!(back["reviewer"].source, all["reviewer"].source);
-        assert_eq!(back["reviewer"].prompt, all["reviewer"].prompt);
+    fn fresh_config_resolves_to_nothing_but_lead_still_exists() {
+        let (dir, p) = project_with_config("fresh", projects::DEFAULT_CONFIG_YAML);
+        assert!(load_project_agents(&p).is_empty());
+        assert!(load_project_workflows(&p).0.is_empty());
+        assert!(lead_agent(&p).is_some());
+        assert_eq!(fs::read_to_string(cfg_path(&dir)).unwrap(), projects::DEFAULT_CONFIG_YAML, "no migration write");
+        let cfg = projects::load_config(&p);
+        assert_eq!(lead_model(&p, &cfg), lead_agent(&p).unwrap().model.unwrap_or("sonnet".into()));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn disabling_project_and_global_agents() {
-        let dir = tmp("layers");
+    fn lead_model_prefers_config() {
+        let (dir, p) = project_with_config("leadmodel", "models: {lead: haiku}\nenabledAgents: []\nenabledWorkflows: []\n");
+        assert_eq!(lead_model(&p, &projects::load_config(&p)), "haiku");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_layer_is_always_on_and_overrides_library() {
+        let (dir, p) = project_with_config("layer", "enabledAgents: [reviewer]\nenabledWorkflows: []\n");
         fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
         fs::write(dir.join(".orchestrator/agents/zed.md"), "---\nname: zed\n---\nhi").unwrap();
-        let all = load_agents(Some(dir.to_str().unwrap()));
-        assert_eq!(all["zed"].source, Layer::Project);
-        assert!(!without_disabled(all, &["zed".to_string()]).contains_key("zed"));
-
-        let mut m = IndexMap::new();
-        m.insert("g".to_string(), fake("g", Layer::Global));
-        m.insert("b".to_string(), fake("b", Layer::Builtin));
-        let off = without_disabled(m, &["g".to_string()]);
-        assert_eq!(names(&off), ["b"]);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn disabling_an_overridden_builtin_hides_the_name_entirely() {
-        let dir = tmp("override");
-        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
         fs::write(dir.join(".orchestrator/agents/reviewer.md"), "---\nname: reviewer\n---\nmine").unwrap();
-        let all = load_agents(Some(dir.to_str().unwrap()));
-        assert_eq!(all["reviewer"].source, Layer::Project);
-        let off = without_disabled(all, &["reviewer".to_string()]);
-        assert!(!off.contains_key("reviewer"));
+        let agents = load_project_agents(&p);
+        assert_eq!(names(&agents), ["reviewer", "zed"]);
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents["reviewer"].source, Layer::Project);
+        assert_eq!(agents["reviewer"].prompt, "mine");
+        assert_eq!(agents["zed"].source, Layer::Project);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn project_without_local_definitions_uses_builtins() {
-        let dir = tmp("empty-project");
+    fn enabled_library_agents_resolve_and_unknown_names_are_ignored() {
+        let (dir, p) = project_with_config("enabled", "enabledAgents: [engineer, ghost]\nenabledWorkflows: [feature]\n");
+        assert_eq!(names(&load_project_agents(&p)), ["engineer"]);
+        assert_eq!(names(&load_project_workflows(&p).0), ["feature"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_enables_what_resolved_before_and_drops_disabled_agents() {
+        let (dir, p) = project_with_config("migrate", LEGACY);
+        let mut before = names(&load_agents(Some(&p.path)));
+        before.retain(|n| n != "reviewer");
+        let wf_before = names(&load_workflows(Some(&p.path)).0);
+        assert!(migrate_project(&p).unwrap());
+        let text = fs::read_to_string(cfg_path(&dir)).unwrap();
+        assert!(!text.contains("disabledAgents"), "{text}");
+        assert!(text.contains("# my note") && text.contains("# trailing comment") && text.contains("budgetUsd: 5") && text.contains("models: {}"));
+        assert_eq!(names(&load_project_agents(&p)), before);
+        assert_eq!(names(&load_project_workflows(&p).0), wf_before);
+        assert!(!migrate_project(&p).unwrap());
+        assert_eq!(fs::read_to_string(cfg_path(&dir)).unwrap(), text, "second run is a no-op");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_handles_block_style_disabled_agents() {
+        let (dir, p) = project_with_config("block", "budgetUsd: 5\ndisabledAgents:\n  - reviewer\n  - architect\n# end\n");
+        assert!(migrate_project(&p).unwrap());
+        let agents = load_project_agents(&p);
+        assert!(!agents.contains_key("reviewer") && !agents.contains_key("architect") && agents.contains_key("engineer"));
+        let text = fs::read_to_string(cfg_path(&dir)).unwrap();
+        assert!(!text.contains("disabledAgents") && !text.contains("- reviewer") && text.contains("# end"), "{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_never_touches_broken_yaml() {
+        let (dir, p) = project_with_config("broken", "budgetUsd: [oops\n");
+        assert!(migrate_project(&p).is_err());
+        assert_eq!(fs::read_to_string(cfg_path(&dir)).unwrap(), "budgetUsd: [oops\n");
+        assert!(migrated_config("budgetUsd: [oops\n").is_err());
+        // Resolution falls back to keeping everything.
+        assert!(load_project_agents(&p).contains_key("engineer"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrated_config_is_none_when_lists_exist() {
+        assert_eq!(migrated_config(projects::DEFAULT_CONFIG_YAML).unwrap(), None);
+        assert!(migrated_config("enabledAgents: []\n").unwrap().unwrap().contains("enabledWorkflows: ["));
+    }
+
+    #[test]
+    fn set_enabled_adds_many_removes_and_is_idempotent() {
+        let (dir, p) = project_with_config("set", "# note\nenabledAgents: []\nenabledWorkflows: []\nbudgetUsd: 5\n");
+        let before_lib = lib_hash();
+        let two = vec!["engineer".to_string(), "reviewer".to_string()];
+        assert_eq!(set_enabled(&p, DefKind::Agents, &two, true).unwrap(), two);
+        let text = fs::read(cfg_path(&dir)).unwrap();
+        assert_eq!(set_enabled(&p, DefKind::Agents, &two, true).unwrap(), two);
+        assert_eq!(fs::read(cfg_path(&dir)).unwrap(), text, "re-add must not rewrite");
+        assert_eq!(names(&load_project_agents(&p)), ["engineer", "reviewer"]);
+        assert_eq!(set_enabled(&p, DefKind::Agents, &["engineer".to_string()], false).unwrap(), ["reviewer"]);
+        assert_eq!(set_enabled(&p, DefKind::Workflows, &["feature".to_string()], true).unwrap(), ["feature"]);
+        let s = fs::read_to_string(cfg_path(&dir)).unwrap();
+        assert!(s.contains("# note") && s.contains("budgetUsd: 5"));
+        assert_eq!(lib_hash(), before_lib, "builtin library untouched");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_enabled_rejects_unknown_and_empty_without_writing() {
+        let (dir, p) = project_with_config("setbad", "enabledAgents: []\nenabledWorkflows: []\n");
+        let before = fs::read(cfg_path(&dir)).unwrap();
+        let err = set_enabled(&p, DefKind::Agents, &["engineer".to_string(), "ghost".to_string()], true).unwrap_err();
+        assert_eq!(err.to_string(), "no agent named \"ghost\" in the library");
+        assert_eq!(err.downcast_ref::<crate::error::Coded>().unwrap().code, "BAD_REQUEST");
+        assert!(set_enabled(&p, DefKind::Workflows, &["nope".to_string()], true).is_err());
+        assert!(set_enabled(&p, DefKind::Agents, &[], true).is_err());
+        assert_eq!(fs::read(cfg_path(&dir)).unwrap(), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_enabled_on_a_project_layer_name_is_a_noop_and_keeps_the_file() {
+        let (dir, p) = project_with_config("setproj", "enabledAgents: []\nenabledWorkflows: []\n");
         fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
-        fs::create_dir_all(dir.join(".orchestrator/workflows")).unwrap();
-        let p = dir.to_str().unwrap();
-        let agents = load_agents(Some(p));
-        assert!(!agents.is_empty() && agents.values().all(|a| a.source != Layer::Project));
-        let (wfs, _) = load_workflows(Some(p));
-        assert!(!wfs.is_empty() && wfs.values().all(|w| w.source != Layer::Project));
-        assert!(wfs.contains_key("feature"));
-        assert!(agents.contains_key("lead"));
-        assert_eq!(fs::read_dir(dir.join(".orchestrator/agents")).unwrap().count(), 0);
-        assert_eq!(fs::read_dir(dir.join(".orchestrator/workflows")).unwrap().count(), 0);
+        let file = dir.join(".orchestrator/agents/zed.md");
+        fs::write(&file, "---\nname: zed\n---\nhi").unwrap();
+        let before = fs::read(cfg_path(&dir)).unwrap();
+        assert!(set_enabled(&p, DefKind::Agents, &["zed".to_string()], true).unwrap().is_empty());
+        assert!(set_enabled(&p, DefKind::Agents, &["zed".to_string()], false).unwrap().is_empty());
+        assert_eq!(fs::read(cfg_path(&dir)).unwrap(), before);
+        assert!(file.exists());
+        assert!(load_project_agents(&p).contains_key("zed"));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn mark_disabled_flags_only_listed_names() {
-        let mut m = IndexMap::new();
-        m.insert("a".to_string(), fake("a", Layer::Builtin));
-        m.insert("b".to_string(), fake("b", Layer::Builtin));
-        let m = mark_disabled(m, &["b".to_string(), "nope".to_string()]);
-        assert_eq!(m.len(), 2);
-        assert!(!m["a"].disabled && m["b"].disabled);
-    }
-
-    #[test]
-    fn workflow_disabled_agent_checks_agent_and_fix_agent() {
-        let wf = parse_workflow("name: w\nstages:\n  - id: a\n    type: agent\n    agent: architect\n  - id: b\n    type: agent\n    agent: engineer\n    fixAgent: reviewer\n").unwrap();
-        let def = WorkflowDef { name: wf.name, description: String::new(), stages: wf.stages, source: Layer::Builtin, path: String::new(), overrides: vec![], raw: String::new() };
-        assert_eq!(workflow_disabled_agent(&def, &[]), None);
-        assert_eq!(workflow_disabled_agent(&def, &["architect".to_string()]).as_deref(), Some("architect"));
-        assert_eq!(workflow_disabled_agent(&def, &["reviewer".to_string()]).as_deref(), Some("reviewer"));
-        assert_eq!(workflow_disabled_agent(&def, &["other".to_string()]), None);
-    }
-
-    #[test]
-    fn set_agent_disabled_writes_idempotently_and_keeps_the_rest() {
-        let dir = tmp("set");
-        fs::create_dir_all(dir.join(".orchestrator")).unwrap();
-        let cfg = dir.join(".orchestrator/config.yaml");
-        fs::write(&cfg, "# my note\nbudgetUsd: 5\n# disabledAgents: []\n").unwrap();
-        let p = project_at(&dir);
-
-        assert_eq!(set_agent_disabled(&p, "reviewer", true).unwrap(), ["reviewer"]);
-        assert_eq!(set_agent_disabled(&p, "reviewer", true).unwrap(), ["reviewer"]);
-        let text = fs::read_to_string(&cfg).unwrap();
-        assert!(text.contains("# my note") && text.contains("budgetUsd: 5") && text.contains("# disabledAgents: []"));
-        assert_eq!(text.matches("disabledAgents: [").count(), 2, "{text}");
-        assert_eq!(disabled_in(&p), ["reviewer"]);
-        assert!(!load_project_agents(&p).contains_key("reviewer"));
-
-        assert_eq!(set_agent_disabled(&p, "architect", true).unwrap(), ["reviewer", "architect"]);
-        assert_eq!(set_agent_disabled(&p, "reviewer", false).unwrap(), ["architect"]);
-        assert!(load_project_agents(&p).contains_key("reviewer"));
-
-        let before = fs::read(&cfg).unwrap();
-        assert_eq!(set_agent_disabled(&p, "reviewer", false).unwrap(), ["architect"]);
-        assert_eq!(fs::read(&cfg).unwrap(), before, "no-op must not rewrite");
-
-        let err = set_agent_disabled(&p, "ghost", true).unwrap_err().to_string();
-        assert_eq!(err, "no agent named \"ghost\"");
-        assert_eq!(fs::read(&cfg).unwrap(), before);
+    fn set_enabled_never_overwrites_a_broken_config() {
+        let (dir, p) = project_with_config("setbroken", "budgetUsd: [oops\n");
+        assert!(set_enabled(&p, DefKind::Agents, &["engineer".to_string()], true).is_err());
+        assert_eq!(fs::read_to_string(cfg_path(&dir)).unwrap(), "budgetUsd: [oops\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn set_agent_disabled_never_overwrites_a_broken_config() {
-        let dir = tmp("broken");
-        fs::create_dir_all(dir.join(".orchestrator")).unwrap();
-        let cfg = dir.join(".orchestrator/config.yaml");
-        fs::write(&cfg, "budgetUsd: [oops\n").unwrap();
-        assert!(set_agent_disabled(&project_at(&dir), "reviewer", true).is_err());
-        assert_eq!(fs::read_to_string(&cfg).unwrap(), "budgetUsd: [oops\n");
+    fn catalog_flags_added_items() {
+        let (dir, p) = project_with_config("catalog", "enabledAgents: [engineer]\nenabledWorkflows: [feature]\n");
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::write(dir.join(".orchestrator/agents/architect.md"), "---\nname: architect\n---\nmine").unwrap();
+        let agents = catalog(&p, DefKind::Agents);
+        let added = |n: &str| agents.iter().find(|a| a.name == n).unwrap().added;
+        assert!(added("engineer") && added("architect") && !added("reviewer"));
+        assert!(agents.iter().all(|a| a.source != Layer::Project && a.stages.is_empty()));
+        let wfs = catalog(&p, DefKind::Workflows);
+        let feature = wfs.iter().find(|w| w.name == "feature").unwrap();
+        assert!(feature.added && !feature.stages.is_empty() && !feature.agents.is_empty());
+        let mut uniq = feature.agents.clone();
+        uniq.dedup();
+        assert_eq!(uniq, feature.agents);
+        assert!(wfs.iter().any(|w| !w.added));
+        let json = serde_json::to_value(&agents[0]).unwrap();
+        assert!(json.get("added").is_some() && json.get("source").is_some());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workflow_missing_agent_checks_agent_and_fix_agent() {
+        let def = wf("name: w\nstages:\n  - id: a\n    type: agent\n    agent: architect\n  - id: b\n    type: agent\n    agent: engineer\n    fixAgent: reviewer\n");
+        let mut agents = IndexMap::new();
+        assert_eq!(workflow_missing_agent(&def, &agents).as_deref(), Some("architect"));
+        agents.insert("architect".to_string(), fake("architect", Layer::Builtin));
+        agents.insert("engineer".to_string(), fake("engineer", Layer::Builtin));
+        assert_eq!(workflow_missing_agent(&def, &agents).as_deref(), Some("reviewer"));
+        agents.insert("reviewer".to_string(), fake("reviewer", Layer::Builtin));
+        assert_eq!(workflow_missing_agent(&def, &agents), None);
+    }
+
+    #[test]
+    fn check_workflow_runnable_messages() {
+        let (dir, p) = project_with_config("runnable", "enabledAgents: [engineer]\nenabledWorkflows: [feature]\n");
+        assert_eq!(check_workflow_runnable(&p, "nope").unwrap_err().to_string(), "unknown workflow \"nope\"");
+        assert_eq!(check_workflow_runnable(&p, "bugfix").unwrap_err().to_string(), "workflow \"bugfix\" is not enabled for this project");
+        let msg = check_workflow_runnable(&p, "feature").unwrap_err().to_string();
+        assert!(msg.starts_with("workflow \"feature\" needs agent \"") && msg.ends_with("\", which is not enabled for this project"), "{msg}");
+        assert!(check_workflow_runnable(&p, GENERALIST).is_ok());
+        let all = load_workflows(None).0;
+        let agents: Vec<String> = all["feature"].stages.iter().flat_map(|s| [s.agent.clone(), s.fix_agent.clone()]).flatten().collect();
+        set_enabled(&p, DefKind::Agents, &agents, true).unwrap();
+        assert!(check_workflow_runnable(&p, "feature").is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generalist_shapes() {
+        let w = generalist_workflow();
+        assert_eq!(w.name, GENERALIST);
+        assert_eq!(w.stages.len(), 1);
+        assert_eq!(w.stages[0].id, "build");
+        assert_eq!(w.stages[0].kind, StageType::Agent);
+        assert_eq!(w.stages[0].agent.as_deref(), Some(GENERALIST));
+        assert!(parse_workflow(&w.raw).is_ok());
+        let a = generalist_agent("haiku".into());
+        assert_eq!(a.name, GENERALIST);
+        assert_eq!(a.model.as_deref(), Some("haiku"));
+        assert!(a.tools.contains(&"Edit".to_string()) && !a.prompt.is_empty());
     }
 }

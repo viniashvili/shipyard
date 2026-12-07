@@ -53,8 +53,11 @@ settingSources: project
 # Context fill in percent (50-95) at which auto-compact runs.
 # chatCompactThreshold: 80
 
-# Agents turned off for this project (built-in, global or project), e.g. [reviewer]
-# disabledAgents: []
+# Library agents enabled for this project, by name. Agents in .orchestrator/agents are always on.
+enabledAgents: []
+
+# Library workflows enabled for this project, by name. Workflows in .orchestrator/workflows are always on.
+enabledWorkflows: []
 "#;
 
 pub const DEFAULT_COMPACT_THRESHOLD: u32 = 80;
@@ -95,15 +98,22 @@ pub async fn add_project(dir: &str, init_git: bool, name: Option<String>) -> Res
     ensure_dir(&orch.join("agents"))?;
     ensure_dir(&orch.join("workflows"))?;
     let cfg = orch.join("config.yaml");
+    let mut projects = list_projects();
+    let registered = projects.iter().find(|p| p.path == path).cloned();
     if !cfg.exists() {
         fs::write(&cfg, DEFAULT_CONFIG_YAML)?;
+    } else if registered.is_none() {
+        // A fresh registration is opt-in even when the repo already has a config from elsewhere.
+        let raw = fs::read_to_string(&cfg)?;
+        if let Some(new_raw) = opt_in_config(&raw) {
+            fs::write(&cfg, new_raw)?;
+        }
     }
     git::exclude_from_git(&abs, ".orchestrator/runs/").await?;
     git::exclude_from_git(&abs, ".orchestrator/chats/").await?;
 
-    let mut projects = list_projects();
-    if let Some(existing) = projects.iter().find(|p| p.path == path) {
-        return Ok((existing.clone(), created_git));
+    if let Some(existing) = registered {
+        return Ok((existing, created_git));
     }
     let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let hash = sha1_smol::Sha1::from(&path).digest().to_string();
@@ -164,6 +174,47 @@ pub fn set_config_key(raw: &str, key: &str, value: &str) -> String {
         lines.push(format!("{key}: {value}"));
     }
     lines.join("\n") + "\n"
+}
+
+/// Remove the uncommented top-level `key:` line and its continuation lines (indented or `- ` lines).
+/// Every other line, including comments, stays.
+pub fn remove_config_key(raw: &str, key: &str) -> String {
+    let prefix = format!("{key}:");
+    let mut out: Vec<&str> = vec![];
+    let mut skipping = false;
+    let mut removed = false;
+    for l in raw.lines() {
+        if skipping {
+            if l.starts_with(' ') || l.starts_with('\t') || l.starts_with("- ") || l == "-" {
+                continue;
+            }
+            skipping = false;
+        }
+        if !removed && l.starts_with(&prefix) {
+            removed = true;
+            skipping = true;
+            continue;
+        }
+        out.push(l);
+    }
+    if out.is_empty() { String::new() } else { out.join("\n") + "\n" }
+}
+
+/// For a config that lacks the enabled lists, the text with both set to `[]`; None if nothing to do
+/// (lists present, or the YAML is broken).
+fn opt_in_config(raw: &str) -> Option<String> {
+    let cfg = serde_yaml::from_str::<Option<ProjectConfig>>(raw).ok()?.unwrap_or_default();
+    if cfg.enabled_agents.is_some() && cfg.enabled_workflows.is_some() {
+        return None;
+    }
+    let mut out = raw.to_string();
+    if cfg.enabled_agents.is_none() {
+        out = set_config_list(&out, "enabledAgents", &[]);
+    }
+    if cfg.enabled_workflows.is_none() {
+        out = set_config_list(&out, "enabledWorkflows", &[]);
+    }
+    Some(remove_config_key(&out, "disabledAgents"))
 }
 
 /// Replace (or append) top-level `key:` with a one-line flow list, e.g. `disabledAgents: ["a", "b"]`.
@@ -262,27 +313,50 @@ mod tests {
         let out = set_config_list("disabledAgents:\n- x\n# tail\n", "disabledAgents", &[]);
         assert_eq!(out, "disabledAgents: []\n# tail\n");
         let cfg: ProjectConfig = serde_yaml::from_str(&set_config_list(DEFAULT_CONFIG_YAML, "disabledAgents", &items)).unwrap();
-        assert_eq!(cfg.disabled_agents(), items.as_slice());
+        assert_eq!(cfg.disabled_agents.as_deref(), Some(items.as_slice()));
     }
 
     #[test]
-    fn disabled_agents_config_parses_and_rejects_non_lists() {
-        let cfg: ProjectConfig = serde_yaml::from_str("disabledAgents: [reviewer, qa]\n").unwrap();
-        assert_eq!(cfg.disabled_agents(), ["reviewer", "qa"]);
-        assert!(serde_yaml::from_str::<ProjectConfig>("budgetUsd: 1\n").unwrap().disabled_agents().is_empty());
-        assert!(serde_yaml::from_str::<ProjectConfig>("disabledAgents:\n").unwrap().disabled_agents().is_empty());
-        let v: Value = serde_yaml::from_str("disabledAgents: x\n").unwrap();
+    fn enabled_lists_parse_and_default_config_is_opt_in() {
+        let cfg: ProjectConfig = serde_yaml::from_str("enabledAgents: [a, b]\n").unwrap();
+        assert_eq!(cfg.enabled_agents.as_deref(), Some(&["a".to_string(), "b".to_string()][..]));
+        assert_eq!(cfg.enabled_workflows, None);
+        let default: ProjectConfig = serde_yaml::from_str::<Option<ProjectConfig>>(DEFAULT_CONFIG_YAML).unwrap().unwrap();
+        assert_eq!(default.enabled_agents, Some(vec![]));
+        assert_eq!(default.enabled_workflows, Some(vec![]));
+        assert_eq!(default.disabled_agents, None);
+        let v: Value = serde_yaml::from_str("enabledAgents: x\n").unwrap();
         assert!(serde_yaml::from_value::<ProjectConfig>(v).is_err());
-        let default: Option<ProjectConfig> = serde_yaml::from_str(DEFAULT_CONFIG_YAML).unwrap();
-        assert!(default.unwrap().disabled_agents().is_empty());
     }
 
     #[test]
-    fn save_config_raw_rejects_a_scalar_disabled_agents() {
+    fn remove_config_key_drops_key_and_continuations_only() {
+        let raw = "# disabledAgents: []\nbudgetUsd: 1\ndisabledAgents:\n  - x\n- y\n# tail\nmodels: {}\n";
+        assert_eq!(remove_config_key(raw, "disabledAgents"), "# disabledAgents: []\nbudgetUsd: 1\n# tail\nmodels: {}\n");
+        assert_eq!(remove_config_key("a: 1\ndisabledAgents: [x]\n", "disabledAgents"), "a: 1\n");
+        assert_eq!(remove_config_key("a: 1\n", "disabledAgents"), "a: 1\n");
+    }
+
+    #[test]
+    fn opt_in_config_only_fills_missing_lists() {
+        let out = opt_in_config("budgetUsd: 1\ndisabledAgents: [x]\n").unwrap();
+        let cfg: ProjectConfig = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(cfg.enabled_agents, Some(vec![]));
+        assert_eq!(cfg.enabled_workflows, Some(vec![]));
+        assert!(!out.contains("disabledAgents"));
+        let partial = opt_in_config("enabledAgents: [a]\n").unwrap();
+        assert!(partial.contains("enabledAgents: [\"a\"]") || partial.contains("enabledAgents: [a]"));
+        assert!(partial.contains("enabledWorkflows: []"));
+        assert!(opt_in_config(DEFAULT_CONFIG_YAML).is_none());
+        assert!(opt_in_config("budgetUsd: [oops\n").is_none());
+    }
+
+    #[test]
+    fn save_config_raw_rejects_a_scalar_enabled_list() {
         let dir = std::env::temp_dir().join(format!("shipyard-cfg-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let p = Project { id: "t".into(), name: "t".into(), path: dir.display().to_string(), added_at: String::new() };
-        let err = save_config_raw(&p, "disabledAgents: x\n").unwrap_err().to_string();
+        let err = save_config_raw(&p, "enabledAgents: x\n").unwrap_err().to_string();
         assert!(err.contains("invalid setting"), "{err}");
         assert!(!dir.exists());
         let _ = fs::remove_dir_all(&dir);

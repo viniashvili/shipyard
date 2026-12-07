@@ -19,7 +19,7 @@ use crate::chat::{self, ChatManager};
 use crate::engine::Engine;
 use crate::error::Coded;
 use crate::export::export_claude_agents;
-use crate::library::{self, AgentInput};
+use crate::library::{self, AgentInput, DefKind};
 use crate::paths::web_dist;
 use crate::projects;
 use crate::types::{Layer, Project};
@@ -103,8 +103,9 @@ pub fn router(state: AppState) -> Router {
         .route("/projects", get(list_projects).post(add_project))
         .route("/projects/{id}", delete(remove_project))
         .route("/projects/{id}/config", get(get_config).put(put_config).patch(patch_config))
-        .route("/projects/{id}/agents/{name}/disable", post(disable_agent))
-        .route("/projects/{id}/agents/{name}/enable", post(enable_agent))
+        .route("/projects/{id}/library/catalog", get(library_catalog))
+        .route("/projects/{id}/library/{kind}/add", post(library_add))
+        .route("/projects/{id}/library/{kind}/remove", post(library_remove))
         .route("/projects/{id}/chats", get(list_chats).post(create_chat))
         .route("/projects/{id}/chats/{chat}", get(get_chat).patch(rename_chat).delete(delete_chat))
         .route("/projects/{id}/chats/{chat}/messages", post(send_message))
@@ -177,10 +178,12 @@ async fn remove_project(UrlPath(id): UrlPath<String>) -> ApiResult {
 
 async fn get_config(UrlPath(id): UrlPath<String>) -> ApiResult {
     let project = projects::get_project(&id)?;
+    let _ = library::migrate_project(&project);
     let cfg = projects::load_config(&project);
     Ok(Json(json!({
         "raw": projects::read_config_raw(&project),
-        "disabledAgents": cfg.disabled_agents(),
+        "enabledAgents": cfg.enabled_agents.clone().unwrap_or_default(),
+        "enabledWorkflows": cfg.enabled_workflows.clone().unwrap_or_default(),
         "chatAutoStart": cfg.chat_auto_start == Some(true),
         "chatAutoCompact": cfg.chat_auto_compact == Some(true),
         "chatCompactThreshold": projects::compact_threshold(&cfg),
@@ -214,18 +217,39 @@ async fn patch_config(UrlPath(id): UrlPath<String>, Json(b): Json<ConfigPatch>) 
     Ok(Json(json!({ "ok": true, "raw": raw })))
 }
 
-async fn set_agent_disabled(id: &str, name: &str, disabled: bool) -> ApiResult {
+#[derive(Deserialize)]
+struct CatalogQuery {
+    kind: Option<String>,
+}
+
+fn def_kind(kind: &str) -> Result<DefKind, ApiError> {
+    Ok(kind.parse()?)
+}
+
+async fn library_catalog(UrlPath(id): UrlPath<String>, Query(q): Query<CatalogQuery>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    let kind = def_kind(q.kind.as_deref().unwrap_or_default())?;
+    Ok(Json(json!({ "items": library::catalog(&project, kind) })))
+}
+
+#[derive(Deserialize)]
+struct NamesBody {
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+async fn set_enabled(id: &str, kind: &str, names: &[String], enabled: bool) -> ApiResult {
     let project = projects::get_project(id)?;
-    let list = library::set_agent_disabled(&project, name, disabled)?;
-    Ok(Json(json!({ "ok": true, "disabledAgents": list })))
+    let list = library::set_enabled(&project, def_kind(kind)?, names, enabled)?;
+    Ok(Json(json!({ "ok": true, "enabled": list })))
 }
 
-async fn disable_agent(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResult {
-    set_agent_disabled(&id, &name, true).await
+async fn library_add(UrlPath((id, kind)): UrlPath<(String, String)>, Json(b): Json<NamesBody>) -> ApiResult {
+    set_enabled(&id, &kind, &b.names, true).await
 }
 
-async fn enable_agent(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResult {
-    set_agent_disabled(&id, &name, false).await
+async fn library_remove(UrlPath((id, kind)): UrlPath<(String, String)>, Json(b): Json<NamesBody>) -> ApiResult {
+    set_enabled(&id, &kind, &b.names, false).await
 }
 
 #[derive(Deserialize)]
@@ -347,12 +371,13 @@ async fn dismiss_proposal(State(s): State<AppState>, UrlPath((id, chat, pid)): U
 // ---------------------------------------------------------------- library
 
 async fn get_library(Query(q): Query<Scope>) -> ApiResult {
-    let p = q.project_path()?;
-    let (workflows, errors) = library::load_workflows(p.as_deref());
-    let mut agents = library::load_agents(p.as_deref());
-    if let Some(id) = &q.project {
-        agents = library::mark_disabled(agents, projects::load_config(&projects::get_project(id)?).disabled_agents());
-    }
+    let (agents, (workflows, errors)) = match &q.project {
+        Some(id) => {
+            let project = projects::get_project(id)?;
+            (library::load_project_agents(&project), library::load_project_workflows(&project))
+        }
+        None => (library::load_agents(None), library::load_workflows(None)),
+    };
     Ok(Json(json!({
         "agents": agents.into_values().collect::<Vec<_>>(),
         "workflows": workflows.into_values().collect::<Vec<_>>(),
