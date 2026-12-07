@@ -266,3 +266,5 @@ export interface GeneratedAgent {
 export type GenerateResult =
   | { kind: 'agent'; agent: GeneratedAgent }
   | { kind: 'workflow'; raw: string; workflow: { name: string; description: string; stages: unknown[] }; missingAgents: string[] };
+
+export interface ReviseRequest { kind: 'agent' | 'workflow'; name: string; instruction: string; projectId?: string; model?: string }

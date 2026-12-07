@@ -2,17 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../api.ts';
 import type { GenerateResult } from '../types.ts';
-
-const MODELS = ['opus', 'sonnet', 'haiku'] as const;
-type GenModel = typeof MODELS[number];
-const MODEL_KEY = 'shipyard.generateModel';
-
-function storedModel(): GenModel {
-  try {
-    const v = localStorage.getItem(MODEL_KEY);
-    return MODELS.find((m) => m === v) ?? 'sonnet';
-  } catch { return 'sonnet'; }
-}
+import { MODELS, saveModel, storedModel, type GenModel } from '../generateModel.ts';
 
 /** Start phase of "new agent / workflow": describe it for the model, or go straight to the blank form. Persists nothing. */
 export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel }: {
@@ -72,7 +62,7 @@ export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel
             onChange={(e) => {
               const m = e.target.value as GenModel;
               setModel(m);
-              try { localStorage.setItem(MODEL_KEY, m); } catch { /* storage unavailable */ }
+              saveModel(m);
             }}>
             {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
