@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search, Settings as SettingsIcon } from 'lucide-react';
-import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run, type Settings } from './api.ts';
+import { useFetch, useLive, usePath, navigate, type ProjectRow, type Run, type Settings } from './api.ts';
 import { DryDock, Link, ToastHost, toast } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
 import { UiContext, useUi, type Ui } from './ui.tsx';
@@ -31,7 +31,6 @@ export function landingTarget(landing: Settings['landingPage'], projects: Projec
 
 export function App() {
   const path = usePath();
-  const connected = useConnected();
   const projects = useFetch<ProjectRow[]>('/projects');
   const runsQ = useFetch<Run[]>('/runs');
   const settings = useFetch<Settings>('/settings');
@@ -116,7 +115,7 @@ export function App() {
   return (
     <UiContext.Provider value={ui}>
       <div className={`window ${navOpen ? 'nav-open' : ''}`}>
-        <Sidebar section={section} id={id} connected={connected} />
+        <Sidebar section={section} id={id} />
         <div className="main" onClick={() => navOpen && setNavOpen(false)}>{page}</div>
       </div>
       <ToastHost />
@@ -127,7 +126,7 @@ export function App() {
   );
 }
 
-function Sidebar({ section, id, connected }: { section?: string; id?: string; connected: boolean }) {
+function Sidebar({ section, id }: { section?: string; id?: string }) {
   const ui = useUi();
   const activeProject = section === 'projects' ? id : section === 'runs' ? ui.runs.find((r) => r.id === id)?.projectId : undefined;
   const working = ui.runs.reduce((n, r) => n + r.invocations.filter((i) => i.status === 'running').length, 0);
@@ -189,10 +188,6 @@ function Sidebar({ section, id, connected }: { section?: string; id?: string; co
         <Link to="/settings" className={`side-item ${section === 'settings' ? 'active' : ''}`} aria-current={section === 'settings' ? 'page' : undefined}>
           <SettingsIcon size={15} /><span className="label">Settings</span>
         </Link>
-        <div className="side-foot">
-          <span className="dot" style={{ background: connected ? 'var(--green)' : 'var(--amber)' }} />
-          {connected ? 'Live' : 'Reconnecting…'}
-        </div>
       </div>
     </aside>
   );
