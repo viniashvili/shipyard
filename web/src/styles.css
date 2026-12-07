@@ -1,7 +1,7 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 
-/* Theming: <html data-theme="dark|light" data-template="shipyard|harbor|slate|ember|meadow|graphite">.
+/* Theming: <html data-theme="dark|light" data-template="tide|shipyard|harbor|slate|ember|meadow|graphite">.
    Block A (:root, [data-theme=dark]) is Shipyard dark and holds every token; block B ([data-theme=light]) is
    Shipyard light; the [data-template][data-theme] blocks override only skin tokens (surfaces, line, accent, radius,
    display). Selectors are bare attributes so a preview element can re-scope a palette. Colour literals live only in
@@ -29,7 +29,19 @@
    status figures over all templates still hold, graphite's own: red/dark 5.76, run/light 5.78):
      --text 14.10 (dark) / 14.60 (light); --text-2 7.88 / 8.61; --text-3 6.48 / 6.37 (muted badge on gray tint >= 5.0) (lowest over 5 surfaces)
      --accent as text vs card and window 12.12 / 14.02; --on-accent on --accent 13.31 / 14.89; on --accent-hover 16.69 / 10.44
-   Status colours also measure >= 5.47:1 against --window. Status, text and agent colours vary by mode only. */
+   Status colours also measure >= 5.47:1 against --window. Status, text and agent colours vary by mode only.
+   Tide (7th template, default; own text and status colours; measured over ground/window/sidebar/card/card-2/card-hover
+   and over the glass composites, taken over the brightest mesh point = all three glows stacked, the worst case):
+     --text 12.23 (dark) / 13.92 (light); --text-2 7.77 / 6.73; --text-3 5.35 / 5.29 (lowest over all surfaces and glass)
+     --accent as text vs card, window, glass  7.16 / 5.20; --on-accent on --accent 8.13 / 6.38; on --accent-hover 10.30 / 8.57
+     --run 6.23 / 5.26; --green 8.87 / 4.99; --amber 10.15 / 4.83; --red 5.47 / 4.86; --violet 6.47 / 4.99; --pink 6.60 / 4.79
+     --*-fg log/diff text vs card and --sunken  >= 7.65 (dark); light equals the status figures (>= 5.23 on --sunken)
+     badge text on its 6% tint (card or glass)  >= 5.46 (dark) / >= 5.16 (light)
+     --ag-* vs card 5.95 (dark, ag-integrator) / 5.11 (light, ag-engineer); --logo-hull vs sidebar 16.23 / 11.86
+     focus ring (--accent) vs window, card, glass  >= 7.31 (dark) / >= 5.77 (light), above the 3:1 floor
+   Light glass is more opaque (window/sidebar 90%, card 94%, dialog 96%) than dark (72/62/78/90%) to hold these figures.
+   Where backdrop-filter is unsupported (@supports not), Tide surfaces use the opaque tokens, the same values measured
+   against ground/window/sidebar/card above, so the floors hold without glass. */
 
 /* Block A: Shipyard dark. Original variables are literal (byte-identical to the pre-theming :root). */
 :root, [data-theme='dark'] {
@@ -287,6 +299,53 @@
   --line-rgb: 24, 24, 27; --ink-rgb: 24, 24, 27;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233f3f46' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   --radius: 3px; --display: var(--mono);
+}
+
+/* Tide: teal-blue accent, soft glass. Complete palette (surfaces, text, status, logo, scrim, shadow, chevron) plus the
+   Tide-only --glow, --mesh-1/2/3 and --glass-* (surface opacity inside @supports backdrop-filter). */
+[data-template='tide'][data-theme='dark'] {
+  --ground: #08111f; --window: #0c1830; --sidebar: #091327; --card: #11203c; --card-2: #162a4a; --card-hover: #172c4d;
+  --field: rgba(150, 200, 240, 0.06);
+  --line: rgba(140, 190, 235, 0.16);
+  --line-2: rgba(140, 190, 235, 0.28);
+  --text: #e8f1fb; --text-2: #b0c3dc; --text-3: #8aa2c4;
+  --accent: #4cc3d9; --accent-soft: rgba(76, 195, 217, 0.16); --accent-hover: #7ad8e8; --on-accent: #03202a;
+  --line-rgb: 140, 190, 235; --ink-rgb: 150, 200, 240;
+  --run: #7fa6ff; --blue: var(--run); --run-fg: #a9c3ff;
+  --green: #5fe08a; --green-fg: #8cecaa;
+  --amber: #ffcf5c; --amber-fg: #ffdc8a;
+  --red: #ff6b8a; --red-fg: #ffa3b6;
+  --violet: #b49cff; --violet-fg: #cfc0ff;
+  --pink: #f58ac4;
+  --logo-a: #4cc3d9; --logo-b: #7fa6ff; --logo-c: #6ee7b0; --logo-hull: #e8f1fb;
+  --scrim: rgba(4, 10, 22, 0.62); --shadow: rgba(0, 6, 20, 0.55);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b0c3dc' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --radius: 10px; --display: var(--font);
+  --glow: rgba(76, 195, 217, 0.38);
+  --mesh-1: rgba(32, 200, 214, 0.2); --mesh-2: rgba(80, 120, 255, 0.18); --mesh-3: rgba(150, 120, 250, 0.12);
+  --glass-win: 72%; --glass-side: 62%; --glass-card: 78%; --glass-dialog: 90%;
+}
+[data-template='tide'][data-theme='light'] {
+  --ground: #eaf3fa; --window: #f4f9fd; --sidebar: #e1edf7; --card: #ffffff; --card-2: #edf4fb; --card-hover: #e4eff9;
+  --field: rgba(20, 70, 120, 0.05);
+  --line: rgba(20, 70, 120, 0.14);
+  --line-2: rgba(20, 70, 120, 0.24);
+  --text: #0c1c33; --text-2: #3a506b; --text-3: #4a6078;
+  --accent: #086785; --accent-soft: rgba(8, 103, 133, 0.12); --accent-hover: #065270; --on-accent: #ffffff;
+  --line-rgb: 20, 70, 120; --ink-rgb: 20, 70, 120;
+  --run: #2456c9; --blue: var(--run); --run-fg: var(--run);
+  --green: #17703f; --green-fg: var(--green);
+  --amber: #8a5a00; --amber-fg: var(--amber);
+  --red: #c0203f; --red-fg: var(--red);
+  --violet: #6d43d6; --violet-fg: var(--violet);
+  --pink: #b8286f;
+  --logo-a: #086785; --logo-b: #2456c9; --logo-c: #17703f; --logo-hull: #1a2b4a;
+  --scrim: rgba(14, 40, 70, 0.35); --shadow: rgba(20, 60, 110, 0.22);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233a506b' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --radius: 10px; --display: var(--font);
+  --glow: rgba(8, 103, 133, 0.28);
+  --mesh-1: rgba(40, 190, 210, 0.22); --mesh-2: rgba(90, 140, 255, 0.18); --mesh-3: rgba(170, 140, 255, 0.14);
+  --glass-win: 90%; --glass-side: 90%; --glass-card: 94%; --glass-dialog: 96%;
 }
 
 * { box-sizing: border-box; }
@@ -786,6 +845,110 @@ details > summary { cursor: pointer; }
   .hull-seg.running { animation: none; }
   .spin, .overlay, .dialog { animation: none; }
   .tcard, .tcard::before, .tcard::after, .sidebar { transition: none; }
+}
+
+/* ---------------------------------------------------------------- Tide skin (all rules scoped to [data-template='tide']) */
+/* Mesh background instead of the drafting grid. html.desktop body (higher specificity) stays transparent. */
+[data-template='tide'] body {
+  background-color: var(--ground);
+  background-image:
+    radial-gradient(900px 620px at 10% -8%, var(--mesh-1), transparent 62%),
+    radial-gradient(820px 600px at 96% 8%, var(--mesh-2), transparent 62%),
+    radial-gradient(760px 620px at 68% 112%, var(--mesh-3), transparent 62%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ground) 88%, var(--mesh-2)), var(--ground));
+  background-size: auto;
+  background-attachment: fixed;
+}
+
+/* Shell: rounded, no crop marks. */
+[data-template='tide'] .window {
+  border-radius: 14px; border-color: var(--line-2);
+  box-shadow: 0 30px 80px -30px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.08);
+}
+[data-template='tide'] .window::before, [data-template='tide'] .window::after,
+[data-template='tide'] .tcard::before, [data-template='tide'] .tcard::after { display: none; }
+
+/* Radii: 12px surfaces, 10px inner. */
+[data-template='tide'] :is(.card, .block, .tcard, .dialog, .tpl-card, .doc-preview, .diff, .log.tall, .code-block, .markdown pre, .note) { border-radius: 12px; }
+[data-template='tide'] .dialog { border-radius: 14px; border-color: var(--line-2); box-shadow: 0 30px 80px -24px var(--shadow), 0 0 0 1px rgba(var(--line-rgb), 0.2), inset 0 1px 0 rgba(var(--ink-rgb), 0.08); }
+[data-template='tide'] :is(.tool-list, .review-row.bulk, .col-empty, .dock-banner, input, select, textarea, .side-search) { border-radius: 10px; }
+[data-template='tide'] .bubble { border-radius: 14px; }
+[data-template='tide'] .palette-item, [data-template='tide'] .pick { border-radius: 12px; }
+[data-template='tide'] .card, [data-template='tide'] .block, [data-template='tide'] .tcard { box-shadow: 0 10px 28px -16px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.07); }
+[data-template='tide'] .tcard:hover { border-color: rgba(var(--line-rgb), 0.4); box-shadow: 0 0 0 1px rgba(var(--line-rgb), 0.3), 0 12px 30px -14px var(--glow); }
+[data-template='tide'] .tcard.needs { border-color: color-mix(in srgb, var(--red) 70%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--red) 25%, transparent); }
+[data-template='tide'] .block.needs .block-head { background: color-mix(in srgb, var(--amber) 10%, transparent); }
+
+/* Pills and circles. */
+[data-template='tide'] :is(.btn, .chip, .badge, .count-pill, .seg, .seg button, .side-item) { border-radius: 999px; }
+[data-template='tide'] :is(.icon-btn, .agent-ico, .agent-ico.lg, .col-head .sq) { border-radius: 50%; }
+[data-template='tide'] .btn { letter-spacing: 0; }
+[data-template='tide'] .btn.light { box-shadow: 0 6px 18px -8px var(--glow); }
+[data-template='tide'] .btn:disabled { box-shadow: none; }
+[data-template='tide'] .review-row input { border-radius: 10px; }
+[data-template='tide'] .logo rect { rx: 4px; }
+[data-template='tide'] .logo { shape-rendering: geometricPrecision; }
+[data-template='tide'] .col-head .count::before, [data-template='tide'] .col-head .count::after { content: ''; }
+
+/* Sentence case, sans outside code. */
+[data-template='tide'] :is(.card > h2, .dialog-head, .col-head, .side-section, .table th) { text-transform: none; letter-spacing: 0.01em; }
+[data-template='tide'] .badge { text-transform: none; letter-spacing: 0.01em; }
+[data-template='tide'] :is(.col-empty, .dock-banner, .hull-name, .hull-agent, .block-row .sub, .agent-action, .agent-run .sub, .tl-item .right) { font-family: var(--font); font-variant-numeric: tabular-nums; }
+
+/* Pipeline strips as pills, no connector, no running stripes. */
+[data-template='tide'] .hull { gap: 6px; }
+[data-template='tide'] .hull-seg { clip-path: none; margin-left: 0; border-radius: 999px; padding: 8px 18px; }
+[data-template='tide'] .hull-seg.running { background: color-mix(in srgb, var(--run) 16%, transparent); box-shadow: inset 0 0 12px -4px var(--run); animation: none; }
+[data-template='tide'] .hull-seg.awaiting { background: color-mix(in srgb, var(--amber) 12%, transparent); }
+[data-template='tide'] .stage-chip { border-radius: 999px; padding: 9px 18px; }
+[data-template='tide'] .stage-chip + .stage-chip::before { display: none; }
+
+/* Focus ring plus glow; glow on active and selected items. */
+[data-template='tide'] :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 5px var(--glow); }
+[data-template='tide'] :is(.agent-row, .chat-list-item .pick, .mode-seg button):focus-visible { outline-offset: -2px; box-shadow: inset 0 0 0 3px var(--glow); }
+[data-template='tide'] :is(input, select, textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 0 18px -2px var(--glow); }
+[data-template='tide'] :is(.composer, .palette-input input):focus { box-shadow: none; }
+[data-template='tide'] :is(.side-item.active, .pick.active, .palette-item.active) { background: var(--accent-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 16px -4px var(--glow); }
+[data-template='tide'] .seg button.active { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent), 0 0 12px -3px var(--glow); }
+[data-template='tide'] .tpl-card[aria-checked='true'] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 22px -6px var(--glow); }
+
+/* Appearance previews: scoped on the preview element so other templates' previews are unchanged. */
+.tpl-preview[data-template='tide'] {
+  border-radius: 12px; background-color: var(--window);
+  background-image:
+    radial-gradient(120px 90px at 8% 0%, var(--mesh-1), transparent 70%),
+    radial-gradient(110px 80px at 100% 20%, var(--mesh-2), transparent 70%),
+    radial-gradient(110px 80px at 70% 110%, var(--mesh-3), transparent 70%);
+}
+.tpl-preview[data-template='tide'] .tp-side { background: color-mix(in srgb, var(--sidebar) 80%, transparent); }
+.tpl-preview[data-template='tide'] .tp-side i { border-radius: 999px; }
+.tpl-preview[data-template='tide'] .tp-side i:first-child { box-shadow: 0 0 0 1px var(--accent); }
+.tpl-preview[data-template='tide'] .tp-card { border-radius: 10px; }
+.tpl-preview[data-template='tide'] :is(.tp-btn, .tp-chip) { border-radius: 999px; }
+
+/* Glass only where backdrop-filter works; otherwise the opaque tokens above apply. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-template='tide'] .window { background: color-mix(in srgb, var(--window) var(--glass-win), transparent); }
+  [data-template='tide'] .sidebar { background: color-mix(in srgb, var(--sidebar) var(--glass-side), transparent); }
+  [data-template='tide'] .card, [data-template='tide'] .block {
+    background: color-mix(in srgb, var(--card) var(--glass-card), transparent);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  }
+  [data-template='tide'] .tcard:not(.needs) { background: color-mix(in srgb, var(--card) 92%, transparent); }
+  [data-template='tide'] .tcard:not(.needs):hover { background: color-mix(in srgb, var(--card-hover) 92%, transparent); }
+  [data-template='tide'] .dialog {
+    background: color-mix(in srgb, var(--card) var(--glass-dialog), transparent);
+    -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%);
+  }
+  [data-template='tide'] .overlay { -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+}
+
+/* Mobile: repeat overrides that the Tide rules above would out-specify. */
+@media (max-width: 760px) {
+  [data-template='tide'] .window { border-radius: 0; border: none; box-shadow: none; }
+  [data-template='tide'] .sidebar { background: var(--sidebar); }
+  [data-template='tide'] .hull-seg { flex: 1 1 140px; margin-left: 0; clip-path: none; }
+  [data-template='tide'] .window.nav-open .sidebar { box-shadow: 20px 0 60px var(--shadow); }
 }
 
 /* ---------------------------------------------------------------- desktop app (Electron, native vibrancy) */
