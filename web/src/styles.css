@@ -721,3 +721,8 @@ html.desktop .overlay { background: rgba(0, 0, 0, 0.35); }
 .dialog-body:has(> .picker-body) { max-height: none; overflow: visible; padding: 0; }
 .picker-body { max-height: calc(100dvh - 180px); overflow: auto; padding: 16px 18px; }
 .overlay:has(.picker-body) { padding-top: 4vh; }
+
+.gen-box { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: var(--radius); padding: 16px; display: grid; gap: 10px; }
+.gen-box textarea { width: 100%; resize: vertical; }
+.or-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.or-divider::before, .or-divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
