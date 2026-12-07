@@ -4,6 +4,7 @@ pub mod api;
 pub mod chat;
 pub mod checks;
 pub mod claude;
+pub mod connections;
 pub mod engine;
 pub mod error;
 pub mod export;

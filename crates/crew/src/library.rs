@@ -383,13 +383,41 @@ pub fn lead_agent(project: &Project) -> Option<AgentDef> {
     load_agents(Some(&project.path)).get("lead").cloned()
 }
 
-/// Model for the lead: `models.lead`, else the lead agent's model, else sonnet.
+/// Model for `agent`: run override > project models[agent] > settings models[agent] > the agent's own model > sonnet.
+pub fn resolve_model(
+    run_override: Option<&str>,
+    project: Option<&IndexMap<String, String>>,
+    settings: &IndexMap<String, String>,
+    agent: &str,
+    agent_model: Option<&str>,
+) -> String {
+    run_override
+        .or_else(|| project.and_then(|m| m.get(agent)).map(String::as_str))
+        .or_else(|| settings.get(agent).map(String::as_str))
+        .or(agent_model)
+        .unwrap_or("sonnet")
+        .to_string()
+}
+
+/// Model for the lead: project `models.lead`, else settings `models.lead`, else the lead agent's model, else sonnet.
 pub fn lead_model(project: &Project, cfg: &ProjectConfig) -> String {
-    cfg.models
-        .as_ref()
-        .and_then(|m| m.get("lead").cloned())
-        .or_else(|| lead_agent(project).and_then(|a| a.model))
-        .unwrap_or_else(|| "sonnet".to_string())
+    let agent_model = lead_agent(project).and_then(|a| a.model);
+    resolve_model(None, cfg.models.as_ref(), &settings::current().models, LEAD, agent_model.as_deref())
+}
+
+/// What each library mode enables, for the Settings page: {empty|starter|full: {agents, workflows}}, names sorted.
+pub fn mode_preview() -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for mode in [LibraryMode::Empty, LibraryMode::Starter, LibraryMode::Full] {
+        let (agents, workflows) = visible_builtins(mode);
+        let sorted = |set: HashSet<String>| {
+            let mut v: Vec<String> = set.into_iter().collect();
+            v.sort();
+            v
+        };
+        out.insert(mode.as_str().to_string(), serde_json::json!({"agents": sorted(agents), "workflows": sorted(workflows)}));
+    }
+    serde_json::Value::Object(out)
 }
 
 /// Engineer-style agent synthesized when a project has no agent for the job.
@@ -760,6 +788,39 @@ mod tests {
         let cfg = projects::load_config(&p);
         assert_eq!(lead_model(&p, &cfg), lead_agent(&p).unwrap().model.unwrap_or("sonnet".into()));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_model_precedence() {
+        let map = |k: &str, v: &str| IndexMap::from([(k.to_string(), v.to_string())]);
+        let (proj, sett) = (map("eng", "opus"), map("eng", "haiku"));
+        assert_eq!(resolve_model(Some("x"), Some(&proj), &sett, "eng", Some("sonnet")), "x");
+        assert_eq!(resolve_model(None, Some(&proj), &sett, "eng", Some("sonnet")), "opus");
+        assert_eq!(resolve_model(None, None, &sett, "eng", Some("sonnet")), "haiku");
+        assert_eq!(resolve_model(None, Some(&proj), &sett, "other", Some("fable")), "fable");
+        assert_eq!(resolve_model(None, None, &IndexMap::new(), "other", None), "sonnet");
+    }
+
+    #[test]
+    fn lead_model_falls_back_to_settings_models() {
+        let (dir, p) = project_with_config("leadsettings", "enabledAgents: []\nenabledWorkflows: []\n");
+        let mut s = settings::Settings::new(LibraryMode::Full, true);
+        s.models.insert("lead".into(), "haiku".into());
+        settings::with_settings(s, || assert_eq!(lead_model(&p, &projects::load_config(&p)), "haiku"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mode_preview_lists_what_each_mode_enables() {
+        let v = mode_preview();
+        assert_eq!(v["empty"]["agents"], serde_json::json!(["lead"]));
+        assert_eq!(v["empty"]["workflows"], serde_json::json!([]));
+        assert_eq!(v["starter"]["workflows"], serde_json::json!(["bugfix", "feature", "quick"]));
+        assert!(v["starter"]["agents"].as_array().unwrap().iter().any(|a| a == "lead"));
+        let b = builtin_library();
+        let files = |d: &str, ext: &str| list_files(&b.join(d), &[ext]).len();
+        assert_eq!(v["full"]["agents"].as_array().unwrap().len(), files("agents", ".md"));
+        assert_eq!(v["full"]["workflows"].as_array().unwrap().len(), files("workflows", ".yaml") + files("workflows", ".yml"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::Result;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,11 +43,89 @@ impl FromStr for LibraryMode {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    #[default]
+    Blue,
+    Violet,
+    Green,
+    Orange,
+    Rose,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FontSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+pub const ACCENTS: [&str; 5] = ["blue", "violet", "green", "orange", "rose"];
+/// Optional workflow stages a user may skip by default.
+pub const SKIPPABLE_STAGES: [&str; 2] = ["design", "review"];
+
+fn auto() -> String {
+    "auto".to_string()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub library_mode: LibraryMode,
     pub onboarding_completed: bool,
+    #[serde(default = "auto")]
+    pub default_workflow: String,
+    #[serde(default)]
+    pub models: IndexMap<String, String>,
+    #[serde(default)]
+    pub skip_stages: Vec<String>,
+    #[serde(default)]
+    pub theme: Theme,
+    #[serde(default)]
+    pub accent: Accent,
+    #[serde(default)]
+    pub density: Density,
+    #[serde(default)]
+    pub font_size: FontSize,
+    #[serde(default)]
+    pub reduced_motion: bool,
+}
+
+impl Settings {
+    pub fn new(library_mode: LibraryMode, onboarding_completed: bool) -> Self {
+        Settings {
+            library_mode,
+            onboarding_completed,
+            default_workflow: auto(),
+            models: IndexMap::new(),
+            skip_stages: Vec::new(),
+            theme: Theme::default(),
+            accent: Accent::default(),
+            density: Density::default(),
+            font_size: FontSize::default(),
+            reduced_motion: false,
+        }
+    }
 }
 
 pub fn settings_file(home: &Path) -> PathBuf {
@@ -68,9 +147,9 @@ pub fn resolve_in(home: &Path) -> Settings {
         return s;
     }
     let s = if has_prior_state(home) {
-        Settings { library_mode: LibraryMode::Full, onboarding_completed: true }
+        Settings::new(LibraryMode::Full, true)
     } else {
-        Settings { library_mode: LibraryMode::Starter, onboarding_completed: false }
+        Settings::new(LibraryMode::Starter, false)
     };
     if let Err(e) = write_json(&settings_file(home), &s) {
         eprintln!("[settings] could not write {}: {e}", settings_file(home).display());
@@ -80,18 +159,79 @@ pub fn resolve_in(home: &Path) -> Settings {
 
 /// Validate a partial JSON body and return the merged settings. Writes nothing.
 pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
-    let nothing = || coded("BAD_REQUEST", "nothing to update: send libraryMode and/or onboardingCompleted");
-    let obj = patch.as_object().ok_or_else(nothing)?;
-    let (mode, done) = (obj.get("libraryMode"), obj.get("onboardingCompleted"));
-    if mode.is_none() && done.is_none() {
-        return Err(nothing());
-    }
+    const KEYS: [&str; 10] = [
+        "libraryMode",
+        "onboardingCompleted",
+        "defaultWorkflow",
+        "models",
+        "skipStages",
+        "theme",
+        "accent",
+        "density",
+        "fontSize",
+        "reducedMotion",
+    ];
+    let bad = |msg: &str| coded("BAD_REQUEST", msg);
+    let obj = patch
+        .as_object()
+        .filter(|o| KEYS.iter().any(|k| o.contains_key(*k)))
+        .ok_or_else(|| bad(&format!("nothing to update: send one or more of {}", KEYS.join(", "))))?;
     let mut out = current;
-    if let Some(m) = mode {
-        out.library_mode = m.as_str().ok_or_else(|| coded("BAD_REQUEST", "libraryMode must be one of starter, full, empty"))?.parse()?;
+    // Parse an enum value from its lowercase string form via serde.
+    fn en<T: serde::de::DeserializeOwned>(v: &Value, msg: &str) -> Result<T> {
+        v.as_str()
+            .and_then(|s| serde_json::from_value(Value::String(s.to_string())).ok())
+            .ok_or_else(|| coded("BAD_REQUEST", msg))
     }
-    if let Some(d) = done {
-        out.onboarding_completed = d.as_bool().ok_or_else(|| coded("BAD_REQUEST", "onboardingCompleted must be true or false"))?;
+    if let Some(m) = obj.get("libraryMode") {
+        out.library_mode = m.as_str().ok_or_else(|| bad("libraryMode must be one of starter, full, empty"))?.parse()?;
+    }
+    if let Some(d) = obj.get("onboardingCompleted") {
+        out.onboarding_completed = d.as_bool().ok_or_else(|| bad("onboardingCompleted must be true or false"))?;
+    }
+    if let Some(w) = obj.get("defaultWorkflow") {
+        let name = w.as_str().map(str::trim).filter(|s| !s.is_empty());
+        out.default_workflow = name.ok_or_else(|| bad("defaultWorkflow must be \"auto\" or a workflow name"))?.to_string();
+    }
+    if let Some(m) = obj.get("models") {
+        let msg = "models must map agent names to non-empty model names";
+        let map = m.as_object().ok_or_else(|| bad(msg))?;
+        let mut models = IndexMap::new();
+        for (k, v) in map {
+            let (k, v) = (k.trim(), v.as_str().map(str::trim).unwrap_or(""));
+            if k.is_empty() || v.is_empty() {
+                return Err(bad(msg));
+            }
+            models.insert(k.to_string(), v.to_string());
+        }
+        out.models = models;
+    }
+    if let Some(s) = obj.get("skipStages") {
+        let msg = "skipStages items must be design or review, without duplicates";
+        let mut stages: Vec<String> = Vec::new();
+        for item in s.as_array().ok_or_else(|| bad(msg))? {
+            let id = item.as_str().filter(|id| SKIPPABLE_STAGES.contains(id)).ok_or_else(|| bad(msg))?;
+            if stages.iter().any(|x| x == id) {
+                return Err(bad(msg));
+            }
+            stages.push(id.to_string());
+        }
+        out.skip_stages = stages;
+    }
+    if let Some(v) = obj.get("theme") {
+        out.theme = en(v, "theme must be one of light, dark, system")?;
+    }
+    if let Some(v) = obj.get("accent") {
+        out.accent = en(v, "accent must be one of blue, violet, green, orange, rose")?;
+    }
+    if let Some(v) = obj.get("density") {
+        out.density = en(v, "density must be one of comfortable, compact")?;
+    }
+    if let Some(v) = obj.get("fontSize") {
+        out.font_size = en(v, "fontSize must be one of small, medium, large")?;
+    }
+    if let Some(v) = obj.get("reducedMotion") {
+        out.reduced_motion = v.as_bool().ok_or_else(|| bad("reducedMotion must be true or false"))?;
     }
     Ok(out)
 }
@@ -119,6 +259,31 @@ pub fn update(patch: &Value) -> Result<Settings> {
 
 pub fn reset() -> Result<Settings> {
     reset_in(orch_home())
+}
+
+/// The settings engine and library code read. Tests get a thread-local override (see `with_settings`),
+/// else the defaults with Full mode, and never touch the real orch_home().
+#[cfg(not(test))]
+pub fn current() -> Settings {
+    get()
+}
+
+#[cfg(test)]
+pub fn current() -> Settings {
+    TEST_SETTINGS.with(|s| s.borrow().clone()).unwrap_or_else(|| Settings::new(LibraryMode::Full, true))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SETTINGS: std::cell::RefCell<Option<Settings>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub fn with_settings<R>(s: Settings, f: impl FnOnce() -> R) -> R {
+    let prev = TEST_SETTINGS.with(|c| c.replace(Some(s)));
+    let out = f();
+    TEST_SETTINGS.with(|c| *c.borrow_mut() = prev);
+    out
 }
 
 /// The mode the loaders use. Read on every call, so a switch needs no restart.
@@ -165,18 +330,30 @@ mod tests {
         v
     }
 
-    const FRESH: Settings = Settings { library_mode: LibraryMode::Starter, onboarding_completed: false };
-    const EXISTING: Settings = Settings { library_mode: LibraryMode::Full, onboarding_completed: true };
+    #[allow(non_snake_case)]
+    fn FRESH() -> Settings {
+        Settings::new(LibraryMode::Starter, false)
+    }
+    #[allow(non_snake_case)]
+    fn EXISTING() -> Settings {
+        Settings::new(LibraryMode::Full, true)
+    }
+
+    const NOTHING: &str = "nothing to update: send one or more of libraryMode, onboardingCompleted, defaultWorkflow, models, skipStages, theme, accent, density, fontSize, reducedMotion";
 
     #[test]
     fn fresh_home_is_starter_and_only_settings_json_is_written() {
         let h = home("fresh");
-        assert_eq!(resolve_in(&h), FRESH);
+        assert_eq!(resolve_in(&h), FRESH());
         assert_eq!(entries(&h), ["settings.json"]);
-        assert_eq!(resolve_in(&h), FRESH);
+        assert_eq!(resolve_in(&h), FRESH());
         assert_eq!(entries(&h), ["settings.json"]);
         let json = serde_json::to_value(resolve_in(&h)).unwrap();
-        assert_eq!(json, json!({"libraryMode": "starter", "onboardingCompleted": false}));
+        assert_eq!(
+            json,
+            json!({"libraryMode": "starter", "onboardingCompleted": false, "defaultWorkflow": "auto", "models": {}, "skipStages": [],
+                   "theme": "system", "accent": "blue", "density": "comfortable", "fontSize": "medium", "reducedMotion": false})
+        );
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -189,10 +366,10 @@ mod tests {
             } else {
                 fs::create_dir_all(h.join(setup)).unwrap();
             }
-            assert_eq!(resolve_in(&h), EXISTING, "{tag}");
-            assert_eq!(read_json::<Settings>(&settings_file(&h)), Some(EXISTING), "{tag} persisted");
+            assert_eq!(resolve_in(&h), EXISTING(), "{tag}");
+            assert_eq!(read_json::<Settings>(&settings_file(&h)), Some(EXISTING()), "{tag} persisted");
             // Projects added later don't change a persisted decision.
-            assert_eq!(resolve_in(&h), EXISTING);
+            assert_eq!(resolve_in(&h), EXISTING());
             let _ = fs::remove_dir_all(&h);
         }
     }
@@ -205,16 +382,16 @@ mod tests {
         fs::create_dir_all(h.join("tmp")).unwrap();
         fs::create_dir_all(h.join("cache")).unwrap();
         assert!(!has_prior_state(&h));
-        assert_eq!(resolve_in(&h), FRESH);
+        assert_eq!(resolve_in(&h), FRESH());
         let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
     fn fresh_decision_survives_a_project_added_later() {
         let h = home("later");
-        assert_eq!(resolve_in(&h), FRESH);
+        assert_eq!(resolve_in(&h), FRESH());
         fs::write(h.join("projects.json"), "[]").unwrap();
-        assert_eq!(resolve_in(&h), FRESH);
+        assert_eq!(resolve_in(&h), FRESH());
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -222,9 +399,9 @@ mod tests {
     fn existing_file_is_never_overwritten_by_migration() {
         let h = home("keep");
         fs::write(h.join("projects.json"), "[]").unwrap();
-        write_json(&settings_file(&h), &FRESH).unwrap();
+        write_json(&settings_file(&h), &FRESH()).unwrap();
         let before = fs::read(settings_file(&h)).unwrap();
-        assert_eq!(resolve_in(&h), FRESH);
+        assert_eq!(resolve_in(&h), FRESH());
         assert_eq!(fs::read(settings_file(&h)).unwrap(), before);
         let _ = fs::remove_dir_all(&h);
     }
@@ -233,14 +410,14 @@ mod tests {
     fn corrupt_file_falls_back_without_panicking() {
         let h = home("corrupt-fresh");
         fs::write(settings_file(&h), "{oops").unwrap();
-        assert_eq!(resolve_in(&h), FRESH);
-        assert_eq!(read_json::<Settings>(&settings_file(&h)), Some(FRESH));
+        assert_eq!(resolve_in(&h), FRESH());
+        assert_eq!(read_json::<Settings>(&settings_file(&h)), Some(FRESH()));
         let _ = fs::remove_dir_all(&h);
 
         let h = home("corrupt-prior");
         fs::write(h.join("projects.json"), "[]").unwrap();
         fs::write(settings_file(&h), "{\"libraryMode\":\"bogus\",\"onboardingCompleted\":false}").unwrap();
-        assert_eq!(resolve_in(&h), EXISTING);
+        assert_eq!(resolve_in(&h), EXISTING());
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -248,18 +425,18 @@ mod tests {
     fn unknown_keys_in_the_file_are_tolerated() {
         let h = home("extra");
         fs::write(settings_file(&h), r#"{"libraryMode":"empty","onboardingCompleted":true,"future":1}"#).unwrap();
-        assert_eq!(resolve_in(&h), Settings { library_mode: LibraryMode::Empty, onboarding_completed: true });
+        assert_eq!(resolve_in(&h), Settings::new(LibraryMode::Empty, true));
         let _ = fs::remove_dir_all(&h);
     }
 
     #[test]
     fn apply_patch_valid_partials() {
-        let s = apply_patch(FRESH, &json!({"libraryMode": "empty"})).unwrap();
-        assert_eq!(s, Settings { library_mode: LibraryMode::Empty, onboarding_completed: false });
-        let s = apply_patch(FRESH, &json!({"onboardingCompleted": true, "extra": 5})).unwrap();
-        assert_eq!(s, Settings { library_mode: LibraryMode::Starter, onboarding_completed: true });
-        let s = apply_patch(FRESH, &json!({"libraryMode": "full", "onboardingCompleted": true})).unwrap();
-        assert_eq!(s, EXISTING);
+        let s = apply_patch(FRESH(), &json!({"libraryMode": "empty"})).unwrap();
+        assert_eq!(s, Settings::new(LibraryMode::Empty, false));
+        let s = apply_patch(FRESH(), &json!({"onboardingCompleted": true, "extra": 5})).unwrap();
+        assert_eq!(s, Settings::new(LibraryMode::Starter, true));
+        let s = apply_patch(FRESH(), &json!({"libraryMode": "full", "onboardingCompleted": true})).unwrap();
+        assert_eq!(s, EXISTING());
     }
 
     #[test]
@@ -277,11 +454,11 @@ mod tests {
             json!("full"),
         ];
         for b in bad {
-            let err = apply_patch(FRESH, &b).unwrap_err();
+            let err = apply_patch(FRESH(), &b).unwrap_err();
             assert_eq!(err.downcast_ref::<crate::error::Coded>().map(|c| c.code), Some("BAD_REQUEST"), "{b}");
         }
-        assert_eq!(apply_patch(FRESH, &json!({})).unwrap_err().to_string(), "nothing to update: send libraryMode and/or onboardingCompleted");
-        assert_eq!(apply_patch(FRESH, &json!({"onboardingCompleted": "x"})).unwrap_err().to_string(), "onboardingCompleted must be true or false");
+        assert_eq!(apply_patch(FRESH(), &json!({})).unwrap_err().to_string(), NOTHING);
+        assert_eq!(apply_patch(FRESH(), &json!({"onboardingCompleted": "x"})).unwrap_err().to_string(), "onboardingCompleted must be true or false");
     }
 
     #[test]
@@ -299,10 +476,10 @@ mod tests {
     fn updates_persist_across_a_re_resolve_and_reset_keeps_onboarding() {
         let h = home("persist");
         let s = update_in(&h, &json!({"libraryMode": "empty", "onboardingCompleted": true})).unwrap();
-        assert_eq!(s, Settings { library_mode: LibraryMode::Empty, onboarding_completed: true });
+        assert_eq!(s, Settings::new(LibraryMode::Empty, true));
         assert_eq!(resolve_in(&h), s);
-        assert_eq!(reset_in(&h).unwrap(), Settings { library_mode: LibraryMode::Starter, onboarding_completed: true });
-        assert_eq!(resolve_in(&h), Settings { library_mode: LibraryMode::Starter, onboarding_completed: true });
+        assert_eq!(reset_in(&h).unwrap(), Settings::new(LibraryMode::Starter, true));
+        assert_eq!(resolve_in(&h), Settings::new(LibraryMode::Starter, true));
         update_in(&h, &json!({"onboardingCompleted": false})).unwrap();
         assert!(!reset_in(&h).unwrap().onboarding_completed);
         let _ = fs::remove_dir_all(&h);
@@ -326,5 +503,107 @@ mod tests {
             assert_eq!(library_mode(), LibraryMode::Empty);
         });
         assert_eq!(library_mode(), LibraryMode::Full);
+    }
+
+    fn bad_request(r: Result<Settings>) -> bool {
+        r.unwrap_err().downcast_ref::<crate::error::Coded>().map(|c| c.code) == Some("BAD_REQUEST")
+    }
+
+    #[test]
+    fn old_two_key_file_loads_with_defaults_and_is_not_rewritten() {
+        let h = home("old");
+        fs::write(settings_file(&h), r#"{"libraryMode":"empty","onboardingCompleted":true}"#).unwrap();
+        let before = fs::read(settings_file(&h)).unwrap();
+        assert_eq!(resolve_in(&h), Settings::new(LibraryMode::Empty, true));
+        assert_eq!(fs::read(settings_file(&h)).unwrap(), before);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn each_new_field_patches_alone_and_together() {
+        let f = FRESH();
+        assert_eq!(apply_patch(f.clone(), &json!({"defaultWorkflow": "  bugfix "})).unwrap().default_workflow, "bugfix");
+        let m = apply_patch(f.clone(), &json!({"models": {"lead": "haiku", " eng ": " opus "}})).unwrap();
+        assert_eq!(m.models.get("lead").map(String::as_str), Some("haiku"));
+        assert_eq!(m.models.get("eng").map(String::as_str), Some("opus"));
+        let m = apply_patch(m, &json!({"models": {}})).unwrap();
+        assert!(m.models.is_empty());
+        assert_eq!(apply_patch(f.clone(), &json!({"skipStages": ["design", "review"]})).unwrap().skip_stages, ["design", "review"]);
+        assert_eq!(apply_patch(f.clone(), &json!({"theme": "dark"})).unwrap().theme, Theme::Dark);
+        assert_eq!(apply_patch(f.clone(), &json!({"accent": "rose"})).unwrap().accent, Accent::Rose);
+        assert_eq!(apply_patch(f.clone(), &json!({"density": "compact"})).unwrap().density, Density::Compact);
+        assert_eq!(apply_patch(f.clone(), &json!({"fontSize": "large"})).unwrap().font_size, FontSize::Large);
+        assert!(apply_patch(f.clone(), &json!({"reducedMotion": true})).unwrap().reduced_motion);
+        let all = apply_patch(
+            f,
+            &json!({"theme": "light", "accent": "green", "density": "compact", "fontSize": "small", "reducedMotion": true,
+                    "defaultWorkflow": "quick", "skipStages": ["review"], "models": {"lead": "haiku"}, "bogus": 1}),
+        )
+        .unwrap();
+        assert_eq!((all.theme, all.accent, all.density, all.font_size), (Theme::Light, Accent::Green, Density::Compact, FontSize::Small));
+        assert_eq!(all.skip_stages, ["review"]);
+        assert_eq!(all.default_workflow, "quick");
+    }
+
+    #[test]
+    fn every_invalid_value_is_bad_request_and_leaves_the_file_identical() {
+        let h = home("invalid");
+        update_in(&h, &json!({"theme": "dark", "models": {"lead": "haiku"}})).unwrap();
+        let before = fs::read(settings_file(&h)).unwrap();
+        let bad = [
+            json!({"theme": "purple"}),
+            json!({"theme": null}),
+            json!({"accent": "pink"}),
+            json!({"accent": 3}),
+            json!({"density": "tight"}),
+            json!({"fontSize": "huge"}),
+            json!({"reducedMotion": "yes"}),
+            json!({"reducedMotion": null}),
+            json!({"skipStages": ["build"]}),
+            json!({"skipStages": ["design", "design"]}),
+            json!({"skipStages": "design"}),
+            json!({"skipStages": [1]}),
+            json!({"models": {"": "haiku"}}),
+            json!({"models": {"lead": ""}}),
+            json!({"models": {"lead": 5}}),
+            json!({"models": []}),
+            json!({"defaultWorkflow": ""}),
+            json!({"defaultWorkflow": "   "}),
+            json!({"defaultWorkflow": 5}),
+            json!({"theme": "light", "accent": "pink"}),
+        ];
+        for b in bad {
+            assert!(bad_request(update_in(&h, &b)), "{b}");
+            assert_eq!(fs::read(settings_file(&h)).unwrap(), before, "{b}");
+        }
+        assert_eq!(update_in(&h, &json!({"bogus": 1})).unwrap_err().to_string(), NOTHING);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn new_fields_persist_and_reset_keeps_them() {
+        let h = home("new-persist");
+        let s = update_in(&h, &json!({"libraryMode": "full", "theme": "dark", "accent": "violet", "models": {"lead": "haiku"}, "skipStages": ["design"]})).unwrap();
+        assert_eq!(resolve_in(&h), s);
+        let r = reset_in(&h).unwrap();
+        assert_eq!(r.library_mode, LibraryMode::Starter);
+        assert_eq!(Settings { library_mode: LibraryMode::Full, ..r }, s);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn with_settings_overrides_current() {
+        assert_eq!(current(), Settings::new(LibraryMode::Full, true));
+        let mut s = FRESH();
+        s.default_workflow = "quick".into();
+        with_settings(s.clone(), || assert_eq!(current(), s));
+        assert_eq!(current().default_workflow, "auto");
+    }
+
+    #[test]
+    fn accents_match_the_enum() {
+        for a in ACCENTS {
+            assert!(serde_json::from_value::<Accent>(json!(a)).is_ok());
+        }
     }
 }

@@ -20,11 +20,12 @@ use crate::checks::{self, Kind};
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
-use crate::library::{GENERALIST, check_workflow_runnable, generalist_agent, generalist_workflow, lead_agent, lead_model, load_project_agents, load_project_workflows, workflow_missing_agent};
+use crate::library::{GENERALIST, check_workflow_runnable, generalist_agent, generalist_workflow, lead_agent, lead_model, resolve_model, load_project_agents, load_project_workflows, workflow_missing_agent};
 use crate::models::effective_effort;
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
 use crate::schemas;
+use crate::settings::{self, Settings};
 use crate::store::{SharedRun, Store};
 use crate::types::*;
 
@@ -49,6 +50,7 @@ struct Ctx {
     workflows: IndexMap<String, WorkflowDef>,
     slots: Arc<Semaphore>,
     token: CancellationToken,
+    settings: Settings,
 }
 
 /// One tester's share of a verification round.
@@ -158,8 +160,12 @@ impl Engine {
     pub async fn create_run(self: &Arc<Self>, project_id: &str, prompt: &str, workflow: Option<String>, model_override: Option<String>) -> Result<Run> {
         let project = get_project(project_id)?;
         let config = load_config(&project);
-        let requested = workflow.filter(|w| !w.is_empty()).or(config.default_workflow.clone()).unwrap_or_else(|| "auto".into());
-        if requested != "auto" {
+        let global = settings::current();
+        let explicit = workflow.filter(|w| !w.is_empty());
+        let project_default = config.default_workflow.clone().filter(|w| !w.is_empty());
+        let requested = resolve_requested_workflow(explicit.clone(), project_default.clone(), &global.default_workflow, |w| check_workflow_runnable(&project, w).is_ok());
+        let settings_default_dropped = explicit.is_none() && project_default.is_none() && global.default_workflow != "auto" && requested == "auto";
+        if requested != "auto" && (explicit.is_some() || project_default.is_some()) {
             check_workflow_runnable(&project, &requested)?;
         }
         let prompt = prompt.trim();
@@ -215,6 +221,9 @@ impl Engine {
                     &base_commit[..8.min(base_commit.len())]
                 ),
             );
+        }
+        if settings_default_dropped {
+            self.info(&id, format!("Default workflow \"{}\" isn't available, so auto-triage is used.", global.default_workflow));
         }
         self.spawn_execute(id);
         Ok(run)
@@ -568,6 +577,7 @@ impl Engine {
             config,
             slots,
             token,
+            settings: settings::current(),
         })
     }
 
@@ -706,9 +716,10 @@ impl Engine {
             } else {
                 requested.clone()
             };
+            let skip_stages = ctx.workflows.get(&chosen).map(|wf| merge_skip(wf, vec![], &ctx.settings.skip_stages)).unwrap_or_default();
             self.update(&ctx.run, |r| {
                 r.workflow = chosen.clone();
-                r.triage = Some(Triage { workflow: chosen, skip_stages: vec![], reasoning: "no lead agent defined; default workflow used".into() });
+                r.triage = Some(Triage { workflow: chosen, skip_stages, reasoning: "no lead agent defined; default workflow used".into() });
             });
             return Ok(());
         }
@@ -752,6 +763,7 @@ impl Engine {
             .map(|a| a.iter().filter_map(Value::as_str).filter(|s| allowed.contains(s)).map(String::from).collect())
             .unwrap_or_default();
         let reasoning = out.get("reasoning").and_then(Value::as_str).unwrap_or_default().to_string();
+        let skip = merge_skip(chosen, skip, &ctx.settings.skip_stages);
         let skipping = if skip.is_empty() { String::new() } else { format!(", skipping {}", skip.join(", ")) };
         self.info(&ctx.run_id, format!("Lead chose workflow \"{}\"{skipping}. {reasoning}", chosen.name));
         self.update(&ctx.run, |r| {
@@ -1524,14 +1536,8 @@ impl Engine {
         if let Some((_, msg)) = self.stop_reason.lock().get(&ctx.run_id).cloned() {
             return Err(StopRun(msg).into());
         }
-        let model = ctx
-            .run
-            .lock()
-            .model_override
-            .clone()
-            .or_else(|| ctx.config.models.as_ref().and_then(|m| m.get(&agent.name).cloned()))
-            .or_else(|| agent.model.clone())
-            .unwrap_or_else(|| "sonnet".into());
+        let run_override = ctx.run.lock().model_override.clone();
+        let model = resolve_model(run_override.as_deref(), ctx.config.models.as_ref(), &ctx.settings.models, &agent.name, agent.model.as_deref());
         let claude_effort = effective_effort(&model, agent.effort.as_deref());
 
         let run_permit = ctx.slots.clone().acquire_owned().await?;
@@ -1651,6 +1657,27 @@ impl Engine {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// The workflow a new run asks for: non-empty explicit, else non-empty project default, else the settings
+/// default when it is not "auto" and `usable`, else "auto".
+pub(crate) fn resolve_requested_workflow(explicit: Option<String>, project: Option<String>, settings: &str, usable: impl Fn(&str) -> bool) -> String {
+    explicit
+        .filter(|w| !w.is_empty())
+        .or_else(|| project.filter(|w| !w.is_empty()))
+        .or_else(|| (settings != "auto" && !settings.is_empty() && usable(settings)).then(|| settings.to_string()))
+        .unwrap_or_else(|| "auto".into())
+}
+
+/// The lead's skip list plus the settings' skip list, limited to `wf`'s optional stages. Lead order first, no duplicates.
+pub(crate) fn merge_skip(wf: &WorkflowDef, lead_skip: Vec<String>, settings_skip: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for id in lead_skip.iter().chain(settings_skip) {
+        if wf.stages.iter().any(|s| s.id == *id && s.is_optional()) && !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out
+}
 
 fn sync_stages(r: &mut Run, wf: &WorkflowDef) {
     let skip: HashSet<String> = r.triage.as_ref().map(|t| t.skip_stages.iter().cloned().collect()).unwrap_or_default();
@@ -2324,6 +2351,63 @@ mod tests {
         let ids: Vec<&str> = r.stages.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["build", "follow-up-1-spec", "follow-up-1-verify"]);
         assert_eq!(r.stages[1].status, StageStatus::Done);
+    }
+
+    fn staged_wf(stages: &[(&str, bool)]) -> WorkflowDef {
+        let mut wf = WorkflowDef { name: "w".into(), description: String::new(), stages: vec![], source: Layer::Builtin, path: String::new(), overrides: vec![], raw: String::new() };
+        wf.stages = stages
+            .iter()
+            .map(|(id, optional)| {
+                let mut d = follow_up_defs(1, None).remove(2);
+                d.id = (*id).into();
+                d.optional = Some(*optional);
+                d
+            })
+            .collect();
+        wf
+    }
+
+    #[test]
+    fn resolve_requested_workflow_precedence() {
+        let always = |_: &str| true;
+        let never = |_: &str| false;
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(resolve_requested_workflow(some("quick"), some("feature"), "bugfix", always), "quick");
+        assert_eq!(resolve_requested_workflow(some(""), some("feature"), "bugfix", always), "feature");
+        assert_eq!(resolve_requested_workflow(None, some(""), "bugfix", always), "bugfix");
+        assert_eq!(resolve_requested_workflow(None, None, "bugfix", always), "bugfix");
+        assert_eq!(resolve_requested_workflow(None, None, "auto", always), "auto");
+        // A settings workflow that doesn't exist or is hidden falls back to auto; explicit/project values are kept.
+        assert_eq!(resolve_requested_workflow(None, None, "ghost", never), "auto");
+        assert_eq!(resolve_requested_workflow(some("ghost"), None, "bugfix", never), "ghost");
+        assert_eq!(resolve_requested_workflow(None, some("ghost"), "bugfix", never), "ghost");
+    }
+
+    #[test]
+    fn merge_skip_unions_and_only_keeps_optional_stages() {
+        let wf = staged_wf(&[("design", true), ("build", false), ("review", true)]);
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(merge_skip(&wf, s(&["review"]), &s(&["design", "review"])), ["review", "design"]);
+        assert_eq!(merge_skip(&wf, vec![], &s(&["design"])), ["design"]);
+        assert!(merge_skip(&wf, vec![], &[]).is_empty());
+        assert_eq!(merge_skip(&wf, s(&["build", "nope"]), &s(&["build"])), Vec::<String>::new());
+        let required = staged_wf(&[("design", false), ("review", false)]);
+        assert!(merge_skip(&required, s(&["design"]), &s(&["review"])).is_empty());
+    }
+
+    #[test]
+    fn sync_stages_skips_optional_stages_in_the_triage_skip_list_only() {
+        let triage = |skip: &[&str]| Triage { workflow: "w".into(), skip_stages: skip.iter().map(|s| s.to_string()).collect(), reasoning: String::new() };
+        let mut r = run();
+        r.triage = Some(triage(&["design", "review"]));
+        sync_stages(&mut r, &staged_wf(&[("design", true), ("build", false), ("review", true)]));
+        let status: Vec<StageStatus> = r.stages.iter().map(|s| s.status).collect();
+        assert_eq!(status, [StageStatus::Skipped, StageStatus::Pending, StageStatus::Skipped]);
+
+        let mut r = run();
+        r.triage = Some(triage(&["design"]));
+        sync_stages(&mut r, &staged_wf(&[("design", false)]));
+        assert_eq!(r.stages[0].status, StageStatus::Pending);
     }
 
     #[test]
