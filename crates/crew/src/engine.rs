@@ -232,7 +232,11 @@ impl Engine {
     pub fn approve(self: &Arc<Self>, run_id: &str) -> Result<()> {
         let run = self.store.get(run_id)?;
         let id = self.update(&run, |r| {
+            let open: Vec<String> = r.criteria.iter().filter(|c| !c.resolved()).map(|c| c.id.clone()).collect();
             let st = r.stages.iter_mut().find(|s| s.status == StageStatus::AwaitingApproval).ok_or_else(|| anyhow!("nothing is waiting for approval"))?;
+            if st.kind == StageType::Verify && !open.is_empty() {
+                bail!("decide these criteria first (confirm, waive or send back): {}", open.join(", "));
+            }
             st.status = StageStatus::Done;
             st.ended_at = Some(now());
             Ok::<_, anyhow::Error>(st.id.clone())
@@ -252,11 +256,53 @@ impl Engine {
             let st = r.stages.iter_mut().find(|s| s.status == StageStatus::AwaitingApproval).ok_or_else(|| anyhow!("nothing is waiting for approval"))?;
             st.feedback.push(feedback.to_string());
             st.status = StageStatus::Pending;
+            if st.kind == StageType::Verify {
+                // Sent back from review: a fresh set of verify/fix rounds.
+                st.iterations = Some(0);
+            }
             Ok::<_, anyhow::Error>(st.id.clone())
         })?;
         self.info(run_id, format!("Stage \"{id}\" sent back with feedback: {feedback}"));
         self.spawn_execute(run_id.to_string());
         Ok(())
+    }
+
+    /// The user's decision on one acceptance criterion: `confirm` (it passes, checked by hand),
+    /// `waive` (drop it, e.g. it was wrong) or `reopen` (undo a decision so it's verified again).
+    pub fn review_criterion(&self, run_id: &str, criterion_id: &str, action: &str, note: Option<String>) -> Result<Criterion> {
+        if self.active.lock().contains(run_id) {
+            bail!("wait until the run is paused or finished");
+        }
+        let run = self.store.get(run_id)?;
+        let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        let updated = self.update(&run, |r| {
+            let c = r.criteria.iter_mut().find(|c| c.id.eq_ignore_ascii_case(criterion_id)).ok_or_else(|| anyhow!("unknown criterion {criterion_id}"))?;
+            match action {
+                "confirm" => {
+                    c.status = CriterionStatus::Pass;
+                    c.reviewed = Some("confirmed".into());
+                    c.evidence = Some(format!("Confirmed by you{}", note.as_ref().map(|n| format!(": {n}")).unwrap_or_default()));
+                }
+                "waive" => {
+                    c.status = CriterionStatus::Waived;
+                    c.reviewed = Some("waived".into());
+                }
+                "reopen" => {
+                    c.status = CriterionStatus::Pending;
+                    c.reviewed = None;
+                }
+                other => bail!("unknown action \"{other}\" (use confirm, waive or reopen)"),
+            }
+            c.review_note = if action == "reopen" { None } else { note.clone() };
+            Ok::<_, anyhow::Error>(c.clone())
+        })?;
+        let verb = match action {
+            "confirm" => "confirmed",
+            "waive" => "waived",
+            _ => "reopened",
+        };
+        self.info(run_id, format!("{} {verb} by you{}", updated.id, note.map(|n| format!(": {n}")).unwrap_or_default()));
+        Ok(updated)
     }
 
     pub fn cancel(&self, run_id: &str) -> Result<()> {
@@ -442,10 +488,11 @@ impl Engine {
             let agent = def.agent.as_ref().map(|a| format!(": {a}")).unwrap_or_default();
             self.info(run_id, format!("▶ Stage \"{}\" ({kind}{agent})", def.id));
 
+            let mut needs_review = false;
             let res = match def.kind {
                 StageType::Agent => self.agent_stage(&ctx, def).await,
                 StageType::Fanout => self.fanout_stage(&ctx, def).await,
-                StageType::Verify => self.verify_stage(&ctx, def).await,
+                StageType::Verify => self.verify_stage(&ctx, def).await.map(|review| needs_review = review),
             };
             self.note_commits(&ctx, def).await;
             if let Err(e) = res {
@@ -457,12 +504,14 @@ impl Engine {
                 });
                 return Err(e);
             }
-            if def.approval == Some(true) {
+            if def.approval == Some(true) || needs_review {
                 self.update(&ctx.run, |r| {
                     stage_mut(r, &def.id).status = StageStatus::AwaitingApproval;
                     r.status = RunStatus::AwaitingApproval;
                 });
-                self.info(run_id, format!("⏸ Stage \"{}\" is waiting for your approval.", def.id));
+                if !needs_review {
+                    self.info(run_id, format!("⏸ Stage \"{}\" is waiting for your approval.", def.id));
+                }
                 return Ok(());
             }
             self.update(&ctx.run, |r| {
@@ -473,7 +522,7 @@ impl Engine {
         }
 
         let completed = self.update(&ctx.run, |r| {
-            let unmet: Vec<String> = r.criteria.iter().filter(|c| c.status != CriterionStatus::Pass).map(|c| c.id.clone()).collect();
+            let unmet: Vec<String> = r.criteria.iter().filter(|c| !c.resolved()).map(|c| c.id.clone()).collect();
             if unmet.is_empty() {
                 r.status = RunStatus::Completed;
                 true
@@ -871,7 +920,9 @@ impl Engine {
         Ok(())
     }
 
-    async fn verify_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
+    /// Verify → fix loop. Returns `true` when the run must pause for the user's review:
+    /// criteria the tester couldn't check (or thinks are wrong), or failures left after the last round.
+    async fn verify_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<bool> {
         if ctx.run.lock().criteria.is_empty() {
             bail!("no acceptance criteria to verify — an earlier stage must produce `output: criteria`");
         }
@@ -879,15 +930,35 @@ impl Engine {
         let worktree = PathBuf::from(&ctx.run.lock().worktree);
         let checker = def.agent.clone().unwrap_or_default();
         loop {
-            let (round, ids) = self.update(&ctx.run, |r| {
+            let (round, ids, decided) = self.update(&ctx.run, |r| {
                 let st = stage_mut(r, &def.id);
                 let round = st.iterations.unwrap_or(0) + 1;
                 st.iterations = Some(round);
-                for c in r.criteria.iter_mut() {
+                // The user's review decisions stick; everything else is checked again.
+                for c in r.criteria.iter_mut().filter(|c| c.reviewed.is_none()) {
                     c.status = CriterionStatus::Pending;
                 }
-                (round, r.criteria.iter().map(|c| c.id.clone()).collect::<Vec<_>>().join(", "))
+                let ids: Vec<&str> = r.criteria.iter().filter(|c| c.reviewed.is_none()).map(|c| c.id.as_str()).collect();
+                let decided: Vec<String> = r
+                    .criteria
+                    .iter()
+                    .filter_map(|c| c.reviewed.as_ref().map(|how| format!("- {} ({how} by the user{})", c.id, c.review_note.as_ref().map(|n| format!(": {n}")).unwrap_or_default())))
+                    .collect();
+                (round, ids.join(", "), decided)
             });
+            if ids.is_empty() {
+                return Ok(false);
+            }
+            let mut ask = format!(
+                "# Verification round {round} of {max}\nReturn a verdict for **every** one of these acceptance criteria: {ids}.\n\
+                 - `pass` / `fail`: only with evidence you produced (a command and its output, a test, a screenshot you looked at).\n\
+                 - `needs_review`: you could not verify it automatically, or the criterion itself is wrong or impossible \
+                 (contradicts the request, wrong maths, demands something no code can do). Say exactly what a human should check, or why it's wrong. \
+                 Never mark a correct implementation `fail` because the criterion is wrong."
+            );
+            if !decided.is_empty() {
+                ask.push_str(&format!("\n\nAlready decided by the user — do not verify these:\n{}", decided.join("\n")));
+            }
             let res = self
                 .invoke(
                     ctx,
@@ -898,11 +969,7 @@ impl Engine {
                         label: format!("verify #{round}"),
                         cwd: worktree.clone(),
                         schema: Some(schemas::verdict()),
-                        prompt: self.stage_prompt(
-                            ctx,
-                            Some(def),
-                            vec![format!("# Verification round {round} of {max}\nReturn a verdict (pass/fail + evidence) for **every** acceptance criterion: {ids}.")],
-                        ),
+                        prompt: self.stage_prompt(ctx, Some(def), vec![ask]),
                     },
                 )
                 .await?;
@@ -910,21 +977,33 @@ impl Engine {
                 bail!("{checker} failed: {}", res.error.unwrap_or_default());
             }
             let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
-            let failing: Vec<Criterion> = self.update(&ctx.run, |r| {
+            let (failing, review) = self.update(&ctx.run, |r| {
                 apply_verdict(r, &res.structured);
                 stage_mut(r, &def.id).summary = Some(clip(&summary, 3000));
-                r.criteria.iter().filter(|c| c.status != CriterionStatus::Pass).cloned().collect()
+                let failing: Vec<Criterion> = r.criteria.iter().filter(|c| c.status == CriterionStatus::Fail).cloned().collect();
+                let review = r.criteria.iter().filter(|c| c.status == CriterionStatus::NeedsReview).count();
+                (failing, review)
             });
             git::commit_all(&worktree, &format!("[orch] {} #{round}", def.id)).await?;
-            if failing.is_empty() {
-                return Ok(());
-            }
-            if round >= max {
-                bail!("criteria still failing after {max} round(s): {}", failing.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(", "));
+            if failing.is_empty() || round >= max {
+                if failing.is_empty() && review == 0 {
+                    return Ok(false);
+                }
+                let mut why = vec![];
+                if !failing.is_empty() {
+                    why.push(format!("{} still failing after {round} round(s)", failing.len()));
+                }
+                if review > 0 {
+                    why.push(format!("{review} the tester couldn't verify or thinks are wrong"));
+                }
+                self.info(&ctx.run_id, format!("⏸ Verification needs your review: {}. Confirm, waive or send back each one.", why.join("; ")));
+                return Ok(true);
             }
 
             let fixer = def.fix_agent.clone().unwrap_or_else(|| "engineer".into());
             let details: Vec<String> = failing.iter().map(|c| format!("## {}: {}\nEvidence: {}", c.id, c.text, c.evidence.as_deref().unwrap_or("(none)"))).collect();
+            let feedback = ctx.run.lock().stages.iter().find(|s| s.id == def.id).map(|s| s.feedback.clone()).unwrap_or_default();
+            let feedback = if feedback.is_empty() { String::new() } else { format!("\n\n# Feedback from the user — address it\n{}", bullets(&feedback)) };
             let fix = self
                 .invoke(
                     ctx,
@@ -941,9 +1020,10 @@ impl Engine {
                             vec![
                                 follow_up_of(&def.id).map(|n| self.follow_up_section(ctx, n)).unwrap_or_default(),
                                 format!(
-                                "# Fix failed verification (round {round})\nThe tester reported these acceptance criteria as failing:\n\n{}\n\nFix the root causes in the code. Re-run the failing checks yourself before finishing.",
-                                details.join("\n\n")
-                            )],
+                                    "# Fix failed verification (round {round})\nThe tester reported these acceptance criteria as failing:\n\n{}\n\nFix the root causes in the code. Re-run the failing checks yourself before finishing.{feedback}",
+                                    details.join("\n\n")
+                                ),
+                            ],
                         ),
                     },
                 )
@@ -1028,9 +1108,12 @@ impl Engine {
 
     // ------------------------------------------------------------ invocation
 
-    fn note_activity(&self, run: &SharedRun, text: String) {
+    fn note_activity(&self, run: &SharedRun, inv_id: &str, name: &str, text: &str) {
         let mut guard = run.lock();
-        guard.activity = Some(clip(&text, 120));
+        guard.activity = Some(clip(&format!("{name} · {text}"), 120));
+        if let Some(inv) = guard.invocations.iter_mut().find(|i| i.id == inv_id) {
+            inv.activity = Some(clip(text, 120));
+        }
         let mut last = self.last_activity_save.lock();
         let due = last.get(&guard.id).is_none_or(|t| t.elapsed() > Duration::from_secs(2));
         if due {
@@ -1076,6 +1159,7 @@ impl Engine {
                 summary: None,
                 error: None,
                 pid: None,
+                activity: None,
             });
             id
         });
@@ -1088,7 +1172,7 @@ impl Engine {
                 let log_kind = if kind == ActivityKind::Tool { LogKind::Tool } else { LogKind::Text };
                 engine.store.log(&run_id, Some(&inv_id), log_kind, text.clone());
                 if kind == ActivityKind::Tool {
-                    engine.note_activity(&run, format!("{name} · {text}"));
+                    engine.note_activity(&run, &inv_id, &name, &text);
                 }
             })
         };
@@ -1127,6 +1211,7 @@ impl Engine {
         let cost = self.update(&ctx.run, |r| {
             if let Some(inv) = r.invocations.iter_mut().find(|i| i.id == inv_id) {
                 inv.pid = None;
+                inv.activity = None;
                 inv.status = if res.cancelled {
                     InvocationStatus::Cancelled
                 } else if res.ok {
@@ -1260,7 +1345,7 @@ pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>) -> Vec<S
         return vec!["no new acceptance criteria returned".into()];
     }
     let ids = next_criterion_ids(&r.criteria, texts.len());
-    r.criteria.extend(ids.into_iter().zip(texts).map(|(id, text)| Criterion { id, text, status: CriterionStatus::Pending, evidence: None, covered_by: vec![follow_up_marker(n)] }));
+    r.criteria.extend(ids.into_iter().zip(texts).map(|(id, text)| Criterion::new(id, text, vec![follow_up_marker(n)])));
     let large = out.as_ref().and_then(|o| o.get("large")).and_then(Value::as_bool).unwrap_or(false);
     if let Some(f) = r.follow_ups.iter_mut().find(|f| f.n == n) {
         f.large = Some(large);
@@ -1363,7 +1448,7 @@ fn apply_criteria(r: &mut Run, out: &Option<Value>) -> Vec<String> {
                 id = format!("{id}-{}", i + 1);
                 seen.insert(id.clone());
             }
-            Criterion { id, text: c.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), status: CriterionStatus::Pending, evidence: None, covered_by: vec![] }
+            Criterion::new(id, c.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), vec![])
         })
         .collect();
     problems
@@ -1478,7 +1563,7 @@ fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Va
 
 fn apply_verdict(r: &mut Run, out: &Option<Value>) {
     let verdicts = out.as_ref().and_then(|o| o.get("criteria")).and_then(Value::as_array).cloned().unwrap_or_default();
-    for c in r.criteria.iter_mut() {
+    for c in r.criteria.iter_mut().filter(|c| c.reviewed.is_none()) {
         let v = verdicts.iter().find(|v| v.get("id").and_then(Value::as_str).is_some_and(|id| id.to_uppercase() == c.id));
         match v {
             None => {
@@ -1486,7 +1571,11 @@ fn apply_verdict(r: &mut Run, out: &Option<Value>) {
                 c.evidence = Some("no verdict returned by the verifier for this criterion".into());
             }
             Some(v) => {
-                c.status = if v.get("status").and_then(Value::as_str) == Some("pass") { CriterionStatus::Pass } else { CriterionStatus::Fail };
+                c.status = match v.get("status").and_then(Value::as_str) {
+                    Some("pass") => CriterionStatus::Pass,
+                    Some("needs_review") => CriterionStatus::NeedsReview,
+                    _ => CriterionStatus::Fail,
+                };
                 c.evidence = v.get("evidence").and_then(Value::as_str).map(String::from);
             }
         }
@@ -1499,7 +1588,7 @@ mod tests {
     use serde_json::json;
 
     fn crit(id: &str, status: CriterionStatus) -> Criterion {
-        Criterion { id: id.into(), text: format!("text {id}"), status, evidence: None, covered_by: vec![] }
+        Criterion { status, ..Criterion::new(id.into(), format!("text {id}"), vec![]) }
     }
 
     fn run_json() -> Value {
@@ -1635,4 +1724,25 @@ mod tests {
         assert_eq!(follow_up_of("follow-up-12-build"), Some(12));
         assert_eq!(follow_up_of("build"), None);
     }
+
+    #[test]
+    fn verdict_needs_review_and_user_decisions_stick() {
+        let mut r = run();
+        r.criteria = vec![
+            crit("AC-1", CriterionStatus::Pending),
+            crit("AC-2", CriterionStatus::Pending),
+            Criterion { status: CriterionStatus::Waived, reviewed: Some("waived".into()), ..Criterion::new("AC-3".into(), "t".into(), vec![]) },
+        ];
+        let out = Some(json!({ "criteria": [
+            { "id": "AC-1", "status": "pass", "evidence": "ok" },
+            { "id": "AC-2", "status": "needs_review", "evidence": "check the UI" },
+            { "id": "AC-3", "status": "fail", "evidence": "ignored: user waived it" }
+        ]}));
+        apply_verdict(&mut r, &out);
+        assert_eq!(r.criteria[0].status, CriterionStatus::Pass);
+        assert_eq!(r.criteria[1].status, CriterionStatus::NeedsReview);
+        assert_eq!(r.criteria[2].status, CriterionStatus::Waived);
+        assert!(r.criteria[0].resolved() && !r.criteria[1].resolved() && r.criteria[2].resolved());
+    }
+
 }

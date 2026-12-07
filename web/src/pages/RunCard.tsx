@@ -1,3 +1,4 @@
+import { resolved } from '../types.ts';
 import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { api, navigate, useLastActions, type Run } from '../api.ts';
@@ -39,7 +40,7 @@ export function RunCard({ runId }: { runId: string }) {
   const state = runState(run);
   const stage = run.stages.find((s) => s.status === 'running' || s.status === 'awaiting_approval')
     ?? [...run.stages].reverse().find((s) => s.status === 'done');
-  const passed = run.criteria.filter((c) => c.status === 'pass').length;
+  const passed = run.criteria.filter(resolved).length;
   const running = run.invocations.filter((i) => i.status === 'running');
   const open = () => navigate(`/runs/${run.id}`);
   const stop = (e: MouseEvent | KeyboardEvent) => e.stopPropagation();
@@ -82,7 +83,12 @@ export function RunCard({ runId }: { runId: string }) {
             ))}
           </div>
         )}
-        {run.status === 'awaiting_approval' && (
+        {run.status === 'awaiting_approval' && stage?.type === 'verify' && (
+          <div className="say">
+            Verification needs your decision on <b>{run.criteria.filter((c) => !resolved(c)).length}</b> criteria. Open the run to confirm or waive them.
+          </div>
+        )}
+        {run.status === 'awaiting_approval' && stage?.type !== 'verify' && (
           <div className="stack" onClick={stop} onKeyDown={stop}>
             <div className="say">Paused for your review of <b>{stage ? stageName(stage.id) : 'the stage'}</b>. Open the run to read the document.</div>
             <ApprovalControls run={run} />

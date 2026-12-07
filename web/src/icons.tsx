@@ -1,6 +1,6 @@
 import {
   Bot, CircleCheck, CircleDashed, CircleDot, CircleX, ClipboardList, Crown, FlaskConical, GitMerge, LoaderCircle,
-  Monitor, Network, Palette, PauseCircle, ScanEye, Server, Wrench, CircleSlash, type LucideIcon,
+  Monitor, Network, Palette, PauseCircle, ScanEye, Server, Wrench, CircleSlash, Eye, type LucideIcon,
 } from 'lucide-react';
 import type { Run } from './api.ts';
 
@@ -44,6 +44,7 @@ export function runState(run: Run): { column: 'working' | 'needs' | 'ready' | 'd
       return { column: 'working', tone: 'blue', label: 'Working' };
     case 'awaiting_approval': {
       const st = run.stages.find((s) => s.status === 'awaiting_approval');
+      if (st?.type === 'verify') return { column: 'needs', tone: 'amber', label: 'Review results' };
       return { column: 'needs', tone: 'amber', label: `Approve ${st?.id ?? 'stage'}` };
     }
     case 'failed':
@@ -73,6 +74,8 @@ const STATUS_ICON: Record<string, [LucideIcon, Tone, boolean?]> = {
   cancelled: [CircleSlash, 'muted'],
   blocked: [CircleSlash, 'amber'],
   skipped: [CircleDashed, 'muted'],
+  needs_review: [Eye, 'amber'],
+  waived: [CircleSlash, 'muted'],
   pending: [CircleDot, 'muted'],
 };
 

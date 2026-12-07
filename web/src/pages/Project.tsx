@@ -10,7 +10,7 @@ import { AgentsPanel } from './Agents.tsx';
 import { ChatTab } from './Chat.tsx';
 
 type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'settings';
-const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['settings', 'Settings']];
+const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Roles'], ['workflows', 'Workflows'], ['settings', 'Settings']];
 
 export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();

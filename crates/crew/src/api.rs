@@ -121,6 +121,7 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/{id}", get(get_run).delete(delete_run))
         .route("/runs/{id}/events", get(run_events))
         .route("/runs/{id}/follow-up", post(follow_up))
+        .route("/runs/{id}/criteria/{cid}/review", post(review_criterion))
         .route("/runs/{id}/approve", post(approve))
         .route("/runs/{id}/reject", post(reject))
         .route("/runs/{id}/cancel", post(cancel))
@@ -384,6 +385,16 @@ async fn run_events(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> 
 struct FollowUpBody {
     #[serde(default)]
     message: String,
+}
+
+#[derive(Deserialize)]
+struct ReviewBody {
+    action: String,
+    note: Option<String>,
+}
+
+async fn review_criterion(State(s): State<AppState>, UrlPath((id, cid)): UrlPath<(String, String)>, Json(b): Json<ReviewBody>) -> ApiResult {
+    to_json(s.engine.review_criterion(&id, &cid, &b.action, b.note)?)
 }
 
 async fn follow_up(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(b): Json<FollowUpBody>) -> ApiResult {

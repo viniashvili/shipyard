@@ -14,7 +14,7 @@ use crate::api::AppState;
 use crate::chat::{MCP_TOOLS, ProposalKind, ProposalStatus};
 use crate::library::load_workflows;
 use crate::projects::get_project;
-use crate::types::{CriterionStatus, Run, RunStatus};
+use crate::types::{Run, RunStatus};
 
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 
@@ -112,7 +112,7 @@ fn title_of(r: &Run) -> String {
 }
 
 fn criteria_counts(r: &Run) -> (usize, usize) {
-    (r.criteria.iter().filter(|c| c.status == CriterionStatus::Pass).count(), r.criteria.len())
+    (r.criteria.iter().filter(|c| c.resolved()).count(), r.criteria.len())
 }
 
 fn status_str(s: RunStatus) -> Value {

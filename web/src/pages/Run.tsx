@@ -1,3 +1,4 @@
+import { resolved } from '../types.ts';
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, FileText, GitBranch, GitMerge, Play, SendHorizontal, ShieldCheck, Split, Square, Trash2 } from 'lucide-react';
 import { api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
@@ -45,7 +46,9 @@ export function RunPage({ id }: { id: string }) {
   const state = runState(run);
   const current = run.stages.find((s) => s.status === 'running' || s.status === 'awaiting_approval');
   const files = artifacts.data?.map((a) => a.name) ?? [];
-  const criteriaAfter = run.stages.find((s) => defOf(s.id)?.output === 'criteria')?.id ?? run.stages[0]?.id;
+  // While verification waits for your review, the criteria (with their review buttons) sit right under it.
+  const reviewStage = run.stages.find((s) => s.type === 'verify' && s.status === 'awaiting_approval');
+  const criteriaAfter = reviewStage?.id ?? run.stages.find((s) => defOf(s.id)?.output === 'criteria')?.id ?? run.stages[0]?.id;
   const original = run.stages.filter((s) => followUpOf(s.id) === undefined);
   const nums = [...new Set([...(run.followUps ?? []).map((f) => f.n), ...run.stages.flatMap((s) => followUpOf(s.id) ?? [])])].sort((x, y) => x - y);
   const groups = nums.map((n) => ({
@@ -219,7 +222,9 @@ function StageBlock({ run, st, def, files, events, onOpen }: {
         {st.status === 'running' && run.activity && invs.some((i) => i.status === 'running') && (
           <div className="row small c-blue" style={{ gap: 6 }}><StatusIcon status="running" size={13} />{run.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1')}</div>
         )}
-        {awaiting ? (
+        {awaiting && isVerify ? (
+          <ReviewGate run={run} />
+        ) : awaiting ? (
           <Approval run={run} st={st} file={produced[0]} />
         ) : st.summary ? (
           <Collapsible text={st.summary} />
@@ -358,8 +363,13 @@ function Workers({ run, st, events }: { run: Run; st: StageState; events: LogEve
   );
 }
 
+const REVIEW_TAG: Record<string, string> = { needs_review: 'needs your review', fail: 'failing', waived: 'waived by you' };
+
 function Criteria({ run }: { run: Run }) {
-  const passed = run.criteria.filter((c) => c.status === 'pass').length;
+  const passed = run.criteria.filter(resolved).length;
+  const reviewing = run.stages.some((s) => s.type === 'verify' && s.status === 'awaiting_approval');
+  // Decisions can be changed whenever no agent is working on the run.
+  const editable = !['running', 'queued'].includes(run.status);
   return (
     <div className="block">
       <div className="block-head">
@@ -369,13 +379,68 @@ function Criteria({ run }: { run: Run }) {
       </div>
       <div className="tl">
         {run.criteria.map((c) => (
-          <div key={c.id} className="tl-item">
+          <div key={c.id} className={`tl-item ${c.status === 'waived' ? 'waived' : ''}`}>
             <span className="ico"><StatusIcon status={c.status} size={17} /></span>
-            <div className="text">{c.text}<span className="tag">{c.id}</span></div>
+            <div className="text">
+              {c.text}<span className="tag">{c.id}</span>
+              {REVIEW_TAG[c.status] && <span className={`tag c-${c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>{REVIEW_TAG[c.status]}</span>}
+              {c.reviewed === 'confirmed' && <span className="tag c-green">confirmed by you</span>}
+            </div>
             <span className="right">{c.coveredBy.join(', ')}</span>
             {c.evidence && <div className="detail">+ {c.evidence.length > 300 ? `${c.evidence.slice(0, 300)}…` : c.evidence}</div>}
+            {c.reviewNote && <div className="detail">Your note: {c.reviewNote}</div>}
+            {editable && (reviewing ? !resolved(c) || c.reviewed : c.reviewed) && <CriterionReview run={run} c={c} />}
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** Confirm / waive one criterion during review, or undo an earlier decision. */
+function CriterionReview({ run, c }: { run: Run; c: Run['criteria'][number] }) {
+  const [note, setNote] = useState('');
+  const review = (action: 'confirm' | 'waive' | 'reopen') =>
+    api('POST', `/runs/${run.id}/criteria/${c.id}/review`, { action, note: note.trim() || undefined });
+  if (c.reviewed) {
+    return (
+      <div className="review-row">
+        <Action small kind="ghost" onRun={() => review('reopen')}>Undo — check it again</Action>
+      </div>
+    );
+  }
+  return (
+    <div className="review-row">
+      <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional): what you checked, or why it doesn't apply" />
+      <Action small onRun={() => review('confirm')}>Confirm: it works</Action>
+      <Action small kind="ghost" onRun={() => review('waive')}>Waive</Action>
+    </div>
+  );
+}
+
+/** Verification paused: the user decides the open criteria, then completes or sends it back. */
+function ReviewGate({ run }: { run: Run }) {
+  const open = run.criteria.filter((c) => !resolved(c));
+  const failing = open.filter((c) => c.status === 'fail').length;
+  const unsure = open.filter((c) => c.status !== 'fail').length;
+  const [feedback, setFeedback] = useState('');
+  return (
+    <div className="stack">
+      <p className="say" style={{ margin: 0 }}>
+        {open.length
+          ? <>Verification needs your decision on <b>{open.length}</b> criteria
+              {failing > 0 && <> ({failing} still failing after the fix rounds)</>}
+              {unsure > 0 && <>{failing > 0 ? ', and' : ' —'} {unsure} the tester couldn't check or thinks are wrong</>}.
+              For each one in the list below: <b>Confirm</b> it if you checked it yourself, or <b>Waive</b> it if it's wrong or not needed.
+              Or send the run back with feedback for another round of fixes.</>
+          : <>Every criterion is decided. Complete verification to finish the run.</>}
+      </p>
+      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="Feedback for another round of fixes (only needed to send it back)" />
+      <div className="row wrap">
+        <Action kind="primary" disabled={open.length > 0} onRun={() => api('POST', `/runs/${run.id}/approve`)}>
+          {open.length ? `Decide ${open.length} more to complete` : 'Complete verification'}
+        </Action>
+        <Action disabled={!feedback.trim()} onRun={() => api('POST', `/runs/${run.id}/reject`, { feedback })}>Send back for fixes</Action>
       </div>
     </div>
   );

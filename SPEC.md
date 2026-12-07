@@ -181,3 +181,14 @@ review. It must work for **any** project on disk, not one hard-wired repo.
   chat stays usable.
 - A8 The Agents panel shows ≥2 agents working in parallel during a fan-out stage, with live actions.
 - A9 `cargo clippy --workspace`, `npm run typecheck` and `cargo test --workspace` are clean.
+
+### R8 Human review of verification
+- R8.1 The verifier returns `pass`, `fail` or `needs_review` per criterion; `needs_review` means it can't be verified
+  automatically or the criterion itself is wrong, with evidence saying what to check or why.
+- R8.2 Only `fail` goes to the fix loop. When failures remain after the last round, or any criterion needs review,
+  the run pauses (`awaiting_approval` on the verify stage) instead of failing.
+- R8.3 The user confirms (passes) or waives each open criterion, with an optional note, or sends the stage back with
+  feedback for a fresh set of fix rounds. Decisions persist across rounds and follow-ups, and can be undone.
+- R8.4 Verification can only be completed when every criterion is passed, confirmed or waived; a run completes on the
+  same condition.
+

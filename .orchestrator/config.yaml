@@ -1,0 +1,24 @@
+# Shipyard — per-project settings.
+# Agents and workflows placed in .orchestrator/agents and .orchestrator/workflows
+# override the global and built-in ones with the same name, for this project only.
+
+# Facts every agent should know about this project (stack, conventions, gotchas).
+context: |
+
+# Command agents should use to run the test suite (optional).
+testCommand:
+
+# Workflow used when you don't pick one: auto | feature | bugfix | quick | <your own>
+defaultWorkflow: auto
+
+# Per-agent model overrides, e.g.  architect: opus
+models: {}
+
+# Stop a run when its total cost passes this many USD.
+budgetUsd: 20
+
+# Max agents running at the same time for one run.
+maxParallelAgents: 3
+
+# Which Claude Code settings agents load: "project" keeps your personal plugins/hooks out.
+settingSources: project

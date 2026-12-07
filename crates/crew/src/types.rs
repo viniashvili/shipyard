@@ -138,11 +138,15 @@ pub enum RunStatus {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum CriterionStatus {
     Pending,
     Pass,
     Fail,
+    /// The tester could not verify it automatically, or thinks the criterion itself is wrong.
+    NeedsReview,
+    /// Dropped by the user during review.
+    Waived,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -155,6 +159,23 @@ pub struct Criterion {
     pub evidence: Option<String>,
     #[serde(default)]
     pub covered_by: Vec<String>,
+    /// Set when the user decided this criterion during review ("confirmed" or "waived").
+    /// Reviewed criteria are not re-verified or reset by later rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
+}
+
+impl Criterion {
+    pub fn new(id: String, text: String, covered_by: Vec<String>) -> Self {
+        Self { id, text, status: CriterionStatus::Pending, evidence: None, covered_by, reviewed: None, review_note: None }
+    }
+
+    /// Counts toward completion: verified, confirmed by the user, or waived by the user.
+    pub fn resolved(&self) -> bool {
+        matches!(self.status, CriterionStatus::Pass | CriterionStatus::Waived)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +280,9 @@ pub struct Invocation {
     /// OS pid while running; used to reap agents orphaned by a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
+    /// Latest tool call of this agent while it runs (e.g. "Edit: src/app.ts").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -1,3 +1,4 @@
+import { resolved } from '../types.ts';
 import { useEffect, useState } from 'react';
 import { Folder, GitBranch, LayoutGrid, Users } from 'lucide-react';
 import { navigate, type Run } from '../api.ts';
@@ -82,7 +83,7 @@ function footerText(run: Run): string {
     return st ? `${st.id}${st.agent ? ` · ${st.agent}` : ''}` : run.stages.length ? 'Starting…' : 'Lead is triaging';
   }
   if (run.status === 'failed') return run.error ? tidy(run.error) : 'Failed';
-  if (s.column === 'ready' && run.criteria.length) return `${run.criteria.filter((c) => c.status === 'pass').length}/${run.criteria.length} criteria verified`;
+  if (s.column === 'ready' && run.criteria.length) return `${run.criteria.filter(resolved).length}/${run.criteria.length} criteria verified`;
   return s.label;
 }
 

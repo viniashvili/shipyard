@@ -574,6 +574,8 @@ impl ChatManager {
             .args(&args)
             .current_dir(&cwd)
             .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
+            // Agents and the chat lead must not write the user's personal Claude Code memory.
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -63,15 +63,22 @@ request → lead (picks workflow, skips optional stages)
                  merged into the run branch as they finish (conflicts → integrator)
         → integrator: build + full test suite on the merged result
         → reviewer (optional) → review.md
-        → tester: pass/fail + evidence for every criterion
+        → tester: pass / fail / needs-review + evidence for every criterion
+              (checks UIs too: headless Chrome screenshots and clicks)
               failures → engineer fixes → re-verify (up to N rounds)
-        → completed only if every criterion passes
+        → ⏸ your review if anything is left: confirm or waive each open criterion,
+              or send it back with feedback for more fix rounds
+        → completed when every criterion is passed, confirmed or waived
 ```
 
 Everything happens on branch `orch/<run-id>/main`. Your working copy is never touched until
 you press **Merge** (refused if you have uncommitted changes or are on another branch).
 
 **At approval gates** you can approve, or send the stage back with feedback and it reruns.
+**When verification needs you** (criteria the tester couldn't check or thinks are wrong, or failures left after the
+fix rounds), the run pauses instead of failing. For each open criterion: **Confirm** it if you checked it yourself, or
+**Waive** it if it's wrong or not needed, with an optional note. Your decisions stick: later rounds and follow-ups don't
+re-check or reset them, and **Undo** reopens one. Then **Complete verification**, or **Send back for fixes**.
 **Cancel** stops all agents; **Resume** continues a failed, cancelled or interrupted run from the
 first unfinished stage or task.
 

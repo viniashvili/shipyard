@@ -83,8 +83,12 @@ pub fn verdict() -> Value {
                     "type": "object",
                     "properties": {
                         "id": { "type": "string" },
-                        "status": { "type": "string", "enum": ["pass", "fail"] },
-                        "evidence": { "type": "string", "description": "command run + relevant output, or test name" }
+                        "status": {
+                            "type": "string",
+                            "enum": ["pass", "fail", "needs_review"],
+                            "description": "pass/fail only with evidence you produced; needs_review when you cannot verify it automatically or the criterion itself is wrong"
+                        },
+                        "evidence": { "type": "string", "description": "pass/fail: command run + relevant output, or test name. needs_review: exactly what a human should check, or why the criterion is wrong" }
                     },
                     "required": ["id", "status", "evidence"]
                 }

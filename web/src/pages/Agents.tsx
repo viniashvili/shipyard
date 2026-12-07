@@ -57,7 +57,7 @@ export function AgentsPanel({ projectId }: { projectId?: string }) {
         <div className="block" role="list">
           {rows.map((r) => {
             const same = r.run.invocations.filter((i) => i.status === 'running').length === 1;
-            const action = last[r.inv.id] ?? (same ? r.run.activity : undefined) ?? 'Working…';
+            const action = last[r.inv.id] ?? r.inv.activity ?? (same ? r.run.activity : undefined) ?? 'Starting…';
             return <AgentRow key={`${r.run.id}/${r.inv.id}`} row={r} action={shorten(action)} showProject={!projectId} />;
           })}
         </div>

@@ -68,10 +68,16 @@ export type RunStatus =
 export interface Criterion {
   id: string;
   text: string;
-  status: 'pending' | 'pass' | 'fail';
+  status: 'pending' | 'pass' | 'fail' | 'needs_review' | 'waived';
   evidence?: string;
   coveredBy: string[];
+  /** Set when you decided it during review; reviewed criteria aren't re-verified. */
+  reviewed?: 'confirmed' | 'waived';
+  reviewNote?: string;
 }
+
+/** Passed, confirmed by you, or waived by you. */
+export const resolved = (c: Criterion) => c.status === 'pass' || c.status === 'waived';
 
 export interface Task {
   id: string;
@@ -117,6 +123,8 @@ export interface Invocation {
   error?: string;
   /** OS pid while running; used to reap agents orphaned by a server crash. */
   pid?: number;
+  /** Latest tool call while it runs, e.g. "Edit: src/app.ts". */
+  activity?: string;
 }
 
 export interface Triage {

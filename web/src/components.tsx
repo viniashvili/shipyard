@@ -144,7 +144,7 @@ export function InvocationLog({ events, ids, tall }: { events: LogEvent[]; ids?:
     <div className={`log ${tall ? 'tall' : 'compact'}`} ref={box}>
       {shown.map((e, i) => (
         <div key={i} className={`log-line kind-${e.kind}`}>
-          <span className="log-time">{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+          <span className="log-time">{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}</span>
           {tall && <span className="log-who">{e.invocationId?.replace(/-\d+$/, '') ?? 'orchestrator'}</span>}
           <span className="log-text">{e.text}</span>
         </div>

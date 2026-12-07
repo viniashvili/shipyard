@@ -366,7 +366,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
               </div>
             </div>
           )}
-          {messages.map((m, i) => {
+          {inTurnOrder(messages).map(({ m, i }) => {
             switch (m.kind) {
               case 'user': return <div key={m.id} className="bubble">{m.text}</div>;
               case 'assistant': return (
@@ -438,14 +438,38 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
   );
 }
 
+/**
+ * The lead proposes runs mid-reply, so a proposal is stored before the reply text it belongs to.
+ * Show each turn's proposals after the lead's reply, so the card follows its explanation.
+ */
+function inTurnOrder<M extends { kind: string }>(messages: M[]): { m: M; i: number }[] {
+  const out: { m: M; i: number }[] = [];
+  let held: { m: M; i: number }[] = [];
+  messages.forEach((m, i) => {
+    if (m.kind === 'proposal') held.push({ m, i });
+    else if (m.kind === 'assistant') { out.push({ m, i }, ...held); held = []; }
+    else { out.push(...held, { m, i }); held = []; }
+  });
+  return [...out, ...held];
+}
+
+/** The lead's own tools read better as actions. */
+const TOOL_LABELS: Record<string, string> = {
+  mcp__shipyard__propose_run: 'Proposed a run',
+  mcp__shipyard__propose_follow_up: 'Proposed a follow-up',
+  mcp__shipyard__list_runs: 'Looked at runs',
+  mcp__shipyard__get_run: 'Read a run',
+};
+const toolLabel = (name: string) => TOOL_LABELS[name] ?? name.replace(/^mcp__[^_]+__/, '');
+
 // ---------------------------------------------------------------- tool activity
 function ToolGroup({ tools, live }: { tools: ToolUse[]; live?: boolean }) {
   const [open, setOpen] = useState(false);
   if (!tools.length) return null;
   const counts = new Map<string, number>();
-  for (const t of tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+  for (const t of tools) counts.set(toolLabel(t.name), (counts.get(toolLabel(t.name)) ?? 0) + 1);
   const label = tools.length === 1
-    ? `${tools[0].name}${tools[0].arg ? `: ${shorten(tools[0].arg, 60)}` : ''}`
+    ? `${toolLabel(tools[0].name)}${tools[0].arg ? `: ${shorten(tools[0].arg, 60)}` : ''}`
     : [...counts].map(([n, c]) => `${n} ${c}`).join(' · ');
   return (
     <div className="tool-group">
@@ -455,7 +479,7 @@ function ToolGroup({ tools, live }: { tools: ToolUse[]; live?: boolean }) {
       {open && (
         <div className="log compact tool-list">
           {tools.map((t, i) => {
-            const line = t.arg ? `${t.name}: ${t.arg}` : t.name;
+            const line = t.arg ? `${toolLabel(t.name)}: ${t.arg}` : toolLabel(t.name);
             return (
               <div key={i} className="log-line kind-tool" title={line}>
                 <span className="log-text">{shorten(line)}{live && i === tools.length - 1 && <> <StatusIcon status="running" size={11} /></>}</span>

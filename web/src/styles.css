@@ -496,3 +496,19 @@ html.desktop .topbar { user-select: none; }
 .drag-strip { display: none; }
 html.desktop .drag-strip { display: block; position: absolute; top: 0; left: 0; right: 0; height: 44px; }
 html.desktop .overlay { background: rgba(0, 0, 0, 0.35); }
+
+/* ---------------------------------------------------------------- criterion review */
+.review-row { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.review-row input { flex: 1; min-width: 200px; padding: 5px 10px; font-size: 12.5px; }
+.tl-item.waived .text { text-decoration: line-through; text-decoration-color: var(--text-3); color: var(--text-2); }
+.tl-item .tag.c-amber, .tl-item .tag.c-red, .tl-item .tag.c-green, .tl-item .tag.c-muted { margin-left: 8px; }
+.tl-item .tag.c-amber { color: var(--amber); } .tl-item .tag.c-red { color: var(--red); } .tl-item .tag.c-green { color: var(--green); }
+
+/* Follow-up box on the run page: solid backing so content scrolling underneath stays readable. */
+.followup-box { background: linear-gradient(to top, rgba(17, 17, 19, 0.97) 75%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); padding-top: 12px; }
+html.desktop .followup-box { background: linear-gradient(to top, rgba(22, 22, 25, 0.96) 70%, transparent); }
+@media (max-width: 760px) {
+  .topbar-actions { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .topbar-actions::-webkit-scrollbar { display: none; }
+  .topbar-actions .seg { flex: none; }
+}
