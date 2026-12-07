@@ -614,7 +614,8 @@ function ConnectionsSection() {
             <dt>Version</dt><dd>{c.version ? <code>{c.version}</code> : '—'}</dd>
           </dl>
           {!c.installed && <p className="hint">Install the Claude CLI, then reopen Shipyard.</p>}
-          {c.installed && !c.authenticated && <p className="hint">Run <code>claude</code> in a terminal and sign in, or set ANTHROPIC_API_KEY before launching Shipyard.</p>}
+          {c.installed && !c.authenticated && <p className="hint">Run <code>claude auth login</code> in a terminal to sign in.</p>}
+          {c.warning && <p className="hint">{c.warning}</p>}
           <div className="row">
             <button type="button" className="btn small" onClick={runTest} disabled={testing || !c.installed} aria-busy={testing}
               title={c.installed ? undefined : 'The Claude CLI is not installed'}>

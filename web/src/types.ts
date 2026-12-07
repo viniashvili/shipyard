@@ -93,7 +93,7 @@ export interface Usage {
 export type ModePreview = Record<LibraryMode, { agents: string[]; workflows: string[] }>;
 export type AuthMethod = 'api_key' | 'cli_login' | 'none';
 export interface Connections {
-  claude: { installed: boolean; version: string | null; authenticated: boolean; authMethod: AuthMethod };
+  claude: { installed: boolean; version: string | null; authenticated: boolean; authMethod: AuthMethod; warning?: string };
   github: { ghInstalled: boolean; authenticated: boolean; source: 'gh' | 'token' | 'none'; account?: string };
 }
 export interface ClaudeTest { ok: boolean; message: string; authMethod: AuthMethod; durationMs: number }

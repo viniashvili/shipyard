@@ -52,6 +52,18 @@ pub struct AgentResult {
     pub cancelled: bool,
 }
 
+/// Env vars that would switch the Claude CLI from the subscription login to API billing.
+pub const API_CREDENTIAL_VARS: [&str; 4] =
+    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
+
+/// Remove API credentials from a `claude` child's environment so it uses the subscription login.
+/// Call after any `.env`/`.envs` so nothing can add them back.
+pub fn strip_api_credentials(cmd: &mut Command) {
+    for var in API_CREDENTIAL_VARS {
+        cmd.env_remove(var);
+    }
+}
+
 pub fn claude_bin() -> String {
     std::env::var("ORCH_CLAUDE_BIN").unwrap_or_else(|_| "claude".into())
 }
@@ -166,8 +178,8 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
     }
     let mut log = tokio::fs::OpenOptions::new().create(true).append(true).open(&call.log_file).await.ok();
 
-    let child = Command::new(claude_bin())
-        .args(&args)
+    let mut cmd = Command::new(claude_bin());
+    cmd.args(&args)
         .current_dir(&call.cwd)
         .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
         // Agents and the chat lead must not write the user's personal Claude Code memory.
@@ -176,8 +188,9 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
+        .kill_on_drop(true);
+    strip_api_credentials(&mut cmd);
+    let child = cmd.spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => return AgentResult { error: Some(format!("could not start {}: {e}", claude_bin())), ..Default::default() },
