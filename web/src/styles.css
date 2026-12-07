@@ -27,7 +27,7 @@
      --logo-hull vs sidebar                       11.26 (ember/light)
    Graphite (6th template, measured separately; status/agent colours are the per-mode ones above, so the lowest
    status figures over all templates still hold, graphite's own: red/dark 5.76, run/light 5.78):
-     --text 14.10 (dark) / 14.60 (light); --text-2 7.88 / 8.61; --text-3 5.39 / 6.37 (lowest over 5 surfaces)
+     --text 14.10 (dark) / 14.60 (light); --text-2 7.88 / 8.61; --text-3 6.48 / 6.37 (muted badge on gray tint >= 5.0) (lowest over 5 surfaces)
      --accent as text vs card and window 12.12 / 14.02; --on-accent on --accent 13.31 / 14.89; on --accent-hover 16.69 / 10.44
    Status colours also measure >= 5.47:1 against --window. Status, text and agent colours vary by mode only. */
 
@@ -272,7 +272,7 @@
   --field: rgba(200, 200, 205, 0.05);
   --line: rgba(200, 200, 205, 0.14);
   --line-2: rgba(200, 200, 205, 0.26);
-  --text: #ececed; --text-2: #b2b2b6; --text-3: #92929a;
+  --text: #ececed; --text-2: #b2b2b6; --text-3: #a1a1a8;
   --accent: #d4d4d8; --accent-soft: rgba(212, 212, 216, 0.14); --accent-hover: #ececef; --on-accent: #0b0b0c;
   --line-rgb: 200, 200, 205; --ink-rgb: 200, 200, 205;
   --radius: 3px; --display: var(--mono);
