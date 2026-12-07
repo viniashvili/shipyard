@@ -5,6 +5,7 @@ export interface AgentDef {
   name: string;
   description: string;
   model?: string;
+  effort?: string;
   tools: string[];
   maxBudgetUsd?: number;
   prompt: string;
@@ -116,6 +117,7 @@ export interface Invocation {
   id: string;
   agent: string;
   model: string;
+  effort?: string;
   stageId: string;
   taskId?: string;
   label: string;

@@ -107,7 +107,7 @@ function AgentRow({ row, action, showProject }: { row: Row; action: string; show
       >
         <AgentIcon name={inv.agent} size="lg" />
         <div className="agent-main">
-          <div className="agent-name">{inv.agent} <span className="mono small muted">{inv.model}</span></div>
+          <div className="agent-name">{inv.agent} <span className="mono small muted">{inv.model}{inv.effort ? ` · ${inv.effort}` : ''}</span></div>
           <div className="sub agent-action">{action}</div>
           <div className="sub agent-where">{showProject && `${project} · `}{firstLine(run.prompt)} · {where}</div>
         </div>
