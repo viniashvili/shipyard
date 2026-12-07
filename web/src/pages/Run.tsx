@@ -496,14 +496,14 @@ function FollowUpBox({ run }: { run: Run }) {
           aria-label="Follow-up message"
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              void send();
-            }
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.shiftKey && !e.metaKey && !e.ctrlKey) return;
+            e.preventDefault();
+            void send();
           }}
         />
         <button className="btn light" disabled={!enabled || busy || !message.trim()} onClick={send} aria-label="Send follow-up">
-          <SendHorizontal size={14} /> Send <span className="kbd">⌘↵</span>
+          <SendHorizontal size={14} /> Send <span className="kbd">↵</span>
         </button>
       </div>
       {err && <span className="action-error">{err}</span>}

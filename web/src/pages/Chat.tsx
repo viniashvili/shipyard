@@ -415,10 +415,15 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
             aria-label="Message"
             placeholder={disabled ? 'This folder no longer exists' : 'Ask about the code, or describe a change…'}
             onChange={(e) => { setText(e.target.value); setHint(false); }}
-            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.shiftKey && !e.metaKey && !e.ctrlKey) return;
+              e.preventDefault();
+              submit();
+            }}
           />
           <div className="row chat-composer-foot">
-            <span className="hint"><span className="mono">⌘↵</span> to send</span>
+            <span className="hint"><span className="mono">↵</span> to send · <span className="mono">⇧↵</span> for new line</span>
             {hint && <span className="action-error">{HINT_BUSY}</span>}
             {composerErr && <span className="action-error">{composerErr}</span>}
             <span className="spacer" />
