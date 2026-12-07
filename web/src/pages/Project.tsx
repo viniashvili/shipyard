@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { api, navigate, useFetch } from '../api.ts';
 import { Action, ErrorNote, Tabs } from '../components.tsx';
@@ -6,14 +6,16 @@ import { useUi } from '../ui.tsx';
 import { NewTaskButton, Topbar } from '../App.tsx';
 import { Kanban } from './Board.tsx';
 import { LibraryEditor } from './Library.tsx';
+import { AgentsPanel } from './Agents.tsx';
+import { ChatTab } from './Chat.tsx';
 
-type Tab = 'board' | 'agents' | 'workflows' | 'settings';
-const TABS: [Tab, string][] = [['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['settings', 'Settings']];
+type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'settings';
+const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['settings', 'Settings']];
 
-export function ProjectPage({ id, tab }: { id: string; tab?: string; sub?: string }) {
+export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === id);
-  const current = (TABS.some(([t]) => t === tab) ? tab : 'board') as Tab;
+  const current = (TABS.some(([t]) => t === tab) ? tab : 'chat') as Tab;
 
   if (!project) {
     return (
@@ -32,38 +34,88 @@ export function ProjectPage({ id, tab }: { id: string; tab?: string; sub?: strin
         sub={<span className="mono">{project.path}</span>}
         actions={
           <>
-            <Tabs<Tab> value={current} onChange={(t) => navigate(`/projects/${id}/${t === 'board' ? '' : t}`)} tabs={TABS} />
+            <Tabs<Tab> value={current} onChange={(t) => navigate(`/projects/${id}${t === 'chat' ? '' : `/${t}`}`)} tabs={TABS} />
             <NewTaskButton projectId={id} />
           </>
         }
       />
+      {current === 'chat' ? (
+        <>
+          {!project.exists && <div className="note bad" style={{ margin: '10px 14px 0' }}>This folder no longer exists: {project.path}</div>}
+          <ChatTab key={id} projectId={id} chatId={sub} />
+        </>
+      ) : (
       <div className="scroll">
         {!project.exists && <div className="page"><div className="note bad">This folder no longer exists: {project.path}</div></div>}
         {current === 'board' && <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />}
-        {current === 'agents' && <div className="page"><LibraryEditor kind="agents" projectId={id} /></div>}
+        {current === 'agents' && <AgentsTab projectId={id} />}
         {current === 'workflows' && <div className="page"><LibraryEditor kind="workflows" projectId={id} /></div>}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
       </div>
+      )}
     </>
+  );
+}
+
+function AgentsTab({ projectId }: { projectId: string }) {
+  const [view, setView] = useState<'running' | 'definitions'>('running');
+  return (
+    <div className="page">
+      <Tabs<'running' | 'definitions'> value={view} onChange={setView} tabs={[['running', 'Running'], ['definitions', 'Definitions']]} />
+      {view === 'running' ? <AgentsPanel projectId={projectId} /> : <LibraryEditor kind="agents" projectId={projectId} />}
+    </div>
+  );
+}
+
+function ChatSettings({ projectId, value, loaded, onSaved }: { projectId: string; value: boolean; loaded: boolean; onSaved: () => void }) {
+  const [auto, setAuto] = useState(value);
+  const [err, setErr] = useState<string>();
+  useEffect(() => setAuto(value), [value]);
+  const toggle = async (next: boolean) => {
+    const prev = auto;
+    setAuto(next);
+    setErr(undefined);
+    try {
+      await api('PATCH', `/projects/${projectId}/config`, { chatAutoStart: next });
+    } catch (e) {
+      setAuto(prev);
+      setErr((e as Error).message);
+    }
+    onSaved();
+  };
+  return (
+    <section className="card stack">
+      <h2>Chat</h2>
+      <label className="row switch-row">
+        <input type="checkbox" role="switch" checked={auto} disabled={!loaded} onChange={(e) => toggle(e.target.checked)} />
+        <span>
+          <b>Start proposals automatically</b>
+          <span className="hint" style={{ display: 'block' }}>When on, the lead's proposed runs start immediately without asking. They cost money.</span>
+        </span>
+      </label>
+      {err && <span className="action-error">{err}</span>}
+    </section>
   );
 }
 
 function Settings({ projectId, name, path }: { projectId: string; name: string; path: string }) {
   const ui = useUi();
-  const cfg = useFetch<{ raw: string }>(`/projects/${projectId}/config`);
+  const cfg = useFetch<{ raw: string; chatAutoStart?: boolean }>(`/projects/${projectId}/config`);
   const [raw, setRaw] = useState('');
   const [saved, setSaved] = useState(false);
   const [exportMsg, setExportMsg] = useState<string>();
-  useEffect(() => { if (cfg.data) setRaw(cfg.data.raw); }, [cfg.data]);
+  const dirty = useRef(false);
+  useEffect(() => { if (cfg.data && !dirty.current) setRaw(cfg.data.raw); }, [cfg.data]);
 
   return (
     <div className="page narrow">
+      <ChatSettings projectId={projectId} value={!!cfg.data?.chatAutoStart} loaded={!!cfg.data} onSaved={cfg.reload} />
       <section className="card stack">
         <div className="row"><h2>config.yaml</h2><span className="spacer" /><span className="hint mono">.orchestrator/config.yaml</span></div>
         <p className="hint">Project notes every agent sees, test command, default workflow, per-agent models, budget and parallelism.</p>
-        <textarea className="code" rows={24} value={raw} onChange={(e) => { setRaw(e.target.value); setSaved(false); }} spellCheck={false} />
+        <textarea className="code" rows={24} value={raw} onChange={(e) => { setRaw(e.target.value); setSaved(false); dirty.current = true; }} spellCheck={false} />
         <div className="row">
-          <Action kind="primary" onRun={async () => { await api('PUT', `/projects/${projectId}/config`, { raw }); setSaved(true); }}>Save</Action>
+          <Action kind="primary" onRun={async () => { await api('PUT', `/projects/${projectId}/config`, { raw }); dirty.current = false; setSaved(true); cfg.reload(); }}>Save</Action>
           {saved && <span className="ok-text">Saved</span>}
         </div>
       </section>
