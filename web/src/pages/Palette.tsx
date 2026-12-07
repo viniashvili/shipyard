@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Bot, Folder, LayoutGrid, Library, MessageSquare, Plus, Search } from 'lucide-react';
+import { Bot, Folder, LayoutGrid, Library, MessageSquare, Monitor, Moon, Palette as PaletteIcon, Plus, Search, Sun } from 'lucide-react';
 import { api, navigate, type ChatSummary } from '../api.ts';
+import { setMode, useAppearance, type Mode } from '../appearance.ts';
 import { StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
 
-interface Item { group: string; label: string; detail?: string; icon: ReactNode; run: () => void }
+interface Item { group: string; label: string; detail?: string; keywords?: string; icon: ReactNode; run: () => void }
 
 export function Palette({ onClose }: { onClose: () => void }) {
   const ui = useUi();
+  const { mode } = useAppearance();
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const [chats, setChats] = useState<{ project: string; projectId: string; chat: ChatSummary }[]>([]);
@@ -28,9 +30,13 @@ export function Palette({ onClose }: { onClose: () => void }) {
     const all: Item[] = [
       { group: 'Actions', label: 'New task', icon: <Plus size={15} />, run: () => ui.newTask() },
       { group: 'Actions', label: 'Add project', icon: <Plus size={15} />, run: () => ui.addProject() },
+      ...([['dark', Moon], ['light', Sun], ['system', Monitor]] as const).map(([m, Icon]): Item => ({
+        group: 'Actions', label: `Theme: ${m[0].toUpperCase()}${m.slice(1)}`, detail: mode === m ? 'Current' : undefined, keywords: 'theme appearance mode', icon: <Icon size={15} />, run: () => setMode(m as Mode),
+      })),
       { group: 'Go to', label: 'Board', icon: <LayoutGrid size={15} />, run: () => navigate('/') },
       { group: 'Go to', label: 'Agents', icon: <Bot size={15} />, run: () => navigate('/agents') },
       { group: 'Go to', label: 'Library', icon: <Library size={15} />, run: () => navigate('/library') },
+      { group: 'Go to', label: 'Appearance settings', keywords: 'theme appearance dark light colors', icon: <PaletteIcon size={15} />, run: () => navigate('/appearance') },
       ...ui.projects.map((p) => ({ group: 'Projects', label: p.name, icon: <Folder size={15} />, run: () => navigate(`/projects/${p.id}`) })),
       ...chats.map((c) => ({
         group: 'Chats', label: c.chat.title, detail: c.project, icon: <MessageSquare size={15} />, run: () => navigate(`/projects/${c.projectId}/chat/${c.chat.id}`),
@@ -40,8 +46,8 @@ export function Palette({ onClose }: { onClose: () => void }) {
       })),
     ];
     const needle = q.trim().toLowerCase();
-    return (needle ? all.filter((i) => i.label.toLowerCase().includes(needle)) : all).slice(0, 40);
-  }, [q, ui, chats]);
+    return (needle ? all.filter((i) => `${i.label} ${i.keywords ?? ''}`.toLowerCase().includes(needle)) : all).slice(0, 40);
+  }, [q, ui, chats, mode]);
 
   const choose = (i: Item) => {
     onClose();
