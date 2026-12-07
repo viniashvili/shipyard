@@ -14,6 +14,7 @@ use crate::frontmatter;
 use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir, slugify};
 use crate::models::{is_effort_level, validate_effort};
 use crate::projects;
+use crate::settings::{self, LibraryMode};
 use crate::types::{AgentDef, Layer, OutputKind, Project, ProjectConfig, StageDef, StageType, WorkflowDef};
 
 const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
@@ -193,12 +194,54 @@ pub fn parse_workflow(raw: &str) -> Result<ParsedWorkflow> {
     Ok(w)
 }
 
+/// Built-in workflows shown in the starter mode.
+pub const STARTER_WORKFLOWS: [&str; 3] = ["quick", "bugfix", "feature"];
+/// The lead is a system role (triage, chat): every mode keeps it visible.
+pub const LEAD: &str = "lead";
+
+/// Built-in names visible in `mode`: (agents, workflows), computed from the bundled files.
+/// Reads the built-in workflow files directly (not via `load_workflows`) so the filter can't recurse.
+pub fn visible_builtins(mode: LibraryMode) -> (HashSet<String>, HashSet<String>) {
+    let builtin = builtin_library();
+    let workflow_files = list_files(&builtin.join("workflows"), &[".yaml", ".yml"]);
+    let parsed = workflow_files.iter().filter_map(|f| fs::read_to_string(f).ok()).filter_map(|raw| parse_workflow(&raw).ok());
+    match mode {
+        LibraryMode::Full => {
+            let agents = list_files(&builtin.join("agents"), &[".md"])
+                .iter()
+                .filter_map(|f| parse_agent(f, Layer::Builtin).ok().map(|a| a.name))
+                .collect();
+            (agents, parsed.map(|w| w.name).collect())
+        }
+        LibraryMode::Empty => (HashSet::from([LEAD.to_string()]), HashSet::new()),
+        LibraryMode::Starter => {
+            let mut agents = HashSet::from([LEAD.to_string()]);
+            let mut workflows = HashSet::new();
+            for w in parsed.filter(|w| STARTER_WORKFLOWS.contains(&w.name.as_str())) {
+                agents.extend(w.stages.iter().flat_map(|s| [s.agent.clone(), s.fix_agent.clone()]).flatten());
+                workflows.insert(w.name);
+            }
+            (agents, workflows)
+        }
+    }
+}
+
 pub fn load_agents(project_path: Option<&str>) -> IndexMap<String, AgentDef> {
+    load_agents_in(project_path, settings::library_mode())
+}
+
+/// Hidden built-ins are skipped while reading the built-in layer; global and project definitions are
+/// never filtered. Nothing on disk changes.
+pub fn load_agents_in(project_path: Option<&str>, mode: LibraryMode) -> IndexMap<String, AgentDef> {
+    let visible = (mode != LibraryMode::Full).then(|| visible_builtins(mode).0);
     let mut out: IndexMap<String, AgentDef> = IndexMap::new();
     for (layer, dir) in layer_dirs(project_path) {
         for file in list_files(&dir.join("agents"), &[".md"]) {
             match parse_agent(&file, layer) {
                 Ok(mut a) => {
+                    if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&a.name)) {
+                        continue;
+                    }
                     if let Some(prev) = out.get(&a.name) {
                         a.overrides = prev.overrides.clone();
                         a.overrides.push(prev.source);
@@ -220,6 +263,12 @@ pub struct WorkflowLoadError {
 }
 
 pub fn load_workflows(project_path: Option<&str>) -> (IndexMap<String, WorkflowDef>, Vec<WorkflowLoadError>) {
+    load_workflows_in(project_path, settings::library_mode())
+}
+
+/// Like `load_agents_in`, for workflows. Parse errors of hidden built-in files are not reported.
+pub fn load_workflows_in(project_path: Option<&str>, mode: LibraryMode) -> (IndexMap<String, WorkflowDef>, Vec<WorkflowLoadError>) {
+    let visible = (mode != LibraryMode::Full).then(|| visible_builtins(mode).1);
     let mut workflows: IndexMap<String, WorkflowDef> = IndexMap::new();
     let mut errors = vec![];
     for (layer, dir) in layer_dirs(project_path) {
@@ -227,6 +276,9 @@ pub fn load_workflows(project_path: Option<&str>) -> (IndexMap<String, WorkflowD
             let Ok(raw) = fs::read_to_string(&file) else { continue };
             match parse_workflow(&raw) {
                 Ok(w) => {
+                    if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&w.name)) {
+                        continue;
+                    }
                     let overrides = workflows.get(&w.name).map(|p| {
                         let mut o = p.overrides.clone();
                         o.push(p.source);
@@ -245,6 +297,7 @@ pub fn load_workflows(project_path: Option<&str>) -> (IndexMap<String, WorkflowD
                         },
                     );
                 }
+                Err(_) if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&stem(&file))) => {}
                 Err(e) => errors.push(WorkflowLoadError { path: file.display().to_string(), source: layer, error: e.to_string() }),
             }
         }
@@ -381,6 +434,29 @@ pub fn workflow_missing_agent(wf: &WorkflowDef, agents: &IndexMap<String, AgentD
         .flatten()
         .find(|a| !agents.contains_key(*a))
         .cloned()
+}
+
+/// Agents `wf` references that exist as built-ins, are hidden by `mode`, and have no global/project
+/// definition. Hidden built-ins are deliberately not substituted: a run of such a workflow fails
+/// through `workflow_missing_agent`, so "None" really means none.
+pub fn hidden_agent_warnings(wf: &WorkflowDef, project_path: Option<&str>, mode: LibraryMode) -> Vec<String> {
+    if mode == LibraryMode::Full {
+        return vec![];
+    }
+    let all = load_agents_in(project_path, LibraryMode::Full);
+    let shown = load_agents_in(project_path, mode);
+    let mut seen: Vec<&String> = vec![];
+    let mut out = vec![];
+    for a in wf.stages.iter().flat_map(|s| [s.agent.as_ref(), s.fix_agent.as_ref()]).flatten() {
+        if seen.contains(&a) {
+            continue;
+        }
+        seen.push(a);
+        if all.get(a).is_some_and(|d| d.source == Layer::Builtin) && !shown.contains_key(a) {
+            out.push(format!("Uses agent \"{a}\", which is hidden by your library setting. Runs will fail until you show it."));
+        }
+    }
+    out
 }
 
 /// Can this explicitly requested workflow run in the project? Errors name the workflow and the agent.
@@ -861,6 +937,152 @@ mod tests {
         set_enabled(&p, DefKind::Agents, &agents, true).unwrap();
         assert!(check_workflow_runnable(&p, "feature").is_ok());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn dir_hash(dir: &Path) -> String {
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(rd) = fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out) } else { out.push(p) }
+            }
+        }
+        let mut files = vec![];
+        walk(dir, &mut files);
+        files.sort();
+        let mut h = sha1_smol::Sha1::new();
+        for f in files {
+            h.update(f.display().to_string().as_bytes());
+            h.update(&fs::read(&f).unwrap());
+        }
+        h.digest().to_string()
+    }
+
+    fn builtin_names<T>(m: &IndexMap<String, T>, src: impl Fn(&T) -> Layer) -> HashSet<String> {
+        m.iter().filter(|(_, v)| src(v) == Layer::Builtin).map(|(k, _)| k.clone()).collect()
+    }
+
+    fn set(items: &[&str]) -> HashSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn starter_agents() -> HashSet<String> {
+        let mut out = set(&[LEAD]);
+        for n in STARTER_WORKFLOWS {
+            let raw = fs::read_to_string(builtin_library().join(format!("workflows/{n}.yaml"))).unwrap();
+            let w = parse_workflow(&raw).unwrap();
+            out.extend(w.stages.iter().flat_map(|s| [s.agent.clone(), s.fix_agent.clone()]).flatten());
+        }
+        out
+    }
+
+    #[test]
+    fn modes_filter_builtins() {
+        let (full_a, full_w) = (load_agents_in(None, LibraryMode::Full), load_workflows_in(None, LibraryMode::Full).0);
+        assert_eq!(builtin_names(&full_a, |a| a.source).len(), 10);
+        assert_eq!(builtin_names(&full_w, |w| w.source), set(&["quick", "bugfix", "feature"]));
+
+        let (a, w) = (load_agents_in(None, LibraryMode::Starter), load_workflows_in(None, LibraryMode::Starter).0);
+        assert_eq!(builtin_names(&w, |w| w.source), set(&STARTER_WORKFLOWS));
+        assert_eq!(builtin_names(&a, |a| a.source), starter_agents());
+        assert!(starter_agents().len() < 10 && starter_agents().contains(LEAD));
+
+        let (a, w) = (load_agents_in(None, LibraryMode::Empty), load_workflows_in(None, LibraryMode::Empty));
+        assert_eq!(builtin_names(&a, |a| a.source), set(&[LEAD]));
+        assert!(builtin_names(&w.0, |w| w.source).is_empty());
+        assert!(w.1.is_empty());
+    }
+
+    #[test]
+    fn user_layers_are_present_in_every_mode() {
+        let (dir, p) = project_with_config("usermodes", "enabledAgents: []\nenabledWorkflows: []\n");
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::create_dir_all(dir.join(".orchestrator/workflows")).unwrap();
+        fs::write(dir.join(".orchestrator/agents/zed.md"), "---\nname: zed\n---\nhi").unwrap();
+        fs::write(dir.join(".orchestrator/workflows/mine.yaml"), "name: mine\nstages:\n  - id: a\n    type: agent\n    agent: zed\n").unwrap();
+        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
+            assert!(load_agents_in(Some(&p.path), mode).contains_key("zed"), "{mode:?}");
+            assert!(load_workflows_in(Some(&p.path), mode).0.contains_key("mine"), "{mode:?}");
+        }
+        // switching is immediate
+        assert!(settings::with_mode(LibraryMode::Empty, || !load_workflows(None).0.contains_key("quick")));
+        assert!(load_workflows(None).0.contains_key("quick"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lead_is_available_in_every_mode_and_user_lead_overrides() {
+        let (dir, p) = project_with_config("lead", "enabledAgents: [lead]\nenabledWorkflows: []\n");
+        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
+            settings::with_mode(mode, || {
+                assert!(lead_agent(&p).is_some(), "{mode:?}");
+                assert!(load_agents(Some(&p.path)).contains_key(LEAD));
+                assert!(load_agents(None).contains_key(LEAD));
+                assert!(load_project_agents(&p).contains_key(LEAD));
+            });
+        }
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::write(dir.join(".orchestrator/agents/lead.md"), "---\nname: lead\n---\nmy lead").unwrap();
+        settings::with_mode(LibraryMode::Empty, || {
+            let lead = lead_agent(&p).unwrap();
+            assert_eq!((lead.source, lead.prompt.as_str()), (Layer::Project, "my lead"));
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workflow_using_a_hidden_agent_warns_and_fails_clearly() {
+        let (dir, p) = project_with_config("hidden", "enabledAgents: [designer]\nenabledWorkflows: []\n");
+        fs::create_dir_all(dir.join(".orchestrator/workflows")).unwrap();
+        fs::write(dir.join(".orchestrator/workflows/ui.yaml"), "name: ui\nstages:\n  - id: a\n    type: agent\n    agent: designer\n").unwrap();
+        settings::with_mode(LibraryMode::Empty, || {
+            let (wfs, errors) = load_project_workflows(&p);
+            assert!(errors.is_empty());
+            let w = &wfs["ui"];
+            let warnings = hidden_agent_warnings(w, Some(&p.path), LibraryMode::Empty);
+            assert_eq!(warnings, ["Uses agent \"designer\", which is hidden by your library setting. Runs will fail until you show it."]);
+            let msg = check_workflow_runnable(&p, "ui").unwrap_err().to_string();
+            assert!(msg.starts_with("workflow \"ui\" needs agent \"designer\""), "{msg}");
+        });
+        settings::with_mode(LibraryMode::Full, || {
+            let w = load_project_workflows(&p).0["ui"].clone();
+            assert!(hidden_agent_warnings(&w, Some(&p.path), LibraryMode::Full).is_empty());
+            assert!(check_workflow_runnable(&p, "ui").is_ok());
+        });
+        // a user-defined agent of the same name is not hidden
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::write(dir.join(".orchestrator/agents/designer.md"), "---\nname: designer\n---\nmine").unwrap();
+        let w = load_workflows_in(Some(&p.path), LibraryMode::Empty).0["ui"].clone();
+        assert!(hidden_agent_warnings(&w, Some(&p.path), LibraryMode::Empty).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mode_changes_never_touch_files() {
+        let (dir, p) = project_with_config("hash", "enabledAgents: [lead]\nenabledWorkflows: []\n");
+        let (lib_before, proj_before) = (dir_hash(&builtin_library()), dir_hash(&dir.join(".orchestrator")));
+        let home = std::env::temp_dir().join(format!("shipyard-settings-hash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty, LibraryMode::Starter] {
+            settings::update_in(&home, &serde_json::json!({"libraryMode": mode.as_str()})).unwrap();
+            settings::reset_in(&home).unwrap();
+            let _ = load_agents_in(Some(&p.path), mode);
+            let (wfs, _) = load_workflows_in(Some(&p.path), mode);
+            for w in wfs.values() {
+                let _ = hidden_agent_warnings(w, Some(&p.path), mode);
+            }
+        }
+        let migrated = std::env::temp_dir().join(format!("shipyard-settings-hash2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&migrated);
+        fs::create_dir_all(&migrated).unwrap();
+        fs::write(migrated.join("projects.json"), "[]").unwrap();
+        settings::resolve_in(&migrated);
+        assert_eq!(dir_hash(&builtin_library()), lib_before);
+        assert_eq!(dir_hash(&dir.join(".orchestrator")), proj_before);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&migrated);
     }
 
     #[test]

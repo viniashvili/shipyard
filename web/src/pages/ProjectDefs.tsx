@@ -6,7 +6,7 @@ import { AgentIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { modelLabel } from '../models.ts';
 import { navigate } from '../api.ts';
-import { AgentForm, WorkflowForm, workflowAgents } from './Library.tsx';
+import { AgentForm, WarnIcon, WorkflowForm, workflowAgents } from './Library.tsx';
 import { EditWithAiButton } from './EditWithAi.tsx';
 import { LibraryPickerDialog } from './LibraryPicker.tsx';
 import { GenerateStart } from './GenerateStart.tsx';
@@ -192,6 +192,7 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
                   <button className={selected === i.name ? 'pick active' : 'pick'} onClick={() => select(i.name)} aria-current={selected === i.name || undefined}>
                     {kind === 'agents' ? <AgentIcon name={i.name} /> : <span className="agent-ico" style={{ background: 'var(--accent-soft)', color: 'var(--run)' }}><Workflow size={13} /></span>}
                     <span className="pick-name">{i.name}</span>
+                    <WarnIcon warnings={(i as WorkflowDef).warnings} />
                     {missing.length ? <span className="badge tone-warn">Needs {missing[0]}{missing.length > 1 ? ` +${missing.length - 1}` : ''}</span> : <Badge value={i.source} />}
                     <span className="pick-desc">{i.description}</span>
                   </button>

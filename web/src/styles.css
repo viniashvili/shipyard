@@ -743,3 +743,18 @@ html.desktop .overlay { background: rgba(0, 0, 0, 0.35); }
 .diff-collapse { display: block; width: 100%; text-align: left; font: inherit; font-size: 11.5px; color: var(--text-3); background: none; border: 0; padding: 2px 12px; cursor: pointer; }
 .diff-collapse:hover { color: var(--text); background: var(--tint-hover); }
 @media (max-width: 700px) { .diff-cols { grid-template-columns: 1fr; } }
+
+/* ---------------------------------------------------------------- welcome (first launch) */
+.window.welcome { display: grid; place-items: center; padding: 24px; overflow-y: auto; }
+.welcome .card { width: 100%; max-width: 640px; }
+.welcome h1 { margin: 0; font-size: 22px; }
+.welcome h2 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.welcome-intro { margin: 0; color: var(--text-2); }
+.welcome fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.welcome legend { padding: 0; margin-bottom: 8px; }
+.choice { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--radius); cursor: pointer; }
+.choice.on { background: var(--accent-soft); border-color: var(--accent); }
+.choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice input { margin-top: 3px; }
+.choice-body { gap: 4px; }
+.lib-mode { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
