@@ -797,6 +797,12 @@ impl Engine {
             }
             let section = section.join("\n\n");
 
+            let artifacts_dir = ctx.run.lock().artifacts_dir.clone();
+            let note_path = task_note_path(&artifacts_dir, &task.id);
+            if let Some(dir) = note_path.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+
             let mut last: Option<AgentResult> = None;
             loop {
                 let attempt = self.update(&ctx.run, |r| {
@@ -812,10 +818,14 @@ impl Engine {
                 if let Some(n) = task.follow_up {
                     extra.insert(0, self.follow_up_section(&ctx, n));
                 }
+                if let Some(prev) = previous_attempt_section(fs::read_to_string(&note_path).ok().as_deref()) {
+                    extra.push(prev);
+                }
                 if attempt > 1
                     && let Some(err) = last.as_ref().and_then(|r| r.error.clone()) {
                         extra.push(format!("# Previous attempt failed\n{err}\nContinue from the current state of the worktree."));
                     }
+                extra.push(progress_note_instruction(&note_path));
                 let res = self
                     .invoke(
                         &ctx,
@@ -1582,10 +1592,94 @@ fn apply_verdict(r: &mut Run, out: &Option<Value>) {
     }
 }
 
+/// Max bytes of a task's progress note injected into a retried/resumed prompt.
+pub(crate) const TASK_NOTE_MAX: usize = 4 * 1024;
+
+/// Per-task progress note: `<artifacts_dir>/handoff/<task_id>.md`. Overwrite-only; resume never deletes it.
+pub(crate) fn task_note_path(artifacts_dir: &str, task_id: &str) -> PathBuf {
+    Path::new(artifacts_dir).join("handoff").join(format!("{task_id}.md"))
+}
+
+pub(crate) fn progress_note_instruction(path: &Path) -> String {
+    format!(
+        "## Progress note\nKeep a progress note at {}. Always overwrite it (never append) after each meaningful step, \
+         and keep it under 4 KB. Use the sections: Done so far · Files touched · What remains · Blockers.\n\
+         If this note already exists, a previous attempt wrote it — continue from it.",
+        path.display()
+    )
+}
+
+pub(crate) fn previous_attempt_section(note: Option<&str>) -> Option<String> {
+    let note = note?.trim();
+    if note.is_empty() {
+        return None;
+    }
+    let body = if note.len() > TASK_NOTE_MAX {
+        let mut end = TASK_NOTE_MAX;
+        while !note.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}\n… [note truncated]", &note[..end])
+    } else {
+        note.to_string()
+    };
+    Some(format!(
+        "# Previous attempt\nA previous attempt at this task stopped before finishing. Its progress note is below. \
+         Continue from it; do not redo finished work. The worktree may have been recreated since, so check that the \
+         changes it lists actually exist before skipping them.\n\n{body}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn previous_attempt_section_skips_missing_or_blank() {
+        assert!(previous_attempt_section(None).is_none());
+        assert!(previous_attempt_section(Some("")).is_none());
+        assert!(previous_attempt_section(Some("  \n")).is_none());
+    }
+
+    #[test]
+    fn previous_attempt_section_includes_note() {
+        let s = previous_attempt_section(Some("Done so far: x")).unwrap();
+        assert!(s.starts_with("# Previous attempt\n"));
+        assert!(s.contains("Done so far: x"));
+    }
+
+    #[test]
+    fn previous_attempt_section_clips_long_note_at_char_boundary() {
+        let s = previous_attempt_section(Some(&"é".repeat(5000))).unwrap();
+        let body = s.split("\n\n").last().unwrap();
+        let note = body.strip_suffix("\n… [note truncated]").expect("truncation marker");
+        assert!(note.len() <= TASK_NOTE_MAX);
+        let s = previous_attempt_section(Some(&"a".repeat(10 * 1024))).unwrap();
+        assert!(s.contains("[note truncated]"));
+    }
+
+    #[test]
+    fn task_note_path_and_instruction() {
+        let p = task_note_path("/tmp/a", "t1");
+        assert!(p.ends_with("handoff/t1.md"));
+        let i = progress_note_instruction(&p);
+        assert!(i.starts_with("## Progress note"));
+        assert!(i.contains(&p.display().to_string()));
+        assert!(i.contains("overwrite"));
+    }
+
+    #[test]
+    fn note_file_survives_untouched_and_is_read_back() {
+        let dir = std::env::temp_dir().join(format!("crew-note-{}", std::process::id()));
+        let p = task_note_path(&dir.display().to_string(), "t1");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "remaining: tests").unwrap();
+        let s = previous_attempt_section(fs::read_to_string(&p).ok().as_deref()).unwrap();
+        assert!(s.contains("remaining: tests"));
+        assert!(p.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn crit(id: &str, status: CriterionStatus) -> Criterion {
         Criterion { status, ..Criterion::new(id.into(), format!("text {id}"), vec![]) }
