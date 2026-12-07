@@ -44,14 +44,6 @@
 .settings-row { grid-template-columns: 140px minmax(0, 1fr); }
 .settings-row select { max-width: 260px; }
 .model-row label { text-transform: none; }
-.usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
-.usage-card .usage-cost { font-size: 20px; font-variant-numeric: tabular-nums; }
-.usage-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-.usage-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.usage-table caption { text-align: left; font-weight: 600; padding-bottom: 6px; }
-.usage-table th { text-align: left; color: var(--text-3); font-weight: 500; padding: 3px 6px 3px 0; }
-.usage-table th:not(:first-child), .usage-table td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
-.usage-table td { padding: 3px 6px 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .page.settings-page { grid-template-columns: 1fr; gap: 12px; }
   .settings-nav { position: static; flex-direction: row; overflow-x: auto; }

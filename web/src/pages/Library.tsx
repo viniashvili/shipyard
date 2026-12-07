@@ -244,7 +244,6 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
   const [effortNote, setEffortNote] = useState('');
   const [tools, setTools] = useState<string[]>(init?.tools ?? PRESETS[1][1]);
   const [toolDraft, setToolDraft] = useState('');
-  const [budget, setBudget] = useState(init?.maxBudgetUsd?.toString() ?? '');
   const [prompt, setPrompt] = useState(init?.prompt ?? '');
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
@@ -255,9 +254,9 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
   const extraTools = tools.filter((t) => !TOOLS.includes(t));
   const nameLocked = !!(agent ?? prefill);
 
-  const snapshot = JSON.stringify([name, description, model, effort, tools, budget, prompt]);
+  const snapshot = JSON.stringify([name, description, model, effort, tools, prompt]);
   // a generated form is compared against a blank new one, so it starts dirty
-  const initial = useRef(generated && !agent && !prefill ? JSON.stringify(['', '', 'sonnet', '', PRESETS[1][1], '', '']) : snapshot);
+  const initial = useRef(generated && !agent && !prefill ? JSON.stringify(['', '', 'sonnet', '', PRESETS[1][1], '']) : snapshot);
   useEffect(() => { if (generated) form.current?.querySelector<HTMLElement>('input')?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = snapshot !== initial.current;
   useEffect(() => onDirty?.(dirty), [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -269,7 +268,6 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
       : !nameLocked && existingNames.some((n) => n.toLowerCase() === trimmed) ? `A project agent named “${trimmed}” already exists`
       : undefined,
     model: custom && !model.trim() ? 'Choose a model' : undefined,
-    budget: budget && !(Number(budget) > 0) ? 'Enter a positive number or leave empty' : undefined,
     prompt: !prompt.trim() ? 'Add a role prompt so the agent knows what to do' : undefined,
   };
   const shown = (k: keyof typeof errors) => (touched[k] || submitted ? errors[k] : undefined);
@@ -304,7 +302,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
     try {
       await api('PUT', `/library/agents${projectId ? `?project=${projectId}` : ''}`, {
         layer,
-        agent: { name: trimmed, description, model: model.trim(), effort: effort || undefined, tools, maxBudgetUsd: budget ? Number(budget) : undefined, prompt },
+        agent: { name: trimmed, description, model: model.trim(), effort: effort || undefined, tools, prompt },
       });
       initial.current = snapshot;
       onDirty?.(false);
@@ -381,16 +379,6 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomTool(); } }} onBlur={addCustomTool} />
         {tools.length === 0 && <p className="note warn">No tools selected: this agent can only reply with text.</p>}
       </fieldset>
-
-      <details className="group">
-        <summary>Advanced</summary>
-        <label className="field" style={{ marginTop: 10 }}>
-          <span>Max $ per invocation</span>
-          <input type="number" min="0" step="0.5" value={budget} placeholder="no limit" onChange={(e) => setBudget(e.target.value)} onBlur={() => touch('budget')}
-            aria-invalid={shown('budget') ? true : undefined} aria-describedby={shown('budget') ? `${id}-budget-err` : undefined} />
-          <FieldError id={`${id}-budget-err`} error={shown('budget')} />
-        </label>
-      </details>
 
       <fieldset className="group">
         <legend>Role prompt</legend>

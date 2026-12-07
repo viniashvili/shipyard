@@ -2,7 +2,7 @@ import { resolved } from '../types.ts';
 import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { api, navigate, useLastActions, type Run } from '../api.ts';
-import { ApprovalControls, money } from '../components.tsx';
+import { ApprovalControls } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
@@ -59,7 +59,6 @@ export function RunCard({ runId }: { runId: string }) {
         <span className="title run-card-title">{firstLine(run.prompt)}</span>
         <span className="aside">
           <span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span>
-          {run.costUsd > 0 && <span>{money(run.costUsd)}</span>}
         </span>
       </div>
       <div className="block-body stack">
