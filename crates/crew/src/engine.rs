@@ -1594,8 +1594,32 @@ pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>) -> Vec<S
     if texts.is_empty() {
         return vec!["no new acceptance criteria returned".into()];
     }
+    // Validate superseded ids before changing anything, so a rejected output leaves the run untouched.
+    let superseded: Vec<(String, String)> = out
+        .as_ref()
+        .and_then(|o| o.get("superseded"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| Some((s.get("id")?.as_str()?.trim().to_uppercase(), s.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let unknown: Vec<&str> = superseded.iter().filter(|(id, _)| !r.criteria.iter().any(|c| &c.id == id)).map(|(id, _)| id.as_str()).collect();
+    if !unknown.is_empty() {
+        return vec![format!("`superseded` lists criteria that don't exist: {}", unknown.join(", "))];
+    }
     let ids = next_criterion_ids(&r.criteria, texts.len());
+    let new_ids = ids.join(", ");
     r.criteria.extend(ids.into_iter().zip(texts).map(|(id, text)| Criterion::new(id, text, vec![follow_up_marker(n)])));
+    for (id, reason) in &superseded {
+        // Never override a decision the user made; only verifier-owned criteria can be superseded.
+        if let Some(c) = r.criteria.iter_mut().find(|c| &c.id == id && c.reviewed.is_none()) {
+            c.status = CriterionStatus::Waived;
+            c.reviewed = Some("superseded".into());
+            c.review_note = Some(format!("Superseded by follow-up {n} ({new_ids}){}", if reason.is_empty() { String::new() } else { format!(": {reason}") }));
+        }
+    }
     let large = out.as_ref().and_then(|o| o.get("large")).and_then(Value::as_bool).unwrap_or(false);
     if let Some(f) = r.follow_ups.iter_mut().find(|f| f.n == n) {
         f.large = Some(large);
@@ -1651,7 +1675,10 @@ fn follow_up_spec_prompt(r: &Run, n: u32) -> String {
     if !errors.is_empty() {
         parts.push(format!("# The run previously failed — treat follow-up {n} as the user's hint on how to continue\n{}", errors.join("\n")));
     }
-    parts.push(format!("Write NEW acceptance criteria only for what follow-up {n} asks for (they are numbered by the orchestrator; never repeat or rewrite existing ones). Set `large` to true only if the change needs several independent parallel tasks; otherwise false. Return structured output."));
+    parts.push(format!("Write NEW acceptance criteria only for what follow-up {n} asks for (they are numbered by the orchestrator; never repeat or rewrite existing ones). \
+         If follow-up {n} changes or removes something an existing criterion requires, list that criterion in `superseded` with the reason — \
+         otherwise it would still be verified and contradict the new criteria. Only list criteria that truly conflict; everything else stays and is re-checked. \
+         Set `large` to true only if the change needs several independent parallel tasks; otherwise false. Return structured output."));
     parts.join("\n\n")
 }
 
@@ -2206,6 +2233,23 @@ mod tests {
         assert_eq!(r.criteria[0].status, CriterionStatus::Pass);
         assert_eq!(r.criteria[1].status, CriterionStatus::Fail);
         assert_eq!(r.criteria[2].status, CriterionStatus::Pending, "no verdict from the crashed tester: untouched");
+    }
+
+
+    #[test]
+    fn follow_up_supersedes_conflicting_criteria_but_not_user_decisions() {
+        let mut r = run();
+        r.follow_ups.push(FollowUp { n: 1, message: "remove aliases".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
+        r.criteria = vec![crit("AC-1", CriterionStatus::Pass), Criterion { reviewed: Some("confirmed".into()), ..crit("AC-2", CriterionStatus::Pass) }];
+        let out = Some(json!({ "acceptanceCriteria": [{ "text": "no aliases" }], "large": false,
+            "superseded": [{ "id": "ac-1", "reason": "aliases removed" }, { "id": "AC-2", "reason": "x" }] }));
+        assert!(append_criteria(&mut r, 1, &out).is_empty());
+        assert_eq!((r.criteria[0].status, r.criteria[0].reviewed.as_deref()), (CriterionStatus::Waived, Some("superseded")));
+        assert_eq!(r.criteria[1].reviewed.as_deref(), Some("confirmed"), "user decisions are never overridden");
+        assert_eq!(r.criteria[2].id, "AC-3");
+        let bad = Some(json!({ "acceptanceCriteria": [{ "text": "t" }], "large": false, "superseded": [{ "id": "AC-99", "reason": "" }] }));
+        assert_eq!(append_criteria(&mut r, 1, &bad).len(), 1, "unknown ids are rejected");
+        assert_eq!(r.criteria.len(), 3, "a rejected output changes nothing");
     }
 
 }

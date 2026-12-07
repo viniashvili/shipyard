@@ -427,14 +427,15 @@ function Criteria({ run }: { run: Run }) {
               {c.text}<span className="tag">{c.id}</span>
               {REVIEW_TAG[c.status] && (
                 <span className={`tag c-${c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>
-                  {c.status === 'needs_review' && c.reviewReason ? REASON_TAG[c.reviewReason] : REVIEW_TAG[c.status]}
+                  {c.reviewed === 'superseded' ? 'superseded by a follow-up'
+                    : c.status === 'needs_review' && c.reviewReason ? REASON_TAG[c.reviewReason] : REVIEW_TAG[c.status]}
                 </span>
               )}
               {c.reviewed === 'confirmed' && <span className="tag c-green">confirmed by you</span>}
             </div>
             <span className="right">{c.coveredBy.join(', ')}</span>
             {c.evidence && <div className="detail">+ {c.evidence.length > 300 ? `${c.evidence.slice(0, 300)}…` : c.evidence}</div>}
-            {c.reviewNote && <div className="detail">Your note: {c.reviewNote}</div>}
+            {c.reviewNote && <div className="detail">{c.reviewed === 'superseded' ? c.reviewNote : `Your note: ${c.reviewNote}`}</div>}
             {editable && (reviewing ? !resolved(c) || c.reviewed : c.reviewed) && <CriterionReview run={run} c={c} />}
           </div>
         ))}

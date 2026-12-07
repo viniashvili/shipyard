@@ -41,6 +41,18 @@ pub fn follow_up_criteria() -> Value {
                 }
             },
             "large": { "type": "boolean", "description": "true only if the change needs several independent parallel tasks" },
+            "superseded": {
+                "type": "array",
+                "description": "Existing criteria this follow-up overrides (they contradict what the user now asks). Not for criteria that merely need re-checking.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "an existing criterion id, e.g. AC-1" },
+                        "reason": { "type": "string", "description": "what in the follow-up replaces it" }
+                    },
+                    "required": ["id", "reason"]
+                }
+            },
             "summary": { "type": "string" }
         },
         "required": ["acceptanceCriteria", "large"]
