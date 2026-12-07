@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::chat::{self, ChatManager};
+use crate::connections;
 use crate::engine::Engine;
 use crate::error::{Coded, coded};
 use crate::export::export_claude_agents;
@@ -120,6 +121,9 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/export-claude", post(export_claude))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/reset", post(reset_settings))
+        .route("/settings/modes", get(get_modes))
+        .route("/connections", get(get_connections))
+        .route("/connections/claude/test", post(test_claude_connection))
         .route("/library", get(get_library))
         .route("/library/generate", post(generate_def))
         .route("/library/revise", post(revise_def))
@@ -411,6 +415,19 @@ async fn put_settings(body: Bytes) -> ApiResult {
 
 async fn reset_settings() -> ApiResult {
     to_json(settings::reset()?)
+}
+
+async fn get_modes() -> ApiResult {
+    Ok(Json(library::mode_preview()))
+}
+
+/// Connection routes always answer 200: problems are part of the payload.
+async fn get_connections() -> ApiResult {
+    to_json(connections::status(&connections::Probe::from_env()).await)
+}
+
+async fn test_claude_connection() -> ApiResult {
+    to_json(connections::test_claude(&connections::Probe::from_env(), std::time::Duration::from_secs(20)).await)
 }
 
 async fn get_library(Query(q): Query<Scope>) -> ApiResult {

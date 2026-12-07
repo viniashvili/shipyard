@@ -58,10 +58,31 @@ export interface WorkflowDef {
 }
 
 export type LibraryMode = 'starter' | 'full' | 'empty';
+export type Theme = 'light' | 'dark' | 'system';
+export type Accent = 'blue' | 'violet' | 'green' | 'orange' | 'rose';
+export type Density = 'comfortable' | 'compact';
+export type FontSize = 'small' | 'medium' | 'large';
+export type SkippableStage = 'design' | 'review';
 export interface Settings {
   libraryMode: LibraryMode;
   onboardingCompleted: boolean;
+  /** 'auto' or a workflow name. */
+  defaultWorkflow: string;
+  models: Record<string, string>;
+  skipStages: SkippableStage[];
+  theme: Theme;
+  accent: Accent;
+  density: Density;
+  fontSize: FontSize;
+  reducedMotion: boolean;
 }
+export type ModePreview = Record<LibraryMode, { agents: string[]; workflows: string[] }>;
+export type AuthMethod = 'api_key' | 'cli_login' | 'none';
+export interface Connections {
+  claude: { installed: boolean; version: string | null; authenticated: boolean; authMethod: AuthMethod };
+  github: { ghInstalled: boolean; authenticated: boolean; source: 'gh' | 'token' | 'none'; account?: string };
+}
+export interface ClaudeTest { ok: boolean; message: string; authMethod: AuthMethod; durationMs: number }
 
 export interface ProjectConfig {
   context?: string;
