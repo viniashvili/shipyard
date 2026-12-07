@@ -75,6 +75,59 @@ you press **Merge** (refused if you have uncommitted changes or are on another b
 **Cancel** stops all agents; **Resume** continues a failed, cancelled or interrupted run from the
 first unfinished stage or task.
 
+## Chat with the lead
+
+Opening a project lands on its **Chat** tab (tabs: Chat | Board | Agents | Workflows | Settings).
+The chat list is on the left (new chat, rename, delete); the newest chat is first and is titled from
+its first message. Type a message and press **⌘↵** to send; **Stop** appears while the reply streams
+and kills the process (partial text is kept, the chat stays usable). Tool activity such as
+`Read: src/auth.ts` is shown collapsed inline. Cost is shown per message and per chat.
+
+The lead runs as a Claude Code session in the project root with read-only tools (Read, Glob, Grep).
+Each chat keeps its Claude session id and resumes it on every message, so the lead remembers earlier
+messages, also after restarting the app. Chats are stored in `<project>/.orchestrator/chats/<id>/`
+(`meta.json`, `messages.jsonl`) and git-excluded like runs.
+
+- **Questions** are answered from the code; nothing is started.
+- **Changes** become a **proposal** card: editable prompt, workflow dropdown, an **Economy** checkbox
+  (all agents on Haiku), and **Start** / **Dismiss**. Nothing starts and nothing costs money until you
+  press Start. For a change to an existing run the lead proposes a **follow-up** instead.
+  To skip the confirmation, set `chatAutoStart: true` in `<project>/.orchestrator/config.yaml`
+  (default `false`; also a toggle in Settings).
+- A started proposal becomes a live **run card**: title, workflow, current stage, agents working now
+  with their latest action, criteria passed/total, cost and status colour. At an approval gate the card
+  has **Approve** and **Send back** (with feedback). Clicking the card opens the run page; the run also
+  appears on the Board.
+
+The lead reaches Shipyard through a minimal MCP endpoint, `POST /mcp` on `127.0.0.1` (local requests only,
+403 otherwise), with exactly four tools: `list_runs`, `get_run`, `propose_run`, `propose_follow_up`.
+Triage (workflow `auto`) does not use MCP.
+
+## Follow-ups
+
+A completed, failed or cancelled run can be continued with a new message, on the same branch and
+worktree: from the lead in chat, or from the message box at the bottom of the run page (⌘↵).
+It is rejected while the run is executing. A follow-up appends stages to the run:
+
+```
+follow-up-N-spec    product-manager: new criteria appended to the list (numbering continues)
+follow-up-N-plan    architect, only if the PM marks the change as large
+follow-up-N-build   engineer (or parallel fan-out when large)
+follow-up-N-verify  tester re-verifies ALL criteria, old and new; failures go through the fix loop
+```
+
+The run is `completed` again only if every criterion passes. `merged` resets to false when the follow-up
+adds commits, so press **Merge** again. For a failed run the message works as a hint. The run page shows
+each follow-up as a user bubble followed by its stages. Cancel, resume and the budget cap work as usual.
+Runs without follow-ups are unchanged.
+
+## Agents panel
+
+The **Agents** item in the sidebar lists every running agent invocation across all projects: role,
+model, project, run title, task/stage, latest action and elapsed time, live over the WebSocket. Click
+a row to expand its live log. The project's **Agents** tab shows the same for that project. During a
+fan-out stage you see the parallel agents side by side.
+
 ## Customising agents and workflows
 
 Definitions resolve in three layers. A later layer overrides an earlier one by name:
@@ -131,6 +184,44 @@ agents, and which Claude Code settings agents load.
 **Use the same agents interactively:** `shipyard export-claude` (or Settings → Export agents)
 writes them to `<project>/.claude/agents/` as Claude Code subagents.
 
+## API additions
+
+All under `/api`; errors are `{error, code}`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET / POST | `/projects/{id}/chats` | list (newest first) / create a chat |
+| GET / PATCH / DELETE | `/projects/{id}/chats/{chatId}` | read with messages / rename / delete |
+| POST | `/projects/{id}/chats/{chatId}/messages` | send `{text}`; the reply streams over WS (409 if already streaming) |
+| POST | `/projects/{id}/chats/{chatId}/stop` | stop the streaming reply |
+| POST | `/projects/{id}/chats/{chatId}/proposals/{pid}/start` | start a proposal `{prompt?, workflow?, modelOverride?}` (409 if not pending) |
+| POST | `/projects/{id}/chats/{chatId}/proposals/{pid}/dismiss` | dismiss a proposal |
+| POST | `/runs/{id}/follow-up` | `{message}`; 409 unless completed/failed/cancelled |
+| GET / PATCH | `/projects/{id}/config` | raw config and `chatAutoStart` |
+| POST | `/mcp?chat=<chatId>` | MCP JSON-RPC for chat sessions (local only) |
+
+The WebSocket additionally carries `{type:"chat", chatId, projectId, event}` (events: `start`, `text`,
+`tool`, `message`, `chat`, `done`).
+
+## Verifying cheaply
+
+Use Haiku to keep cost low: set `models: {lead: haiku}` in `<project>/.orchestrator/config.yaml` for chat,
+and tick **Economy** on proposals (or `shipyard run … --economy`) for runs.
+
+1. **Question:** ask the lead about the code; it answers with file references and no run appears.
+2. **Change:** ask for a change; a proposal card appears; Start; watch the run card, approve gates from
+   the chat; the run completes.
+3. **Follow-up on a completed run:** send a message on its run page; new criteria are appended, all are
+   re-verified, commits land on the same branch, `merged` resets.
+4. **Follow-up on a failed run:** send a hint; it continues on the same branch and can complete.
+5. **Persistence:** quit and reopen the app; chats and messages are there and the lead remembers earlier ones.
+6. **Parallel agents:** run `feature` on a task with two independent parts; the Agents panel shows two
+   rows with live actions during fan-out.
+7. **Stop:** press Stop while a reply streams; the process dies and the next message works.
+8. **Regression:** board, run page, approvals, cancel/resume, merge, library and CLI behave as before.
+
+Report which of these you actually ran, and say plainly which were not verified.
+
 ## Where things are stored
 
 ```
@@ -139,6 +230,7 @@ writes them to `<project>/.claude/agents/` as Claude Code subagents.
 ~/.agents-orchestrator/worktrees/<project>/<run>/ agent checkouts (cleaned up per task)
 <project>/.orchestrator/config.yaml              project settings (commit it if you like)
 <project>/.orchestrator/runs/<run>/              run.json, events.jsonl, artifacts/, logs/ (git-excluded)
+<project>/.orchestrator/chats/<chat>/            meta.json, messages.jsonl (git-excluded)
 ```
 
 ## Safety notes
@@ -170,6 +262,7 @@ cargo clippy --workspace && npm run typecheck
 | `crates/crew/src/schemas.rs` | structured-output schemas that make handoffs checkable |
 | `crates/crew/src/library.rs` | layered agent/workflow loading and validation |
 | `crates/crew/src/git.rs` | worktrees, commits, merges |
+| `crates/crew/src/chat.rs`, `mcp.rs` | project chat sessions, proposals, and the MCP endpoint for the lead |
 | `crates/crew/src/api.rs` | REST API + WebSocket live feed + static UI (axum) |
 | `crates/crew/src/types.rs` | data model; `web/src/types.ts` mirrors it for the UI |
 | `crates/shipyard-cli/` | CLI (`shipyard`), including `shipyard serve` |
