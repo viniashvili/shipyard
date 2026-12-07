@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
 import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run } from './api.ts';
-import { Link } from './components.tsx';
+import { DryDock, Link } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
 import { UiContext, useUi, type Ui } from './ui.tsx';
 import { BoardPage } from './pages/Board.tsx';
@@ -129,6 +129,7 @@ function Sidebar({ section, id, connected }: { section?: string; id?: string; co
           </div>
         );
       })}
+      {!ui.projects.length && <DryDock size="sm" />}
       {!ui.projects.length && (
         <button className="side-item" onClick={ui.addProject}><Plus size={15} /><span className="label">Add your first project</span></button>
       )}
@@ -160,8 +161,8 @@ export function Topbar({ icon, title, sub, actions }: { icon?: ReactNode; title:
 export function NewTaskButton({ projectId }: { projectId?: string }) {
   const ui = useUi();
   return (
-    <button className="btn light" onClick={() => (ui.projects.length ? ui.newTask(projectId) : ui.addProject())}>
-      <Plus size={15} /> Task
+    <button className="btn light" title="New task" aria-label="New task" onClick={() => (ui.projects.length ? ui.newTask(projectId) : ui.addProject())}>
+      <Plus size={15} /> Lay keel
     </button>
   );
 }
