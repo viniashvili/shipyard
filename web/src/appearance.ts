@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 export type Mode = 'dark' | 'light' | 'system';
-export type TemplateId = 'shipyard' | 'harbor' | 'slate' | 'ember' | 'meadow';
+export type TemplateId = 'shipyard' | 'harbor' | 'slate' | 'ember' | 'meadow' | 'graphite';
 export type Resolved = 'dark' | 'light';
 export interface AppearanceState { mode: Mode; template: TemplateId; resolved: Resolved; persistFailed: boolean }
 
@@ -11,6 +11,7 @@ export const TEMPLATES: readonly { id: TemplateId; name: string; vibe: string }[
   { id: 'slate', name: 'Slate', vibe: 'Violet accent, neutral grey, sans headings' },
   { id: 'ember', name: 'Ember', vibe: 'Coral accent, warm tones, firm lines' },
   { id: 'meadow', name: 'Meadow', vibe: 'Green accent, soft tinted surfaces' },
+  { id: 'graphite', name: 'Graphite', vibe: 'Monochrome black and grey, silver accent' },
 ];
 export const MODES: readonly Mode[] = ['dark', 'light', 'system'];
 
