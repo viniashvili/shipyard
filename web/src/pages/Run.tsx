@@ -2,7 +2,7 @@ import { resolved } from '../types.ts';
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, Split, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
-import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration, money } from '../components.tsx';
+import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
@@ -130,7 +130,6 @@ export function RunPage({ id }: { id: string }) {
             <span>Workflow <b>{run.workflow || `${run.requestedWorkflow}…`}</b></span>
             <span><GitBranch size={12} style={{ verticalAlign: -1 }} /> <span className="mono">{run.branch}</span></span>
             <span>from <span className="mono">{run.baseBranch}@{run.baseCommit.slice(0, 7)}</span></span>
-            <span>{money(run.costUsd)}</span>
             {run.modelOverride && <span>all agents on <b>{run.modelOverride}</b></span>}
           </div>
           <Pipeline run={run} defOf={defOf} />
@@ -617,7 +616,7 @@ function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[];
                 </div>
                 <div className="call-meta">
                   <span className={`row c-${toneOf(i.status)}`} style={{ gap: 5, justifyContent: 'flex-end' }}><StatusIcon status={i.status} size={12} />{i.status}</span>
-                  <div>{duration(i.startedAt, i.endedAt)}{i.costUsd !== undefined ? ` · ${money(i.costUsd)}` : ''}</div>
+                  <div>{duration(i.startedAt, i.endedAt)}</div>
                   <a className="c-blue" href={`/api/runs/${run.id}/logs/${i.id}`} target="_blank" rel="noreferrer">raw</a>
                 </div>
               </div>

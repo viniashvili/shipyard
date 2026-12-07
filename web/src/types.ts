@@ -7,7 +7,6 @@ export interface AgentDef {
   model?: string;
   effort?: string;
   tools: string[];
-  maxBudgetUsd?: number;
   prompt: string;
   source: Layer;
   path: string;
@@ -83,15 +82,8 @@ export interface Settings {
   landingPage: LandingPage;
 }
 export type LandingPage = 'runs' | 'chat' | 'last';
-export interface UsagePeriod { costUsd: number; calls: number; runs: number }
-export interface UsageRow { name: string; costUsd: number; calls: number }
-export interface Usage {
-  today: UsagePeriod; last7Days: UsagePeriod; allTime: UsagePeriod;
-  byAgent: UsageRow[]; byModel: UsageRow[];
-  creditsAvailable: boolean; creditsNote: string;
-}
 export type ModePreview = Record<LibraryMode, { agents: string[]; workflows: string[] }>;
-export type AuthMethod = 'api_key' | 'cli_login' | 'none';
+export type AuthMethod = 'cli_login' | 'none';
 export interface Connections {
   claude: { installed: boolean; version: string | null; authenticated: boolean; authMethod: AuthMethod; warning?: string };
   github: { ghInstalled: boolean; authenticated: boolean; source: 'gh' | 'token' | 'none'; account?: string };
@@ -104,7 +96,6 @@ export interface ProjectConfig {
   defaultWorkflow?: string;
   /** Per-agent model override, e.g. { architect: opus }. */
   models?: Record<string, string>;
-  budgetUsd?: number;
   maxParallelAgents?: number;
   /** Passed to `claude --setting-sources`. Default "project". */
   settingSources?: string;
@@ -187,7 +178,6 @@ export interface Invocation {
   status: 'running' | 'done' | 'failed' | 'cancelled';
   startedAt: string;
   endedAt?: string;
-  costUsd?: number;
   summary?: string;
   error?: string;
   /** OS pid while running; used to reap agents orphaned by a server crash. */
@@ -233,7 +223,6 @@ export interface Run {
   tasks: Task[];
   criteria: Criterion[];
   invocations: Invocation[];
-  costUsd: number;
   error?: string;
   merged?: boolean;
   followUps?: FollowUp[];
@@ -254,7 +243,6 @@ export interface ChatSummary {
   title: string;
   createdAt: string;
   updatedAt: string;
-  costUsd: number;
   streaming?: boolean;
   contextTokens?: number | null;
   contextWindow?: number | null;
@@ -281,7 +269,7 @@ export interface Proposal {
 
 export type ChatMessage =
   | { kind: 'user'; id: string; ts: string; text: string }
-  | { kind: 'assistant'; id: string; ts: string; text: string; tools: ToolUse[]; costUsd: number; stopped: boolean }
+  | { kind: 'assistant'; id: string; ts: string; text: string; tools: ToolUse[]; stopped: boolean }
   | { kind: 'error'; id: string; ts: string; text: string }
   | { kind: 'proposal'; id: string; ts: string; proposal: Proposal }
   | { kind: 'compacted'; id: string; ts: string; auto: boolean; pct?: number | null };
@@ -294,7 +282,7 @@ export type ChatEvent =
   | { kind: 'tool'; messageId: string; name: string; arg: string }
   | { kind: 'message'; message: ChatMessage }
   | { kind: 'chat'; chat: ChatSummary }
-  | { kind: 'done'; messageId: string; stopped: boolean; costUsd: number; error?: string };
+  | { kind: 'done'; messageId: string; stopped: boolean; error?: string };
 
 export interface GeneratedAgent {
   name: string;
@@ -302,7 +290,6 @@ export interface GeneratedAgent {
   model: string;
   effort?: string;
   tools: string[];
-  maxBudgetUsd?: number;
   prompt: string;
 }
 

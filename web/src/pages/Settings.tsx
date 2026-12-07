@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Loader2, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Zap } from 'lucide-react';
 import {
-  fetchConnections, fetchSettings, fetchUsage, saveSettings, testClaude, useFetch,
-  type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings, type SkippableStage, type Usage, type UsagePeriod, type UsageRow,
+  fetchConnections, fetchSettings, saveSettings, testClaude, useFetch,
+  type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings, type SkippableStage,
 } from '../api.ts';
 import { Link, RadioSeg, Swatches, toast } from '../components.tsx';
 import { MODELS, modelLabel } from '../models.ts';
@@ -97,7 +97,6 @@ export const GROUPS = [
   { id: 'general', label: 'General', hint: 'Appearance and how the app behaves' },
   { id: 'workspace', label: 'Workspace', hint: 'Agents, workflows, runs and models' },
   { id: 'connections', label: 'Connections', hint: 'Claude and GitHub status' },
-  { id: 'usage', label: 'Usage', hint: 'Spend and credits' },
 ] as const;
 type GroupId = (typeof GROUPS)[number]['id'];
 const isGroup = (x: unknown): x is GroupId => GROUPS.some((g) => g.id === x);
@@ -144,7 +143,6 @@ export function SettingsPage({ group: param }: { group?: string }) {
         {group === 'general' && <><AppearanceSection settings={settings} /><BehaviourSection settings={settings} /></>}
         {group === 'workspace' && <WorkspaceGroup settings={settings} />}
         {group === 'connections' && <ConnectionsSection />}
-        {group === 'usage' && <UsageSection />}
       </>
     );
   }
@@ -438,73 +436,6 @@ function BehaviourSection({ settings }: { settings: Settings }) {
   );
 }
 
-// ---------------------------------------------------------------- usage
-
-/** USD with 2 decimals, or 4 for sub-dollar amounts so small spends don't read as $0.00. */
-export function usd(n: number): string {
-  return `$${n.toFixed(n > 0 && n < 1 ? 4 : 2)}`;
-}
-
-function UsageSection() {
-  const id = useId();
-  const q = useFetch<Usage>('/usage');
-  const u = q.data;
-  const empty = u && u.allTime.calls === 0;
-  return (
-    <Section id={`${id}-us`} title="Usage and credits" intro="Spend so far, added up from the cost recorded on your runs and chats."
-      status={<button type="button" className="icon-btn" aria-label="Refresh usage" title="Refresh" onClick={q.reload}><RefreshCw size={14} /></button>}>
-      {q.error && (
-        <div className="note bad" role="alert">
-          <div>Couldn't load usage: {q.error}</div>
-          <div className="row"><button className="btn small" onClick={q.reload}>Retry</button></div>
-        </div>
-      )}
-      {!u && !q.error && <div className="stack" aria-busy="true" aria-label="Loading usage"><div className="skeleton" /><div className="skeleton" /></div>}
-      {u && (
-        <>
-          <div className="usage-grid">
-            <UsageCard title="Today" p={u.today} />
-            <UsageCard title="Last 7 days" p={u.last7Days} />
-            <UsageCard title="All time" p={u.allTime} />
-          </div>
-          {empty && <p className="hint">No spend yet. Costs show up here after your first run or chat.</p>}
-          {!empty && (
-            <div className="usage-tables">
-              <UsageTable title="By agent" rows={u.byAgent} />
-              <UsageTable title="By model" rows={u.byModel} />
-            </div>
-          )}
-          <div className="note info" role="note">
-            <b>Credits remaining:</b> unavailable. {u.creditsNote}
-          </div>
-        </>
-      )}
-    </Section>
-  );
-}
-
-function UsageCard({ title, p }: { title: string; p: UsagePeriod }) {
-  return (
-    <div className="conn-card usage-card">
-      <span className="hint">{title}</span>
-      <b className="usage-cost">{usd(p.costUsd)}</b>
-      <span className="hint">{plural(p.runs, 'run')} · {plural(p.calls, 'call')}</span>
-    </div>
-  );
-}
-
-function UsageTable({ title, rows }: { title: string; rows: UsageRow[] }) {
-  return (
-    <table className="usage-table">
-      <caption>{title}</caption>
-      <thead><tr><th scope="col">Name</th><th scope="col">Calls</th><th scope="col">Cost</th></tr></thead>
-      <tbody>
-        {rows.map((r) => <tr key={r.name}><td>{r.name}</td><td>{r.calls}</td><td>{usd(r.costUsd)}</td></tr>)}
-      </tbody>
-    </table>
-  );
-}
-
 // ---------------------------------------------------------------- appearance
 
 function AppearanceSection({ settings }: { settings: Settings }) {
@@ -560,7 +491,7 @@ function AppearanceSection({ settings }: { settings: Settings }) {
 
 // ---------------------------------------------------------------- connections
 
-const AUTH_LABEL: Record<AuthMethod, string> = { api_key: 'API key', cli_login: 'Claude CLI sign-in', none: 'None' };
+const AUTH_LABEL: Record<AuthMethod, string> = { cli_login: 'Claude subscription (CLI sign-in)', none: 'None' };
 
 function ConnectionsSection() {
   const id = useId();
@@ -583,7 +514,7 @@ function ConnectionsSection() {
     setResult(undefined);
     try {
       const r: ClaudeTest = await testClaude();
-      setResult({ ok: r.ok, text: r.ok ? `${r.message} (${(r.durationMs / 1000).toFixed(1)} s, ${AUTH_LABEL[r.authMethod] ?? r.authMethod})` : r.message });
+      setResult({ ok: r.ok, text: r.ok ? `${r.message} (${(r.durationMs / 1000).toFixed(1)} s, Claude subscription)` : r.message });
     } catch (e) {
       setResult({ ok: false, text: `Couldn't run the test: ${(e as Error).message}` });
     } finally { setTesting(false); }
@@ -592,7 +523,7 @@ function ConnectionsSection() {
   const c = data?.claude;
   const g = data?.github;
   return (
-    <Section id={`${id}-cn`} title="Claude and GitHub" intro="Check that Shipyard can reach Claude and GitHub. Status only: keys and tokens are never shown or stored here."
+    <Section id={`${id}-cn`} title="Claude and GitHub" intro="Check that Shipyard can reach Claude and GitHub. Status only: nothing secret is shown or stored here."
       status={<button type="button" className="icon-btn" aria-label="Refresh status" title="Refresh" onClick={load} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /></button>}>
       {error && (
         <div className="note bad" role="alert">
@@ -614,8 +545,8 @@ function ConnectionsSection() {
             <dt>Version</dt><dd>{c.version ? <code>{c.version}</code> : '—'}</dd>
           </dl>
           {!c.installed && <p className="hint">Install the Claude CLI, then reopen Shipyard.</p>}
-          {c.installed && !c.authenticated && <p className="hint">Run <code>claude auth login</code> in a terminal to sign in.</p>}
-          {c.warning && <p className="hint">{c.warning}</p>}
+          {c.installed && !c.authenticated && <p className="hint">Run <code>claude auth login</code> in a terminal to sign in, then press Refresh.</p>}
+          {c.warning && <div className="note warn" role="status">{c.warning}</div>}
           <div className="row">
             <button type="button" className="btn small" onClick={runTest} disabled={testing || !c.installed} aria-busy={testing}
               title={c.installed ? undefined : 'The Claude CLI is not installed'}>

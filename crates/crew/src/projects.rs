@@ -35,9 +35,6 @@ defaultWorkflow: auto
 # Per-agent model overrides, e.g.  architect: opus
 models: {}
 
-# Stop a run when its total cost passes this many USD.
-budgetUsd: 20
-
 # Max agents running at the same time for one run.
 maxParallelAgents: 3
 

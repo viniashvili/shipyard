@@ -115,7 +115,7 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
         const a = result.agent;
         await api('PUT', `/library/agents${q}`, {
           layer,
-          agent: { name, description: a.description, model: a.model, effort: a.effort || undefined, tools: a.tools, maxBudgetUsd: a.maxBudgetUsd, prompt: a.prompt },
+          agent: { name, description: a.description, model: a.model, effort: a.effort || undefined, tools: a.tools, prompt: a.prompt },
         });
       } else {
         await api('PUT', `/library/workflows${q}`, { layer, raw: result.raw });
@@ -205,7 +205,6 @@ function agentFieldsChanged(a: AgentDef, b: GeneratedAgent) {
     model: (a.model ?? '') !== (b.model ?? ''),
     effort: (a.effort ?? '') !== (b.effort ?? ''),
     tools: removed.length + added.length > 0,
-    budget: a.maxBudgetUsd !== b.maxBudgetUsd,
     prompt: a.prompt !== b.prompt,
   };
 }
@@ -249,7 +248,7 @@ function AgentDiff({ before, after }: { before: AgentDef; after: GeneratedAgent 
   const ch = agentFieldsChanged(before, after);
   const tools = diffList(before.tools, after.tools);
   const unchanged = [
-    !ch.description && 'Description', !ch.model && 'Model', !ch.effort && 'Effort', !ch.tools && 'Tools', !ch.budget && 'Max budget', !ch.prompt && 'Prompt',
+    !ch.description && 'Description', !ch.model && 'Model', !ch.effort && 'Effort', !ch.tools && 'Tools', !ch.prompt && 'Prompt',
   ].filter(Boolean) as string[];
   return (
     <div className="diff-fields">
@@ -283,9 +282,6 @@ function AgentDiff({ before, after }: { before: AgentDef; after: GeneratedAgent 
             </div>
           </div>
         </div>
-      </Field>
-      <Field label="Max budget" changed={ch.budget}>
-        <Pair before={before.maxBudgetUsd != null ? `$${before.maxBudgetUsd}` : muted('no limit')} after={after.maxBudgetUsd != null ? `$${after.maxBudgetUsd}` : muted('no limit')} />
       </Field>
       <Field label="Prompt" changed={ch.prompt}>
         <DiffView lines={diffLines(before.prompt, after.prompt)} />

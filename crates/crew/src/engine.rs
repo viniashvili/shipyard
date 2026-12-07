@@ -1,5 +1,5 @@
 //! Pipeline execution: triage, stages, parallel fan-out in worktrees, verify/fix loop,
-//! approvals, cancel/resume and budget.
+//! approvals and cancel/resume.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -29,7 +29,7 @@ use crate::settings::{self, Settings};
 use crate::store::{SharedRun, Store};
 use crate::types::*;
 
-/// Ends a run outright (cancel, budget, broken setup) rather than failing one stage.
+/// Ends a run outright (cancel, broken setup) rather than failing one stage.
 #[derive(Debug)]
 pub struct StopRun(pub String);
 
@@ -141,7 +141,7 @@ pub struct Engine {
     global_slots: Arc<GlobalSlots>,
     active: Mutex<HashSet<String>>,
     tokens: Mutex<HashMap<String, CancellationToken>>,
-    /// Why a run must stop (user cancel, budget). Checked before every agent starts.
+    /// Why a run must stop (user cancel). Checked before every agent starts.
     stop_reason: Mutex<HashMap<String, (RunStatus, String)>>,
     last_activity_save: Mutex<HashMap<String, Instant>>,
 }
@@ -243,7 +243,6 @@ impl Engine {
             tasks: vec![],
             criteria: vec![],
             invocations: vec![],
-            cost_usd: 0.0,
             error: None,
             merged: None,
             activity: None,
@@ -1599,7 +1598,6 @@ impl Engine {
                 status: InvocationStatus::Running,
                 started_at: now(),
                 ended_at: None,
-                cost_usd: None,
                 summary: None,
                 error: None,
                 pid: None,
@@ -1641,7 +1639,6 @@ impl Engine {
             tools: agent.tools.clone(),
             add_dirs: vec![artifacts],
             json_schema: o.schema,
-            max_budget_usd: agent.max_budget_usd,
             setting_sources: ctx.config.setting_sources.clone().unwrap_or_else(|| "project".into()),
             permission_mode: ctx.config.permission_mode.clone().unwrap_or_else(|| "acceptEdits".into()),
             log_file: self.store.dir(&ctx.run_id)?.join("logs").join(format!("{inv_id}.jsonl")),
@@ -1654,7 +1651,7 @@ impl Engine {
         drop(global_permit);
         drop(run_permit);
 
-        let cost = self.update(&ctx.run, |r| {
+        self.update(&ctx.run, |r| {
             if let Some(inv) = r.invocations.iter_mut().find(|i| i.id == inv_id) {
                 inv.pid = None;
                 inv.activity = None;
@@ -1666,28 +1663,17 @@ impl Engine {
                     InvocationStatus::Failed
                 };
                 inv.ended_at = Some(now());
-                inv.cost_usd = Some(res.cost_usd);
                 inv.summary = Some(clip(&res.text, 2000));
                 inv.error = res.error.clone();
             }
-            r.cost_usd += res.cost_usd;
-            r.cost_usd
         });
         let (kind, text) = if res.ok {
-            (LogKind::Result, format!("{} finished (${:.3})", agent.name, res.cost_usd))
+            (LogKind::Result, format!("{} finished", agent.name))
         } else {
             (LogKind::Error, format!("{} failed: {}", agent.name, res.error.clone().unwrap_or_default()))
         };
         self.store.log(&ctx.run_id, Some(&inv_id), kind, text);
 
-        if let Some(budget) = ctx.config.budget_usd.filter(|b| *b > 0.0)
-            && cost > budget && !self.stop_reason.lock().contains_key(&ctx.run_id) {
-                self.stop_run(
-                    &ctx.run_id,
-                    RunStatus::Failed,
-                    &format!("budget of ${budget} exceeded (${cost:.2} spent) — raise budgetUsd in config.yaml and resume"),
-                );
-            }
         if let Some((_, msg)) = self.stop_reason.lock().get(&ctx.run_id).cloned() {
             return Err(StopRun(msg).into());
         }
@@ -2311,6 +2297,30 @@ mod tests {
     }
 
     #[test]
+    fn old_run_json_with_cost_loads_and_is_not_written_back() {
+        let mut v = serde_json::to_value(run()).unwrap();
+        assert!(v.get("costUsd").is_none(), "a serialised run has no cost");
+        v["costUsd"] = json!(1.23);
+        let inv = json!({
+            "id": "i1", "agent": "engineer", "model": "sonnet", "stageId": "build", "label": "build",
+            "status": "done", "startedAt": "2026-01-01T00:00:00Z", "costUsd": 0.5
+        });
+        v["invocations"] = json!([inv]);
+        let loaded: Run = serde_json::from_value(v).expect("old run with costUsd loads");
+        assert_eq!(loaded.invocations.len(), 1);
+        let out = serde_json::to_string(&loaded).unwrap();
+        assert!(!out.contains("costUsd"), "{out}");
+    }
+
+    #[test]
+    fn old_config_with_budget_loads_and_new_template_has_none() {
+        let cfg: ProjectConfig = serde_yaml::from_str("budgetUsd: 20\nmaxParallelAgents: 2\n").unwrap();
+        assert_eq!(cfg.max_parallel_agents, Some(2));
+        assert!(!crate::projects::DEFAULT_CONFIG_YAML.contains("budgetUsd"));
+        assert!(!crate::projects::DEFAULT_CONFIG_YAML.to_lowercase().contains("cost"));
+    }
+
+    #[test]
     fn follow_up_defs_small_and_large() {
         for large in [None, Some(false)] {
             let d = follow_up_defs(2, large);
@@ -2457,7 +2467,7 @@ mod tests {
         assert_eq!(new_criteria(&r, 1), ["AC-2"]);
         let agents: IndexMap<String, AgentDef> = IndexMap::from([(
             "engineer".to_string(),
-            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] },
+            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] },
         )]);
         let task = |id: &str, deps: Vec<&str>, covers: Vec<&str>| json!({ "id": id, "title": id, "description": "d", "agent": "engineer", "dependsOn": deps, "covers": covers });
         let uncovered = Some(json!({ "tasks": [task("a", vec![], vec!["AC-1"])] }));
@@ -2592,7 +2602,7 @@ mod tests {
     }
 
     fn def(name: &str) -> AgentDef {
-        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] }
+        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] }
     }
 
     fn agents(names: &[&str]) -> IndexMap<String, AgentDef> {

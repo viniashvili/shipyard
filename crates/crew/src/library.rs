@@ -66,7 +66,6 @@ fn agent_from_markdown(src: &str, file: &Path, source: Layer) -> AgentDef {
         // An unknown level is ignored rather than failing the load.
         effort: as_string(get("effort")).filter(|e| is_effort_level(e)),
         tools,
-        max_budget_usd: get("maxBudgetUsd").and_then(Value::as_f64),
         prompt: body.trim().to_string(),
         source,
         path: file.display().to_string(),
@@ -326,11 +325,10 @@ pub struct AgentInput {
     pub effort: Option<String>,
     #[serde(default)]
     pub tools: Vec<String>,
-    pub max_budget_usd: Option<f64>,
     pub prompt: String,
 }
 
-pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, effort: Option<&str>, tools: Value, max_budget: Option<f64>, prompt: &str) -> String {
+pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, effort: Option<&str>, tools: Value, prompt: &str) -> String {
     frontmatter::stringify(
         vec![
             ("name", Value::String(name.into())),
@@ -338,7 +336,6 @@ pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, eff
             ("model", model.map(|m| Value::String(m.into())).unwrap_or(Value::Null)),
             ("effort", effort.map(|e| Value::String(e.into())).unwrap_or(Value::Null)),
             ("tools", tools),
-            ("maxBudgetUsd", max_budget.map(|b| Value::Number(b.into())).unwrap_or(Value::Null)),
         ],
         prompt,
     )
@@ -349,7 +346,7 @@ pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) 
     let name = slugify(&input.name);
     let file = target_dir(layer, "agents", project_path)?.join(format!("{name}.md"));
     let tools = Value::Sequence(input.tools.iter().map(|t| Value::String(t.clone())).collect());
-    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), effort.as_deref(), tools, input.max_budget_usd, &input.prompt))?;
+    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), effort.as_deref(), tools, &input.prompt))?;
     Ok(file)
 }
 
@@ -432,7 +429,6 @@ pub fn generalist_agent(model: String) -> AgentDef {
         model: Some(model),
         effort: None,
         tools: DEFAULT_TOOLS.iter().map(|s| s.to_string()).collect(),
-        max_budget_usd: None,
         prompt: "You are a generalist software engineer working in the project's git worktree. Read the request, \
 explore the code to learn its conventions, then implement the request end to end: make the change, add or update \
 tests, run the project's checks, and fix what fails. Keep changes focused on the request and follow the style of the \
@@ -654,7 +650,7 @@ mod tests {
 
     fn md(effort: Option<&str>) -> String {
         let tools = Value::Sequence(vec![Value::String("Read".into()), Value::String("Edit".into())]);
-        agent_to_markdown("dev", "Does things", Some("claude-opus-4-1"), effort, tools, Some(1.5), "Be careful.\n\nSecond.")
+        agent_to_markdown("dev", "Does things", Some("claude-opus-4-1"), effort, tools, "Be careful.\n\nSecond.")
     }
 
     #[test]
@@ -667,7 +663,6 @@ mod tests {
         assert_eq!(a.model.as_deref(), Some("claude-opus-4-1"));
         assert_eq!(a.effort.as_deref(), Some("high"));
         assert_eq!(a.tools, vec!["Read", "Edit"]);
-        assert_eq!(a.max_budget_usd, Some(1.5));
         assert_eq!(a.prompt, "Be careful.\n\nSecond.");
     }
 
@@ -677,12 +672,24 @@ mod tests {
         assert!(!out.contains("effort"));
         assert_eq!(
             out,
-            "---\nname: dev\ndescription: Does things\nmodel: claude-opus-4-1\ntools:\n- Read\n- Edit\nmaxBudgetUsd: 1.5\n---\nBe careful.\n\nSecond.\n"
+            "---\nname: dev\ndescription: Does things\nmodel: claude-opus-4-1\ntools:\n- Read\n- Edit\n---\nBe careful.\n\nSecond.\n"
         );
         let a = agent_from_markdown(&out, Path::new("dev.md"), Layer::Global);
         assert_eq!(a.effort, None);
         assert_eq!(a.model.as_deref(), Some("claude-opus-4-1"));
-        assert_eq!(a.max_budget_usd, Some(1.5));
+    }
+
+    #[test]
+    fn old_agent_file_with_max_budget_still_loads_and_is_not_written_back() {
+        let raw = "---\nname: dev\ndescription: Does things\nmodel: sonnet\ntools:\n- Read\nmaxBudgetUsd: 1.5\n---\nBe careful.\n";
+        let a = agent_from_markdown(raw, Path::new("dev.md"), Layer::Global);
+        assert_eq!(a.name, "dev");
+        assert_eq!(a.tools, vec!["Read"]);
+        assert_eq!(a.prompt, "Be careful.");
+        let tools = Value::Sequence(vec![Value::String("Read".into())]);
+        let out = agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.prompt);
+        assert!(!out.contains("maxBudgetUsd"));
+        assert!(!md(Some("high")).contains("maxBudgetUsd"));
     }
 
     #[test]
@@ -703,7 +710,6 @@ mod tests {
             model: Some("sonnet".into()),
             effort: Some("turbo".into()),
             tools: vec![],
-            max_budget_usd: None,
             prompt: "p".into(),
         };
         let err = save_agent(Layer::Project, &input, Some(dir.to_str().unwrap())).unwrap_err().to_string();
@@ -731,7 +737,7 @@ mod tests {
     }
 
     fn fake(name: &str, source: Layer) -> AgentDef {
-        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: "p".into(), source, path: String::new(), overrides: vec![] }
+        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], prompt: "p".into(), source, path: String::new(), overrides: vec![] }
     }
 
     fn project_at(dir: &Path) -> Project {

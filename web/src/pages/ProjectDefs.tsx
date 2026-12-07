@@ -289,7 +289,6 @@ function AgentSummary({ agent }: { agent: AgentDef }) {
       <div className="row wrap hint">
         <span>Model: {modelLabel(agent.model) || 'default'}</span>
         {agent.effort && <span>· Effort: {agent.effort}</span>}
-        {agent.maxBudgetUsd != null && <span>· Max ${agent.maxBudgetUsd} per invocation</span>}
       </div>
       <div className="chips" aria-label="Tools">
         {agent.tools.length ? agent.tools.map((t) => <span key={t} className="chip on" style={{ cursor: 'default' }}>{t}</span>) : <span className="hint">No tools</span>}

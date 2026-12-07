@@ -31,7 +31,6 @@ pub struct AgentCall {
     pub tools: Vec<String>,
     pub add_dirs: Vec<PathBuf>,
     pub json_schema: Option<Value>,
-    pub max_budget_usd: Option<f64>,
     pub setting_sources: String,
     pub permission_mode: String,
     pub log_file: PathBuf,
@@ -47,14 +46,19 @@ pub struct AgentResult {
     pub ok: bool,
     pub text: String,
     pub structured: Option<Value>,
-    pub cost_usd: f64,
     pub error: Option<String>,
     pub cancelled: bool,
 }
 
 /// Env vars that would switch the Claude CLI from the subscription login to API billing.
-pub const API_CREDENTIAL_VARS: [&str; 4] =
-    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
+pub const API_CREDENTIAL_VARS: [&str; 6] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "ANTHROPIC_BASE_URL",
+];
 
 /// Remove API credentials from a `claude` child's environment so it uses the subscription login.
 /// Call after any `.env`/`.envs` so nothing can add them back.
@@ -62,6 +66,15 @@ pub fn strip_api_credentials(cmd: &mut Command) {
     for var in API_CREDENTIAL_VARS {
         cmd.env_remove(var);
     }
+}
+
+/// The only way to build a `claude` child: applies `extra_env`, then strips API credentials last,
+/// so neither the parent environment nor `extra_env` can switch the CLI to API billing.
+pub fn claude_command(bin: &str, extra_env: &[(String, String)]) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    strip_api_credentials(&mut cmd);
+    cmd
 }
 
 pub fn claude_bin() -> String {
@@ -152,10 +165,6 @@ pub fn agent_args(call: &AgentCall, system_prompt_file: &Path) -> Vec<String> {
         args.push("--json-schema".into());
         args.push(schema.to_string());
     }
-    if let Some(b) = call.max_budget_usd {
-        args.push("--max-budget-usd".into());
-        args.push(b.to_string());
-    }
     if let Some(effort) = effective_effort(&call.model, call.effort.as_deref()) {
         args.push("--effort".into());
         args.push(effort);
@@ -178,18 +187,16 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
     }
     let mut log = tokio::fs::OpenOptions::new().create(true).append(true).open(&call.log_file).await.ok();
 
-    let mut cmd = Command::new(claude_bin());
+    let mut cmd = claude_command(&claude_bin(), &call.env);
     cmd.args(&args)
         .current_dir(&call.cwd)
         .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
         // Agents and the chat lead must not write the user's personal Claude Code memory.
         .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
-        .envs(call.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    strip_api_credentials(&mut cmd);
     let child = cmd.spawn();
     let mut child = match child {
         Ok(c) => c,
@@ -268,7 +275,6 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
                             ok,
                             text,
                             structured,
-                            cost_usd: ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
                             error: (!ok).then(|| if result_text.is_empty() { subtype.to_string() } else { format!("{subtype}: {}", clip(&result_text, 500)) }),
                             cancelled: false,
                         });
@@ -287,7 +293,7 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
     };
 
     if cancelled || call.cancel.is_cancelled() {
-        return AgentResult { text: last_text, cost_usd: result.map(|r| r.cost_usd).unwrap_or(0.0), error: Some("cancelled".into()), cancelled: true, ..Default::default() };
+        return AgentResult { text: last_text, error: Some("cancelled".into()), cancelled: true, ..Default::default() };
     }
     match result {
         Some(mut r) => {
@@ -309,6 +315,10 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
     }
 }
 
+/// Serialises tests that mutate the process environment.
+#[cfg(test)]
+pub(crate) static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,7 +333,6 @@ mod tests {
             tools: vec!["Read".into(), "Edit".into()],
             add_dirs: vec![PathBuf::from("/art")],
             json_schema: None,
-            max_budget_usd: Some(2.0),
             setting_sources: "project".into(),
             permission_mode: "acceptEdits".into(),
             log_file: PathBuf::from("x.jsonl"),
@@ -363,7 +372,101 @@ mod tests {
         let with = args("opus", Some("high"));
         assert_eq!(with[..with.len() - 2], base[..]);
         assert_eq!(base[..6], ["-p", "--output-format", "stream-json", "--verbose", "--model", "opus"]);
-        assert_eq!(&base[base.len() - 2..], ["--max-budget-usd", "2"]);
+        assert!(!base.iter().any(|a| a == "--max-budget-usd"));
         assert!(base.windows(2).any(|w| w == ["--append-system-prompt-file", "sys.md"]));
+    }
+
+    #[tokio::test]
+    async fn claude_command_strips_api_credentials_from_parent_and_extras() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_TEST_LOCK.lock();
+        let d = std::env::temp_dir().join(format!("shipyard-claude-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dump = d.join("env.txt");
+        let bin = d.join("claude");
+        std::fs::write(&bin, format!("#!/bin/sh\nenv > {}\n", dump.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for v in API_CREDENTIAL_VARS {
+            unsafe { std::env::set_var(v, "fake-parent-secret") };
+        }
+        let extras: Vec<(String, String)> = API_CREDENTIAL_VARS
+            .iter()
+            .map(|v| (v.to_string(), "fake-extra-secret".to_string()))
+            .chain([("SHIPYARD_TEST_KEEP".to_string(), "kept".to_string())])
+            .collect();
+        let status = claude_command(&bin.to_string_lossy(), &extras).status().await;
+        for v in API_CREDENTIAL_VARS {
+            unsafe { std::env::remove_var(v) };
+        }
+        assert!(status.unwrap().success());
+        let env = std::fs::read_to_string(&dump).unwrap();
+        for v in API_CREDENTIAL_VARS {
+            assert!(!env.contains(&format!("{v}=")), "{v} leaked: {env}");
+        }
+        assert!(!env.contains("fake-parent-secret") && !env.contains("fake-extra-secret"));
+        assert!(env.contains("SHIPYARD_TEST_KEEP=kept"), "other extras must pass through");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn run_agent_does_not_pass_api_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_TEST_LOCK.lock();
+        let d = std::env::temp_dir().join(format!("shipyard-agent-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dump = d.join("env.txt");
+        let bin = d.join("claude");
+        std::fs::write(&bin, format!("#!/bin/sh\nenv > {}\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.5}}'\n", dump.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for v in API_CREDENTIAL_VARS {
+            unsafe { std::env::set_var(v, "fake-parent-secret") };
+        }
+        unsafe { std::env::set_var("ORCH_CLAUDE_BIN", &bin) };
+        let mut c = call("opus", None);
+        c.cwd = d.clone();
+        c.log_file = d.join("log.jsonl");
+        c.env = API_CREDENTIAL_VARS.iter().map(|v| (v.to_string(), "fake-extra-secret".to_string())).collect();
+        let res = run_agent(c).await;
+        unsafe { std::env::remove_var("ORCH_CLAUDE_BIN") };
+        for v in API_CREDENTIAL_VARS {
+            unsafe { std::env::remove_var(v) };
+        }
+        assert!(res.ok, "{:?}", res.error);
+        let env = std::fs::read_to_string(&dump).unwrap();
+        for v in API_CREDENTIAL_VARS {
+            assert!(!env.contains(&format!("{v}=")), "{v} leaked: {env}");
+        }
+        assert!(env.contains("CLAUDE_CODE_ENTRYPOINT=shipyard"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn every_claude_spawn_goes_through_claude_command() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = vec![];
+        for entry in std::fs::read_dir(&src).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Only the test module of this file mentions the pattern in string literals.
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            if code.contains("Command::new(claude_bin") || code.contains("Command::new(&claude_bin") || code.contains("Command::new(&p.claude_bin") || code.contains("Command::new(p.claude_bin") {
+                offenders.push(path.display().to_string());
+            }
+        }
+        assert!(offenders.is_empty(), "spawn claude via claude_command: {offenders:?}");
+        for file in ["claude.rs", "chat.rs", "connections.rs"] {
+            let text = std::fs::read_to_string(src.join(file)).unwrap();
+            assert!(text.contains("claude_command("), "{file} must call claude_command");
+        }
+    }
+
+    #[test]
+    fn agent_args_never_set_a_budget() {
+        assert!(!args("opus", Some("high")).iter().any(|a| a.contains("budget")));
     }
 }

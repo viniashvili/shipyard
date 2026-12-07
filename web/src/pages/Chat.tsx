@@ -4,7 +4,7 @@ import {
   api, ApiError, navigate, useConnected, useFetch, useLive,
   type ChatMessage, type ChatSummary, type Library, type Proposal, type ToolUse,
 } from '../api.ts';
-import { Action, ErrorNote, Link, Markdown, ago, money } from '../components.tsx';
+import { Action, ErrorNote, Link, Markdown, ago } from '../components.tsx';
 import { AgentIcon, StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
@@ -172,7 +172,7 @@ function ChatList({ projectId, chats, error, selected, busy, open, onPick, onNew
                 <button className="icon-btn" aria-label="Rename chat" onClick={(e) => { e.stopPropagation(); setDraft(c.title); setEditing(c.id); }}><Pencil size={13} /></button>
                 <button className="icon-btn" aria-label="Delete chat" onClick={(e) => { e.stopPropagation(); remove(c); }}><Trash2 size={13} /></button>
               </span>
-              <span className="pick-desc">{ago(c.updatedAt)}{c.costUsd > 0 && ` · ${money(c.costUsd)}`}</span>
+              <span className="pick-desc">{ago(c.updatedAt)}</span>
             </div>
             {err?.id === c.id && <div className="action-error">{err.text}</div>}
           </div>
@@ -351,7 +351,6 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
       <div className="chat-pane-head">
         <button className="btn ghost small chat-list-toggle" onClick={onToggleList}><MessageSquare size={14} /> Chats</button>
         <span className="chat-pane-title">{title}</span>
-        {!!summary?.costUsd && <span className="hint" title="Total chat cost">{money(summary.costUsd)}</span>}
         {chatId && <HandoffChip summary={summary} onOpen={() => setHandoffOpen(true)} />}
       </div>
       <div className="chat-thread" ref={thread} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation">
@@ -362,7 +361,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
             <div className="empty chat-empty">
               <AgentIcon name="lead" size="lg" />
               <h2>Chat about {project?.name ?? 'this project'}</h2>
-              <p className="hint">The assistant can answer questions, look through the repo and propose tasks. Nothing starts or costs money until you press Start.</p>
+              <p className="hint">The assistant can answer questions, look through the repo and propose tasks. Nothing starts until you press Start.</p>
               {lib.data && lib.data.agents.length === 0 && (
                 <p className="hint">No agents yet — tasks will run with the default assistant. <Link to={`/projects/${projectId}/agents/definitions`}>Add agents in Definitions</Link>.</p>
               )}
@@ -381,7 +380,6 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
                   <ToolGroup tools={m.tools} />
                   {m.text && <div className="say"><Markdown source={m.text} /></div>}
                   {m.stopped && <div className="hint">Stopped</div>}
-                  {m.costUsd > 0 && <div className="hint">{money(m.costUsd)}</div>}
                 </div>
               );
               case 'error': {
@@ -577,7 +575,7 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
           ><Check size={14} /> Start</Action>
           <Action kind="ghost" onRun={async () => { const r = await api<{ message: ChatMessage }>('POST', `${base}/dismiss`); onUpdate(r.message); }}>Dismiss</Action>
         </div>
-        <p className="hint">Nothing starts until you press Start. Starting uses your model and budget settings and costs money.</p>
+        <p className="hint">Nothing starts until you press Start.</p>
       </div>
     </div>
   );
