@@ -19,7 +19,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::claude::{claude_bin, describe_tool, track_child, untrack_child};
+use crate::claude::{claude_bin, describe_tool, strip_api_credentials, track_child, untrack_child};
 use crate::engine::Engine;
 use crate::error::coded;
 use crate::git;
@@ -795,8 +795,8 @@ impl ChatManager {
             None => None,
         };
 
-        let child = Command::new(claude_bin())
-            .args(&args)
+        let mut cmd = Command::new(claude_bin());
+        cmd.args(&args)
             .current_dir(&cwd)
             .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
             // Agents and the chat lead must not write the user's personal Claude Code memory.
@@ -804,8 +804,9 @@ impl ChatManager {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
+            .kill_on_drop(true);
+        strip_api_credentials(&mut cmd);
+        let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
