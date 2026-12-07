@@ -7,9 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::process::Command;
-
-use crate::claude::{claude_bin, strip_api_credentials};
+use crate::claude::{API_CREDENTIAL_VARS, claude_bin, claude_command};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const SECRET_VARS: [&str; 3] = ["ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"];
@@ -44,7 +42,6 @@ impl Probe {
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {
-    ApiKey,
     CliLogin,
     None,
 }
@@ -107,10 +104,10 @@ enum RunError {
 
 /// Run a child with stdin closed, killed on drop and bounded by `timeout`.
 async fn run(bin: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
-    let mut cmd = Command::new(bin);
+    // Shipyard only uses the subscription login: claude_command never hands API credentials to the child.
+    // `gh` goes through it too, which is harmless.
+    let mut cmd = claude_command(bin, &[]);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    // Shipyard only uses the subscription login: never hand API credentials to the claude CLI.
-    strip_api_credentials(&mut cmd);
     let child = cmd.spawn().map_err(|_| RunError::Spawn)?;
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(o)) => Ok(Output {
@@ -132,8 +129,10 @@ async fn claude_status(p: &Probe) -> ClaudeStatus {
         Ok(o) if o.success => Some(clip(o.stdout.lines().next().unwrap_or("").trim(), 64)),
         _ => None,
     };
-    let warning = p.env_set("ANTHROPIC_API_KEY").then(|| {
-        "ANTHROPIC_API_KEY is set in the environment and is being ignored; Shipyard uses your Claude subscription login.".to_string()
+    let set: Vec<&str> = API_CREDENTIAL_VARS.into_iter().filter(|v| p.env_set(v)).collect();
+    let warning = (!set.is_empty()).then(|| {
+        let verb = if set.len() == 1 { "is" } else { "are" };
+        format!("{} {verb} set in your environment. Shipyard ignores {} and uses your Claude subscription login.", set.join(", "), if set.len() == 1 { "it" } else { "them" })
     });
     if version.is_none() {
         return ClaudeStatus { installed: false, version: None, authenticated: false, auth_method: AuthMethod::None, warning };
@@ -197,6 +196,9 @@ pub async fn test_claude(p: &Probe, timeout: Duration) -> ClaudeTest {
     };
     if !st.installed {
         return done(false, "Claude CLI not found. Install it or set ORCH_CLAUDE_BIN.".to_string());
+    }
+    if !st.authenticated {
+        return done(false, "Not signed in to Claude. Run `claude auth login` in a terminal.".to_string());
     }
     let args = ["-p", "Reply with OK.", "--model", "haiku", "--output-format", "json", "--max-turns", "1"];
     match run(&p.claude_bin, &args, timeout).await {
@@ -313,16 +315,28 @@ esac"#
         assert!(!s.claude.authenticated);
         assert_eq!(s.claude.auth_method, AuthMethod::None);
         let w = s.claude.warning.clone().unwrap();
-        assert!(w.contains("ignored") && w.contains("subscription"), "{w}");
+        assert!(w.contains("ignores") && w.contains("subscription") && w.contains("ANTHROPIC_API_KEY") && !w.contains(SECRET), "{w}");
         assert_no_secret(&s);
         let t = test_claude(&p, Duration::from_secs(10)).await;
-        assert_ne!(t.auth_method, AuthMethod::ApiKey);
+        assert_eq!(t.auth_method, AuthMethod::None);
+        assert!(!t.ok && t.message.contains("claude auth login"), "{}", t.message);
         assert_no_secret(&t);
 
         let p = probe(&fake_claude(&d, true), "/nonexistent/gh", &[("ANTHROPIC_API_KEY", SECRET)]);
         let s = status(&p).await;
         assert_eq!(s.claude.auth_method, AuthMethod::CliLogin);
-        assert!(s.claude.warning.is_some());
+        assert!(s.claude.authenticated);
+        let w = s.claude.warning.clone().unwrap();
+        assert!(w.contains("ignores"), "{w}");
+        assert_no_secret(&s);
+        let t = test_claude(&p, Duration::from_secs(10)).await;
+        assert!(t.ok && t.auth_method == AuthMethod::CliLogin, "{}", t.message);
+        assert_no_secret(&t);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["claude"]["authMethod"], "cli_login");
+        let p = probe(&fake_claude(&d, true), "/nonexistent/gh", &[("CLAUDE_CODE_USE_BEDROCK", "1"), ("ANTHROPIC_AUTH_TOKEN", "t")]);
+        let w = status(&p).await.claude.warning.unwrap();
+        assert!(w.contains("ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_USE_BEDROCK") || w.contains("CLAUDE_CODE_USE_BEDROCK"), "{w}");
         let p = probe(&fake_claude(&d, true), "/nonexistent/gh", &[("ANTHROPIC_API_KEY", "  ")]);
         let v = serde_json::to_value(status(&p).await).unwrap();
         assert!(v["claude"].get("warning").is_none());
@@ -347,7 +361,8 @@ esac"#,
                 dump.display()
             ),
         );
-        let vars = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
+        let _guard = crate::claude::ENV_TEST_LOCK.lock();
+        let vars = API_CREDENTIAL_VARS;
         for v in vars {
             unsafe { std::env::set_var(v, SECRET) };
         }

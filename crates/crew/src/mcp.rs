@@ -186,7 +186,7 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
             }
             Ok(json_text(json!({
                 "id": r.id, "title": title_of(&r), "prompt": r.prompt, "status": status_str(r.status), "workflow": r.workflow,
-                "branch": r.branch, "error": r.error, "merged": r.merged, "cost": r.cost_usd,
+                "branch": r.branch, "error": r.error, "merged": r.merged,
                 "stages": r.stages.iter().map(|s| json!({ "id": s.id, "type": s.kind, "agent": s.agent, "status": s.status, "error": s.error, "summary": s.summary })).collect::<Vec<_>>(),
                 "tasks": r.tasks.iter().map(|t| json!({ "id": t.id, "title": t.title, "agent": t.agent, "status": t.status, "error": t.error })).collect::<Vec<_>>(),
                 "criteria": r.criteria.iter().map(|c| json!({ "id": c.id, "text": c.text, "status": c.status, "evidence": c.evidence })).collect::<Vec<_>>(),

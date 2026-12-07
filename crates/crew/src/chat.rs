@@ -16,10 +16,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::claude::{claude_bin, describe_tool, strip_api_credentials, track_child, untrack_child};
+use crate::claude::{claude_bin, claude_command, describe_tool, track_child, untrack_child};
 use crate::engine::Engine;
 use crate::error::coded;
 use crate::git;
@@ -70,8 +69,6 @@ pub struct ChatMeta {
     pub title_set: bool,
     pub created_at: String,
     pub updated_at: String,
-    #[serde(default)]
-    pub cost_usd: f64,
     pub session_id: String,
     #[serde(default)]
     pub session_started: bool,
@@ -142,8 +139,6 @@ pub enum ChatMessage {
         text: String,
         #[serde(default)]
         tools: Vec<ToolUse>,
-        #[serde(default)]
-        cost_usd: f64,
         #[serde(default)]
         stopped: bool,
     },
@@ -248,7 +243,7 @@ pub enum StreamItem {
     Text(String),
     Tool { name: String, arg: String },
     Init,
-    Result { cost_usd: f64, is_error: bool, text: String, subtype: String },
+    Result { is_error: bool, text: String, subtype: String },
     /// Tokens in the context: input + cache creation + cache read (output excluded).
     Usage(u64),
     CompactBoundary,
@@ -392,7 +387,6 @@ pub fn parse_line(line: &str, cwd: &Path) -> Vec<StreamItem> {
             // Only a fallback: a result sums every API call of the turn.
             let mut items: Vec<StreamItem> = ev.get("usage").and_then(usage_tokens).filter(|n| *n > 0).map(StreamItem::Usage).into_iter().collect();
             items.push(StreamItem::Result {
-                cost_usd: ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
                 is_error,
                 text: ev.get("result").and_then(Value::as_str).unwrap_or_default().to_string(),
                 subtype,
@@ -440,7 +434,7 @@ fn recover(dir: &Path) -> Option<ChatMeta> {
     if meta.streaming || meta.compacting {
         if meta.streaming {
             meta.streaming = false;
-            let _ = append_line(dir, &ChatMessage::Assistant { id: new_message_id(), ts: now(), text: String::new(), tools: vec![], cost_usd: 0.0, stopped: true });
+            let _ = append_line(dir, &ChatMessage::Assistant { id: new_message_id(), ts: now(), text: String::new(), tools: vec![], stopped: true });
         }
         if meta.compacting {
             meta.compacting = false;
@@ -455,7 +449,7 @@ fn recover(dir: &Path) -> Option<ChatMeta> {
 pub fn summary(m: &ChatMeta) -> Value {
     json!({
         "id": m.id, "projectId": m.project_id, "title": m.title, "createdAt": m.created_at,
-        "updatedAt": m.updated_at, "costUsd": m.cost_usd, "streaming": m.streaming,
+        "updatedAt": m.updated_at, "streaming": m.streaming,
         "contextTokens": m.context_tokens, "contextWindow": m.context_window, "handoffAt": m.handoff_at, "compacting": m.compacting,
     })
 }
@@ -481,7 +475,6 @@ pub struct ChatManager {
 struct Outcome {
     text: String,
     tools: Vec<ToolUse>,
-    cost_usd: f64,
     stopped: bool,
     error: Option<String>,
     /// Context tokens of the last API call of the turn, when the stream reported them.
@@ -492,7 +485,7 @@ struct Outcome {
 
 impl Outcome {
     fn new() -> Self {
-        Outcome { text: String::new(), tools: vec![], cost_usd: 0.0, stopped: false, error: None, usage: None, compacted: false }
+        Outcome { text: String::new(), tools: vec![], stopped: false, error: None, usage: None, compacted: false }
     }
 }
 
@@ -595,7 +588,6 @@ impl ChatManager {
             title_set: given.is_some(),
             created_at: now(),
             updated_at: now(),
-            cost_usd: 0.0,
             session_id: uuid_v4(),
             session_started: false,
             streaming: false,
@@ -795,7 +787,7 @@ impl ChatManager {
             None => None,
         };
 
-        let mut cmd = Command::new(claude_bin());
+        let mut cmd = claude_command(&claude_bin(), &[]);
         cmd.args(&args)
             .current_dir(&cwd)
             .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
@@ -805,7 +797,6 @@ impl ChatManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        strip_api_credentials(&mut cmd);
         let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
@@ -831,7 +822,7 @@ impl ChatManager {
         });
 
         let mut lines = BufReader::new(child.stdout.take().expect("stdout piped")).lines();
-        let mut result: Option<(f64, bool, String, String)> = None;
+        let mut result: Option<(bool, String, String)> = None;
         let mut result_usage: Option<u64> = None;
         loop {
             tokio::select! {
@@ -878,11 +869,11 @@ impl ChatManager {
                             StreamItem::Usage(n) if from_result => result_usage = Some(n),
                             StreamItem::Usage(n) => out.usage = Some(n),
                             StreamItem::CompactBoundary => out.compacted = true,
-                            StreamItem::Result { cost_usd, is_error, text, subtype } => {
+                            StreamItem::Result { is_error, text, subtype } => {
                                 if !quiet {
                                     self.mark_session_started(chat_id);
                                 }
-                                result = Some((cost_usd, is_error, text, subtype));
+                                result = Some((is_error, text, subtype));
                             }
                         }
                     }
@@ -902,8 +893,7 @@ impl ChatManager {
         };
 
         match result {
-            Some((cost, is_error, result_text, subtype)) => {
-                out.cost_usd = cost;
+            Some((is_error, result_text, subtype)) => {
                 if out.text.trim().is_empty() && !result_text.is_empty() && !is_error {
                     out.text = result_text.clone();
                 }
@@ -938,8 +928,8 @@ impl ChatManager {
     async fn finish_turn(&self, project_id: &str, chat_id: &str, msg_id: &str, o: Outcome) {
         let exists = self.index.lock().contains_key(chat_id);
         if exists {
-            let keep = !(o.error.is_some() && o.text.trim().is_empty() && o.tools.is_empty() && o.cost_usd == 0.0);
-            let assistant = ChatMessage::Assistant { id: msg_id.to_string(), ts: now(), text: o.text.clone(), tools: o.tools.clone(), cost_usd: o.cost_usd, stopped: o.stopped };
+            let keep = !(o.error.is_some() && o.text.trim().is_empty() && o.tools.is_empty());
+            let assistant = ChatMessage::Assistant { id: msg_id.to_string(), ts: now(), text: o.text.clone(), tools: o.tools.clone(), stopped: o.stopped };
             let mut messages = vec![];
             if keep {
                 let _ = self.append(chat_id, &assistant);
@@ -960,7 +950,6 @@ impl ChatManager {
                     m.context_tokens = Some(tokens);
                     m.context_window = Some(window);
                 }
-                m.cost_usd += o.cost_usd;
                 m.streaming = false;
                 m.updated_at = now();
             });
@@ -971,7 +960,7 @@ impl ChatManager {
         } else {
             self.active.lock().remove(chat_id);
         }
-        let mut done = json!({ "kind": "done", "messageId": msg_id, "stopped": o.stopped, "costUsd": o.cost_usd });
+        let mut done = json!({ "kind": "done", "messageId": msg_id, "stopped": o.stopped });
         if let Some(e) = &o.error {
             done["error"] = json!(e);
         }
@@ -1037,8 +1026,7 @@ impl ChatManager {
         if let Ok(meta) = self.update_meta(chat_id, |m| m.compacting = true) {
             self.emit_chat(&meta);
         }
-        let mut cost = 0.0;
-        let result = self.compaction_steps(project_id, chat_id, auto_pct, &mut cost).await;
+        let result = self.compaction_steps(project_id, chat_id, auto_pct).await;
         if let Err((handoff_saved, reason)) = &result {
             let text = match (auto_pct.is_some(), handoff_saved) {
                 (true, _) => format!("Auto-compact failed ({reason}). Your message was sent on the existing conversation."),
@@ -1051,7 +1039,6 @@ impl ChatManager {
             }
         }
         if let Ok(meta) = self.update_meta(chat_id, |m| {
-            m.cost_usd += cost;
             m.compacting = false;
             m.updated_at = now();
         }) {
@@ -1061,12 +1048,11 @@ impl ChatManager {
     }
 
     /// Err((handoff_saved, reason)).
-    async fn compaction_steps(&self, project_id: &str, chat_id: &str, auto_pct: Option<u32>, cost: &mut f64) -> Result<(), (bool, String)> {
+    async fn compaction_steps(&self, project_id: &str, chat_id: &str, auto_pct: Option<u32>) -> Result<(), (bool, String)> {
         let project = get_project(project_id).map_err(|e| (false, e.to_string()))?;
         let meta = self.meta(project_id, chat_id).map_err(|e| (false, e.to_string()))?;
 
         let handoff = self.stream_turn(&project, &meta, &new_message_id(), HANDOFF_PROMPT, &CancellationToken::new(), true).await;
-        *cost += handoff.cost_usd;
         if let Some(e) = handoff.error {
             return Err((false, e));
         }
@@ -1081,7 +1067,6 @@ impl ChatManager {
 
         let meta = self.meta(project_id, chat_id).map_err(|e| (true, e.to_string()))?;
         let compact = self.stream_turn(&project, &meta, &new_message_id(), "/compact", &CancellationToken::new(), true).await;
-        *cost += compact.cost_usd;
         if let Some(e) = compact.error {
             return Err((true, e));
         }
@@ -1314,7 +1299,7 @@ mod tests {
         let init = r#"{"type":"system","subtype":"init","session_id":"s"}"#;
         assert_eq!(parse_line(init, cwd), vec![StreamItem::Init]);
         let ok = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0.0123}"#;
-        assert_eq!(parse_line(ok, cwd), vec![StreamItem::Result { cost_usd: 0.0123, is_error: false, text: "done".into(), subtype: "success".into() }]);
+        assert_eq!(parse_line(ok, cwd), vec![StreamItem::Result { is_error: false, text: "done".into(), subtype: "success".into() }]);
         let bad = r#"{"type":"result","subtype":"success","is_error":true,"result":"boom","total_cost_usd":0.5}"#;
         assert!(matches!(&parse_line(bad, cwd)[..], [StreamItem::Result { is_error: true, .. }]));
         assert!(parse_line("not json", cwd).is_empty());
@@ -1330,7 +1315,6 @@ mod tests {
             title_set: true,
             created_at: now(),
             updated_at: now(),
-            cost_usd: 0.0,
             session_id: uuid_v4(),
             session_started: true,
             streaming: true,
@@ -1374,7 +1358,6 @@ mod tests {
             title_set: true,
             created_at: now(),
             updated_at: now(),
-            cost_usd: 0.0,
             session_id: uuid_v4(),
             session_started: true,
             streaming: false,
@@ -1551,5 +1534,18 @@ mod tests {
         assert!(matches!(&back, ChatMessage::Compacted { auto: true, pct: Some(86), .. }) && back.id() == "m-1");
         let bare: ChatMessage = serde_json::from_str(r#"{"kind":"compacted","id":"m","ts":"t"}"#).unwrap();
         assert!(matches!(bare, ChatMessage::Compacted { auto: false, pct: None, .. }));
+    }
+
+    #[test]
+    fn old_chat_data_with_cost_still_loads_and_is_not_written_back() {
+        let meta = r#"{"id":"c1","projectId":"p","title":"t","createdAt":"a","updatedAt":"b","costUsd":1.5,"sessionId":"s"}"#;
+        let m: ChatMeta = serde_json::from_str(meta).unwrap();
+        assert_eq!(m.id, "c1");
+        assert!(!serde_json::to_string(&m).unwrap().contains("costUsd"));
+        assert!(summary(&m).get("costUsd").is_none());
+        let line = r#"{"kind":"assistant","id":"m1","ts":"t","text":"hi","tools":[],"costUsd":0.25,"stopped":false}"#;
+        let msg: ChatMessage = serde_json::from_str(line).unwrap();
+        assert!(matches!(&msg, ChatMessage::Assistant { text, .. } if text == "hi"));
+        assert!(!serde_json::to_string(&msg).unwrap().contains("costUsd"));
     }
 }

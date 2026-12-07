@@ -279,7 +279,7 @@ fn main() -> Result<()> {
             for r in runs.iter().take(15) {
                 let workflow = r["workflow"].as_str().filter(|w| !w.is_empty()).or(r["requestedWorkflow"].as_str()).unwrap_or_default();
                 let title: String = r["prompt"].as_str().unwrap_or_default().lines().next().unwrap_or_default().chars().take(60).collect();
-                println!("{}  {:<17} ${:>6.2}  {workflow}  {title}", r["id"].as_str().unwrap_or_default(), r["status"].as_str().unwrap_or_default(), r["costUsd"].as_f64().unwrap_or(0.0));
+                println!("{}  {:<17}  {workflow}  {title}", r["id"].as_str().unwrap_or_default(), r["status"].as_str().unwrap_or_default());
             }
             Ok(())
         }

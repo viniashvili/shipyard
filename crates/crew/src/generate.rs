@@ -19,7 +19,6 @@ use crate::types::{AgentDef, Project, WorkflowDef};
 
 pub const DEFAULT_MODEL: &str = "sonnet";
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
-pub const BUDGET_USD: f64 = 1.0;
 pub const MAX_DESCRIPTION: usize = 4000;
 
 const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
@@ -92,8 +91,6 @@ pub struct GeneratedAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub tools: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_budget_usd: Option<f64>,
     pub prompt: String,
 }
 
@@ -211,7 +208,6 @@ fn agent_schema() -> Value {
             "model": { "type": "string", "enum": ["opus", "sonnet", "haiku"] },
             "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
             "tools": { "type": "array", "items": { "type": "string" } },
-            "maxBudgetUsd": { "type": "number" },
             "prompt": { "type": "string" }
         },
         "additionalProperties": false
@@ -318,8 +314,7 @@ pub fn parse_agent_output(v: &Value) -> Result<GeneratedAgent> {
             tools.push(t);
         }
     }
-    let max_budget_usd = v.get("maxBudgetUsd").and_then(Value::as_f64).filter(|n| *n > 0.0);
-    Ok(GeneratedAgent { name, description: str_field(v, "description").unwrap_or_default(), model, effort, tools, max_budget_usd, prompt })
+    Ok(GeneratedAgent { name, description: str_field(v, "description").unwrap_or_default(), model, effort, tools, prompt })
 }
 
 pub fn missing_agents(w: &ParsedWorkflow, agents: &[AvailableAgent]) -> Vec<String> {
@@ -420,13 +415,12 @@ pub fn build_revise_request(current: &CurrentDef, instruction: &str, ctx: &GenCo
         CurrentDef::Agent(a) => {
             system.push_str(AGENT_RULES);
             let text = format!(
-                "Current agent definition:\nname: {}\ndescription: {}\nmodel: {}\neffort: {}\ntools: {}\nmaxBudgetUsd: {}\nprompt:\n{}",
+                "Current agent definition:\nname: {}\ndescription: {}\nmodel: {}\neffort: {}\ntools: {}\nprompt:\n{}",
                 a.name,
                 a.description,
                 a.model.as_deref().unwrap_or("default"),
                 a.effort.as_deref().unwrap_or("none"),
                 a.tools.join(", "),
-                a.max_budget_usd.map(|n| n.to_string()).unwrap_or_else(|| "none".into()),
                 a.prompt
             );
             (a.name.as_str(), text, agent_schema())
@@ -483,7 +477,6 @@ pub async fn run_model(req: ModelRequest, cancel: CancellationToken) -> AgentRes
         tools: vec![],
         add_dirs: vec![],
         json_schema: Some(req.json_schema),
-        max_budget_usd: Some(BUDGET_USD),
         setting_sources: "project".into(),
         permission_mode: "default".into(),
         log_file: tmp.join("generate.jsonl"),
@@ -669,10 +662,8 @@ mod tests {
         v.as_object_mut().unwrap().remove("tools");
         assert_eq!(parse_agent_output(&v).unwrap().tools.len(), 6);
         v["model"] = json!(" ");
-        v["maxBudgetUsd"] = json!(-1);
         let a = parse_agent_output(&v).unwrap();
         assert_eq!(a.model, "sonnet");
-        assert_eq!(a.max_budget_usd, None);
     }
 
     const PIPELINE: &str = "name: fix\ndescription: d\nstages:\n  - id: spec\n    type: agent\n    agent: spec-writer\n    output: criteria\n  - id: build\n    type: agent\n    agent: builder\n  - id: verify\n    type: verify\n    agent: reviewer\n    fixAgent: fixer\n    output: verdict\n";
@@ -752,7 +743,6 @@ mod tests {
             model: Some("sonnet".into()),
             effort: None,
             tools: vec!["Read".into(), "Grep".into()],
-            max_budget_usd: Some(2.5),
             prompt: "You are a reviewer.\nBe thorough.".into(),
             source: crate::types::Layer::Global,
             path: String::new(),
@@ -779,7 +769,7 @@ mod tests {
     #[test]
     fn revise_prompt_for_agent() {
         let r = build_revise_request(&CurrentDef::Agent(cur_agent()), "be stricter", &ctx());
-        for s in ["name: reviewer", "description: Reviews code", "model: sonnet", "effort: none", "tools: Read, Grep", "maxBudgetUsd: 2.5", "You are a reviewer.\nBe thorough."] {
+        for s in ["name: reviewer", "description: Reviews code", "model: sonnet", "effort: none", "tools: Read, Grep", "You are a reviewer.\nBe thorough."] {
             assert!(r.prompt.contains(s), "{s}");
         }
         assert!(r.prompt.starts_with("Current agent definition:"));
