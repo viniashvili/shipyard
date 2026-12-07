@@ -6,13 +6,13 @@ import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Ta
 import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
-import { AgentRows, useRunningAgents } from './Agents.tsx';
+import { AgentRows, useRunningAgents, type Row } from './Agents.tsx';
 import { firstLine, shortId } from '../util.ts';
 import type { StageDef, StageState, Task } from '../types.ts';
 
 interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
 interface RunDiff { stat: string; patch: string; files?: ChangedFile[] }
-type DetailTab = 'files' | 'artifacts' | 'calls' | 'log';
+type DetailTab = 'files' | 'log';
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
 const FU_STAGE = /^follow-up-(\d+)-(.+)$/;
 const followUpOf = (stageId: string) => { const m = FU_STAGE.exec(stageId); return m ? Number(m[1]) : undefined; };
@@ -121,12 +121,9 @@ export function RunPage({ id }: { id: string }) {
       />
       <div className="scroll">
         <div className="run-layout">
-        {running.length > 0 && (
-          <aside className="agents-side" aria-label="Running agents">
-            <div className="side-title">Working now</div>
-            <AgentRows rows={running} showProject={false} />
-          </aside>
-        )}
+        <aside className="agents-side" aria-label="Agents and artifacts">
+          <SideColumn run={run} running={running} files={files} onOpen={setOpen} />
+        </aside>
         <div className="convo">
           <div className="bubble">{run.prompt}</div>
           <div className="meta-line">
@@ -195,7 +192,7 @@ export function RunPage({ id }: { id: string }) {
 
           <FollowUpBox run={run} />
 
-          <Details run={run} events={events.data ?? []} files={files} onOpen={setOpen} />
+          <Details run={run} events={events.data ?? []} />
         </div>
         </div>
       </div>
@@ -526,7 +523,7 @@ function ReviewGate({ run }: { run: Run }) {
 
 // ---------------------------------------------------------------- details
 
-function Details({ run, events, files, onOpen }: { run: Run; events: LogEvent[]; files: string[]; onOpen: (f: string) => void }) {
+function Details({ run, events }: { run: Run; events: LogEvent[] }) {
   const diff = useFetch<RunDiff>(`/runs/${run.id}/diff`, [run.updatedAt]);
   const changed = diff.data ? `Changed files (${diff.data.files?.length ?? 0})` : 'Changed files';
   const [tab, setTab] = useState<DetailTab>('files');
@@ -535,13 +532,9 @@ function Details({ run, events, files, onOpen }: { run: Run; events: LogEvent[];
       <div className="row wrap">
         <h2>Details</h2>
         <span className="spacer" />
-        <Tabs<DetailTab> value={tab} onChange={setTab} tabs={[['files', changed], ['artifacts', `Artifacts (${files.length})`], ['calls', `Agent calls (${run.invocations.length})`], ['log', 'Full log']]} />
+        <Tabs<DetailTab> value={tab} onChange={setTab} tabs={[['files', changed], ['log', 'Full log']]} />
       </div>
       {tab === 'files' && <ChangedFiles d={diff} />}
-      {tab === 'artifacts' && (files.length
-        ? <div className="chips">{files.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} />{f}</button>)}</div>
-        : <p className="hint">No artifacts yet.</p>)}
-      {tab === 'calls' && <Invocations run={run} />}
       {tab === 'log' && <InvocationLog events={events} tall />}
     </section>
   );
@@ -588,26 +581,45 @@ function ChangedFiles({ d }: { d: { data?: RunDiff; error?: string } }) {
   );
 }
 
-function Invocations({ run }: { run: Run }) {
+/** Left column: live agents first, then the run's finished calls and the artifacts its agents produced. */
+function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[]; files: string[]; onOpen: (f: string) => void }) {
+  const past = run.invocations.filter((i) => i.status !== 'running').reverse();
   return (
-    <div className="block">
-      <table className="table">
-        <thead><tr><th>Step</th><th>Agent</th><th>Model</th><th>Status</th><th>Time</th><th className="num">Cost</th><th /></tr></thead>
-        <tbody>
-          {run.invocations.map((i) => (
-            <tr key={i.id} title={i.error ?? i.summary ?? ''}>
-              <td>{i.label}</td>
-              <td><span className="row" style={{ gap: 8 }}><AgentIcon name={i.agent} />{i.agent}</span></td>
-              <td className="mono small">{i.model}</td>
-              <td><span className={`row c-${toneOf(i.status)}`} style={{ gap: 6 }}><StatusIcon status={i.status} size={13} />{i.status}</span></td>
-              <td>{duration(i.startedAt, i.endedAt)}</td>
-              <td className="num">{i.costUsd !== undefined ? money(i.costUsd) : '—'}</td>
-              <td><a className="c-blue" href={`/api/runs/${run.id}/logs/${i.id}`} target="_blank" rel="noreferrer">raw</a></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      {running.length > 0 && (
+        <div className="side-group">
+          <div className="side-title">Working now</div>
+          <AgentRows rows={running} showProject={false} />
+        </div>
+      )}
+      {past.length > 0 && (
+        <div className="side-group">
+          <div className="side-title">Agent calls ({run.invocations.length})</div>
+          <div className="block" role="list">
+            {past.map((i) => (
+              <div key={i.id} role="listitem" className="call-row" title={i.error ?? i.summary ?? ''}>
+                <AgentIcon name={i.agent} />
+                <div style={{ minWidth: 0 }}>
+                  <div className="name">{i.agent}</div>
+                  <div className="sub">{i.label}</div>
+                </div>
+                <div className="call-meta">
+                  <span className={`row c-${toneOf(i.status)}`} style={{ gap: 5, justifyContent: 'flex-end' }}><StatusIcon status={i.status} size={12} />{i.status}</span>
+                  <div>{duration(i.startedAt, i.endedAt)}{i.costUsd !== undefined ? ` · ${money(i.costUsd)}` : ''}</div>
+                  <a className="c-blue" href={`/api/runs/${run.id}/logs/${i.id}`} target="_blank" rel="noreferrer">raw</a>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="side-group">
+        <div className="side-title">Artifacts ({files.length})</div>
+        {files.length
+          ? <div className="chips">{files.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} /><span>{f}</span></button>)}</div>
+          : <p className="hint">No artifacts yet.</p>}
+      </div>
+    </>
   );
 }
 
