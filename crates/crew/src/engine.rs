@@ -20,6 +20,7 @@ use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
 use crate::library::{load_agents, load_workflows};
+use crate::models::effective_effort;
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
 use crate::schemas;
@@ -1380,6 +1381,7 @@ impl Engine {
             .or_else(|| ctx.config.models.as_ref().and_then(|m| m.get(&agent.name).cloned()))
             .or_else(|| agent.model.clone())
             .unwrap_or_else(|| "sonnet".into());
+        let claude_effort = effective_effort(&model, agent.effort.as_deref());
 
         let run_permit = ctx.slots.clone().acquire_owned().await?;
         let global_permit = self.global_slots.clone().acquire_owned().await?;
@@ -1394,6 +1396,7 @@ impl Engine {
                 id: id.clone(),
                 agent: agent.name.clone(),
                 model: model.clone(),
+                effort: claude_effort.clone(),
                 stage_id: o.stage_id.clone(),
                 task_id: o.task_id.clone(),
                 label: o.label.clone(),
@@ -1408,7 +1411,7 @@ impl Engine {
             });
             id
         });
-        self.store.log(&ctx.run_id, Some(&inv_id), LogKind::Info, format!("{} ({model}) started: {}", agent.name, o.label));
+        self.store.log(&ctx.run_id, Some(&inv_id), LogKind::Info, format!("{} ({model}{}) started: {}", agent.name, claude_effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default(), o.label));
 
         let on_activity: claude::ActivityFn = {
             let engine = self.clone();
@@ -1438,6 +1441,7 @@ impl Engine {
             cwd: o.cwd,
             prompt: o.prompt,
             model,
+            effort: agent.effort.clone(),
             tools: agent.tools.clone(),
             add_dirs: vec![artifacts],
             json_schema: o.schema,
@@ -2093,7 +2097,7 @@ mod tests {
         assert_eq!(new_criteria(&r, 1), ["AC-2"]);
         let agents: IndexMap<String, AgentDef> = IndexMap::from([(
             "engineer".to_string(),
-            AgentDef { name: "engineer".into(), description: String::new(), model: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] },
+            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] },
         )]);
         let task = |id: &str, deps: Vec<&str>, covers: Vec<&str>| json!({ "id": id, "title": id, "description": "d", "agent": "engineer", "dependsOn": deps, "covers": covers });
         let uncovered = Some(json!({ "tasks": [task("a", vec![], vec!["AC-1"])] }));

@@ -365,7 +365,7 @@ async fn agent_raw(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> Ap
     let agents = library::load_agents(q.project_path()?.as_deref());
     let a = agents.get(&name).ok_or_else(|| anyhow::anyhow!("not found"))?;
     let tools = serde_yaml::Value::Sequence(a.tools.iter().map(|t| serde_yaml::Value::String(t.clone())).collect());
-    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), tools, a.max_budget_usd, &a.prompt) })))
+    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, a.max_budget_usd, &a.prompt) })))
 }
 
 #[derive(Deserialize)]

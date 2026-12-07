@@ -10,6 +10,7 @@ pub mod frontmatter;
 pub mod git;
 pub mod library;
 pub mod mcp;
+pub mod models;
 pub mod paths;
 pub mod projects;
 pub mod schemas;

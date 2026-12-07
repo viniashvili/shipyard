@@ -11,6 +11,7 @@ use serde_yaml::Value;
 
 use crate::frontmatter;
 use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir, slugify};
+use crate::models::{is_effort_level, validate_effort};
 use crate::types::{AgentDef, Layer, OutputKind, StageDef, StageType, WorkflowDef};
 
 const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
@@ -38,7 +39,11 @@ fn stem(p: &Path) -> String {
 }
 
 fn parse_agent(file: &Path, source: Layer) -> Result<AgentDef> {
-    let (data, body) = frontmatter::parse(&fs::read_to_string(file)?);
+    Ok(agent_from_markdown(&fs::read_to_string(file)?, file, source))
+}
+
+fn agent_from_markdown(src: &str, file: &Path, source: Layer) -> AgentDef {
+    let (data, body) = frontmatter::parse(src);
     let get = |k: &str| data.get(Value::String(k.into()));
     let as_string = |v: Option<&Value>| match v {
         Some(Value::String(s)) => Some(s.clone()),
@@ -51,17 +56,19 @@ fn parse_agent(file: &Path, source: Layer) -> Result<AgentDef> {
         Some(Value::String(s)) => s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
         _ => DEFAULT_TOOLS.iter().map(|s| s.to_string()).collect(),
     };
-    Ok(AgentDef {
+    AgentDef {
         name: as_string(get("name")).unwrap_or_else(|| stem(file)),
         description: as_string(get("description")).unwrap_or_default(),
         model: as_string(get("model")),
+        // An unknown level is ignored rather than failing the load.
+        effort: as_string(get("effort")).filter(|e| is_effort_level(e)),
         tools,
         max_budget_usd: get("maxBudgetUsd").and_then(Value::as_f64),
         prompt: body.trim().to_string(),
         source,
         path: file.display().to_string(),
         overrides: vec![],
-    })
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -190,17 +197,20 @@ pub struct AgentInput {
     pub description: String,
     pub model: Option<String>,
     #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
     pub tools: Vec<String>,
     pub max_budget_usd: Option<f64>,
     pub prompt: String,
 }
 
-pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, tools: Value, max_budget: Option<f64>, prompt: &str) -> String {
+pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, effort: Option<&str>, tools: Value, max_budget: Option<f64>, prompt: &str) -> String {
     frontmatter::stringify(
         vec![
             ("name", Value::String(name.into())),
             ("description", Value::String(description.into())),
             ("model", model.map(|m| Value::String(m.into())).unwrap_or(Value::Null)),
+            ("effort", effort.map(|e| Value::String(e.into())).unwrap_or(Value::Null)),
             ("tools", tools),
             ("maxBudgetUsd", max_budget.map(|b| Value::Number(b.into())).unwrap_or(Value::Null)),
         ],
@@ -209,10 +219,11 @@ pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, too
 }
 
 pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) -> Result<PathBuf> {
+    let effort = validate_effort(input.effort.as_deref())?;
     let name = slugify(&input.name);
     let file = target_dir(layer, "agents", project_path)?.join(format!("{name}.md"));
     let tools = Value::Sequence(input.tools.iter().map(|t| Value::String(t.clone())).collect());
-    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), tools, input.max_budget_usd, &input.prompt))?;
+    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), effort.as_deref(), tools, input.max_budget_usd, &input.prompt))?;
     Ok(file)
 }
 
@@ -239,4 +250,75 @@ pub fn delete_from_layer(kind: &str, layer: Layer, name: &str, project_path: Opt
         bail!("{} \"{name}\" not found in {} layer", kind.trim_end_matches('s'), layer.as_str());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn md(effort: Option<&str>) -> String {
+        let tools = Value::Sequence(vec![Value::String("Read".into()), Value::String("Edit".into())]);
+        agent_to_markdown("dev", "Does things", Some("claude-opus-4-1"), effort, tools, Some(1.5), "Be careful.\n\nSecond.")
+    }
+
+    #[test]
+    fn round_trip_with_effort() {
+        let out = md(Some("high"));
+        assert!(out.contains("\neffort: high\n"));
+        let a = agent_from_markdown(&out, Path::new("dev.md"), Layer::Global);
+        assert_eq!(a.name, "dev");
+        assert_eq!(a.description, "Does things");
+        assert_eq!(a.model.as_deref(), Some("claude-opus-4-1"));
+        assert_eq!(a.effort.as_deref(), Some("high"));
+        assert_eq!(a.tools, vec!["Read", "Edit"]);
+        assert_eq!(a.max_budget_usd, Some(1.5));
+        assert_eq!(a.prompt, "Be careful.\n\nSecond.");
+    }
+
+    #[test]
+    fn round_trip_without_effort_matches_old_format() {
+        let out = md(None);
+        assert!(!out.contains("effort"));
+        assert_eq!(
+            out,
+            "---\nname: dev\ndescription: Does things\nmodel: claude-opus-4-1\ntools:\n- Read\n- Edit\nmaxBudgetUsd: 1.5\n---\nBe careful.\n\nSecond.\n"
+        );
+        let a = agent_from_markdown(&out, Path::new("dev.md"), Layer::Global);
+        assert_eq!(a.effort, None);
+        assert_eq!(a.model.as_deref(), Some("claude-opus-4-1"));
+        assert_eq!(a.max_budget_usd, Some(1.5));
+    }
+
+    #[test]
+    fn unknown_effort_in_file_is_ignored() {
+        let a = agent_from_markdown("---\nname: x\nmodel: sonnet\neffort: turbo\n---\nhi\n", Path::new("x.md"), Layer::Global);
+        assert_eq!(a.effort, None);
+        assert_eq!(a.model.as_deref(), Some("sonnet"));
+        assert_eq!(a.prompt, "hi");
+    }
+
+    #[test]
+    fn save_agent_rejects_bad_effort_before_writing() {
+        let dir = std::env::temp_dir().join(format!("shipyard-effort-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let input = AgentInput {
+            name: "bad".into(),
+            description: String::new(),
+            model: Some("sonnet".into()),
+            effort: Some("turbo".into()),
+            tools: vec![],
+            max_budget_usd: None,
+            prompt: "p".into(),
+        };
+        let err = save_agent(Layer::Project, &input, Some(dir.to_str().unwrap())).unwrap_err().to_string();
+        assert!(err.contains("effort must be one of low, medium, high, xhigh, max"), "{err}");
+        assert!(!dir.exists(), "nothing may be created");
+    }
+
+    #[test]
+    fn builtin_agents_have_no_effort() {
+        let agents = load_agents(None);
+        assert!(!agents.is_empty());
+        assert!(agents.values().all(|a| a.effort.is_none()));
+    }
 }
