@@ -147,10 +147,13 @@ export function SettingsPage({ group: param }: { group?: string }) {
     );
   }
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { scrollRef.current?.scrollTo?.({ top: 0 }); }, [group]);
+
   return (
     <>
       <Topbar icon={<SettingsIcon size={16} />} title="Settings" />
-      <div className="scroll">
+      <div className="scroll settings-scroll" ref={scrollRef}>
         <div className="page settings-page">
           <nav className="settings-nav" aria-label="Settings groups">
             {GROUPS.map((g) => (
@@ -531,6 +534,7 @@ function ConnectionsSection() {
           <div className="row"><button className="btn small" onClick={load}>Retry</button></div>
         </div>
       )}
+      <div className="conn-list">
       {loading && !data && !error && <div className="stack" aria-busy="true"><div className="skeleton" /><div className="skeleton" /></div>}
       {c && !error && (
         <div className="conn-card">
@@ -571,6 +575,7 @@ function ConnectionsSection() {
           <p className="hint">Status only. PR and issue features come later.</p>
         </div>
       )}
+      </div>
     </Section>
   );
 }
