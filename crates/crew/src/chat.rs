@@ -573,6 +573,11 @@ impl ChatManager {
         append_line(&self.dir(chat_id)?, msg)
     }
 
+    /// Every chat of every project.
+    pub fn all(&self) -> Vec<ChatMeta> {
+        self.index.lock().values().cloned().collect()
+    }
+
     pub fn list(&self, project_id: &str) -> Vec<ChatMeta> {
         let mut chats: Vec<ChatMeta> = self.index.lock().values().filter(|m| m.project_id == project_id).cloned().collect();
         chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.created_at.cmp(&a.created_at)));

@@ -26,6 +26,7 @@ use crate::library::{self, AgentInput, DefKind};
 use crate::paths::web_dist;
 use crate::projects;
 use crate::settings;
+use crate::usage;
 use crate::types::{Layer, Project};
 
 /// Native features only the desktop app can provide (folder picker, opening links).
@@ -122,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/reset", post(reset_settings))
         .route("/settings/modes", get(get_modes))
+        .route("/usage", get(get_usage))
         .route("/connections", get(get_connections))
         .route("/connections/claude/test", post(test_claude_connection))
         .route("/library", get(get_library))
@@ -419,6 +421,12 @@ async fn reset_settings() -> ApiResult {
 
 async fn get_modes() -> ApiResult {
     Ok(Json(library::mode_preview()))
+}
+
+/// Spend so far, from the cost already recorded on runs and chats. Makes no model call.
+async fn get_usage(State(s): State<AppState>) -> ApiResult {
+    let runs = s.engine.store.list(None);
+    to_json(usage::aggregate(&runs, &s.chats.all(), chrono::Utc::now(), usage::local_day_start(chrono::Utc::now())))
 }
 
 /// Connection routes always answer 200: problems are part of the payload.

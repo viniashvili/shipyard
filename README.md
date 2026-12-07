@@ -258,7 +258,7 @@ cargo clippy --workspace && npm run typecheck
 ```
 
 `ORCH_HOME` relocates all data (useful for testing). `PORT` changes the port.
-`ORCH_MAX_AGENTS` (default 6) caps concurrent agents across all runs.
+The most agents running at once across all runs is a Settings option (Workspace → Performance, 1–16, default 6). `ORCH_MAX_AGENTS`, when set, overrides it.
 
 ## Code map
 

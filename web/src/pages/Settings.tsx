@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Loader2, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Zap } from 'lucide-react';
 import {
-  fetchConnections, fetchModes, fetchSettings, saveSettings, testClaude, useFetch,
-  type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type ModePreview, type Settings, type SkippableStage,
+  fetchConnections, fetchSettings, fetchUsage, saveSettings, testClaude, useFetch,
+  type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings, type SkippableStage, type Usage, type UsagePeriod, type UsageRow,
 } from '../api.ts';
-import { RadioSeg, Swatches, toast } from '../components.tsx';
+import { Link, RadioSeg, Swatches, toast } from '../components.tsx';
 import { MODELS, modelLabel } from '../models.ts';
 import { applyAppearance, normalizeAppearance, ACCENTS } from '../appearance.ts';
 import { useUi } from '../ui.tsx';
@@ -93,11 +93,28 @@ function Skeletons() {
   );
 }
 
-export function SettingsPage() {
+export const GROUPS = [
+  { id: 'general', label: 'General', hint: 'Appearance and how the app behaves' },
+  { id: 'workspace', label: 'Workspace', hint: 'Agents, workflows, runs and models' },
+  { id: 'connections', label: 'Connections', hint: 'Claude and GitHub status' },
+  { id: 'usage', label: 'Usage', hint: 'Spend and credits' },
+] as const;
+type GroupId = (typeof GROUPS)[number]['id'];
+const isGroup = (x: unknown): x is GroupId => GROUPS.some((g) => g.id === x);
+
+/** /settings/<group> or /settings#<group>; anything else opens General. */
+function groupFromUrl(param?: string): GroupId {
+  if (isGroup(param)) return param;
+  const hash = location.hash.replace(/^#/, '');
+  return isGroup(hash) ? hash : 'general';
+}
+
+export function SettingsPage({ group: param }: { group?: string }) {
   const ui = useUi();
   const [loadError, setLoadError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const settings = ui.settings;
+  const group = groupFromUrl(param);
 
   const retry = async () => {
     setBusy(true);
@@ -114,8 +131,8 @@ export function SettingsPage() {
       </div>
     ) : (
       <>
-        <div className="note bad" role="alert">
-          <div>Settings aren't available yet.</div>
+        <div className="note info" role="status">
+          <div>Settings aren't loaded yet.</div>
           <div className="row"><button className="btn small" onClick={retry} disabled={busy}>Retry</button></div>
         </div>
         <Skeletons />
@@ -124,9 +141,10 @@ export function SettingsPage() {
   } else {
     body = (
       <>
-        <WorkspaceDefaults settings={settings} />
-        <AppearanceSection settings={settings} />
-        <ConnectionsSection />
+        {group === 'general' && <><AppearanceSection settings={settings} /><BehaviourSection settings={settings} /></>}
+        {group === 'workspace' && <WorkspaceGroup settings={settings} />}
+        {group === 'connections' && <ConnectionsSection />}
+        {group === 'usage' && <UsageSection />}
       </>
     );
   }
@@ -135,13 +153,23 @@ export function SettingsPage() {
     <>
       <Topbar icon={<SettingsIcon size={16} />} title="Settings" />
       <div className="scroll">
-        <div className="page settings-page">{body}</div>
+        <div className="page settings-page">
+          <nav className="settings-nav" aria-label="Settings groups">
+            {GROUPS.map((g) => (
+              <Link key={g.id} to={`/settings/${g.id}`} className={`settings-tab ${g.id === group ? 'active' : ''}`}
+                aria-current={g.id === group ? 'page' : undefined} title={g.hint}>
+                {g.label}
+              </Link>
+            ))}
+          </nav>
+          <div className="settings-body stack" id={group}>{body}</div>
+        </div>
       </div>
     </>
   );
 }
 
-// ---------------------------------------------------------------- workspace defaults
+// ---------------------------------------------------------------- workspace
 
 const MODES: { value: LibraryMode; title: string; text: string }[] = [
   { value: 'empty', title: 'None', text: 'Lead agent only. No built-in workflows.' },
@@ -149,73 +177,39 @@ const MODES: { value: LibraryMode; title: string; text: string }[] = [
   { value: 'full', title: 'Full build', text: 'Every built-in agent and workflow.' },
 ];
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const modeTitle = (m: LibraryMode) => MODES.find((x) => x.value === m)?.title ?? m;
 
-function WorkspaceDefaults({ settings }: { settings: Settings }) {
-  const id = useId();
-  const sv = useSectionSave();
+function WorkspaceGroup({ settings }: { settings: Settings }) {
   const modes = useFetch<ModePreview>('/settings/modes');
   const lib = useFetch<Library>('/library', [settings.libraryMode]);
+  return (
+    <>
+      <LibrarySection settings={settings} modes={modes} />
+      <RunsSection settings={settings} lib={lib} />
+      <ModelsSection settings={settings} lib={lib} />
+    </>
+  );
+}
+
+type LibraryQuery = ReturnType<typeof useFetch<Library>>;
+
+function LibrarySection({ settings, modes }: { settings: Settings; modes: ReturnType<typeof useFetch<ModePreview>> }) {
+  const id = useId();
+  const sv = useSectionSave();
   const [pendingMode, setPendingMode] = useState<LibraryMode>();
-  const [pendingWf, setPendingWf] = useState<string>();
-  const [pendingModels, setPendingModels] = useState<Record<string, string>>();
-  const [pendingSkip, setPendingSkip] = useState<SkippableStage[]>();
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const latestModels = useRef(settings.models);
-  latestModels.current = pendingModels ?? settings.models;
-
   const mode = pendingMode ?? settings.libraryMode;
-  const wf = pendingWf ?? settings.defaultWorkflow;
-  const models = pendingModels ?? settings.models;
-  const skip = pendingSkip ?? settings.skipStages;
-
-  const agents = lib.data?.agents ?? [];
-  const workflows = lib.data?.workflows ?? [];
-  const agentNames = new Set(agents.map((a) => a.name));
-  const wfNames = new Set(workflows.map((w) => w.name));
 
   const chooseMode = async (m: LibraryMode) => {
     if (m === mode) return;
     setPendingMode(m);
-    const r = await sv.save({ libraryMode: m }, { revert: () => setPendingMode(undefined) });
-    if (r) lib.reload();
+    await sv.save({ libraryMode: m }, { revert: () => setPendingMode(undefined) });
     setPendingMode(undefined);
   };
-  const chooseWf = async (w: string) => {
-    setPendingWf(w);
-    await sv.save({ defaultWorkflow: w }, { revert: () => setPendingWf(undefined) });
-    setPendingWf(undefined);
-  };
-  const saveModels = (next: Record<string, string>) => {
-    setPendingModels(next);
-    latestModels.current = next;
-    // Serialized: each save sends the latest local map, so a fast second change can't be overwritten.
-    queue.current = queue.current.then(async () => {
-      const r = await sv.save({ models: latestModels.current }, { revert: () => { latestModels.current = settings.models; setPendingModels(undefined); } });
-      if (r && latestModels.current === next) setPendingModels(undefined);
-    });
-  };
-  const setModel = (agent: string, value: string) => {
-    const next = { ...latestModels.current };
-    if (value) next[agent] = value; else delete next[agent];
-    saveModels(next);
-  };
-  const cheap = () => saveModels({ ...latestModels.current, ...Object.fromEntries(agents.map((a) => [a.name, 'haiku'])) });
-  const toggleSkip = async (stage: SkippableStage, on: boolean) => {
-    const next = (['design', 'review'] as SkippableStage[]).filter((s) => (s === stage ? on : skip.includes(s)));
-    setPendingSkip(next);
-    await sv.save({ skipStages: next }, { revert: () => setPendingSkip(undefined) });
-    setPendingSkip(undefined);
-  };
-
-  const hiddenWf = wf !== 'auto' && lib.data && !wfNames.has(wf) ? wf : undefined;
-  const hiddenModels = lib.data ? Object.keys(models).filter((k) => !agentNames.has(k)) : [];
-  const modeTitle = MODES.find((m) => m.value === mode)?.title ?? mode;
-  const allCheap = agents.length > 0 && agents.every((a) => models[a.name] === 'haiku');
 
   return (
-    <Section id={`${id}-ws`} title="Workspace defaults" intro="Choose what's available and how new runs start." status={<SaveStatus s={sv} />}>
+    <Section id={`${id}-lib`} title="Built-in agents and workflows" intro="Choose which built-in definitions are available. Nothing is deleted, and your own agents and workflows are always shown." status={<SaveStatus s={sv} />}>
       <fieldset className="settings-fs stack" disabled={!!pendingMode}>
-        <legend><h3>Built-in agents and workflows</h3></legend>
+        <legend className="sr-only">Library mode</legend>
         {modes.error && (
           <div className="note bad" role="alert">
             Couldn't load mode details: {modes.error} <button className="btn small" onClick={modes.reload}>Retry</button>
@@ -243,22 +237,53 @@ function WorkspaceDefaults({ settings }: { settings: Settings }) {
             );
           })}
         </div>
-        <p className="hint">Nothing is deleted. Your own agents and workflows are always shown.</p>
       </fieldset>
+    </Section>
+  );
+}
 
-      {(hiddenWf || hiddenModels.length > 0) && (
-        <div className="note warn stack" role="status">
-          {hiddenWf && <div>Your default workflow “{hiddenWf}” isn't available in {modeTitle} mode. New runs use Auto-triage until you switch back or pick another.</div>}
-          {hiddenModels.length > 0 && <div>Model settings for {hiddenModels.join(', ')} are saved but unused in {modeTitle} mode.</div>}
+function RunsSection({ settings, lib }: { settings: Settings; lib: LibraryQuery }) {
+  const id = useId();
+  const sv = useSectionSave();
+  const [pendingWf, setPendingWf] = useState<string>();
+  const [pendingSkip, setPendingSkip] = useState<SkippableStage[]>();
+  const [pendingMax, setPendingMax] = useState<number>();
+  const wf = pendingWf ?? settings.defaultWorkflow;
+  const skip = pendingSkip ?? settings.skipStages;
+  const max = pendingMax ?? settings.maxParallelRuns;
+  const workflows = lib.data?.workflows ?? [];
+  const wfNames = new Set(workflows.map((w) => w.name));
+  const hiddenWf = wf !== 'auto' && lib.data && !wfNames.has(wf) ? wf : undefined;
+
+  const chooseWf = async (w: string) => {
+    setPendingWf(w);
+    await sv.save({ defaultWorkflow: w }, { revert: () => setPendingWf(undefined) });
+    setPendingWf(undefined);
+  };
+  const toggleSkip = async (stage: SkippableStage, on: boolean) => {
+    const next = (['design', 'review'] as SkippableStage[]).filter((s) => (s === stage ? on : skip.includes(s)));
+    setPendingSkip(next);
+    await sv.save({ skipStages: next }, { revert: () => setPendingSkip(undefined) });
+    setPendingSkip(undefined);
+  };
+  const chooseMax = async (n: number) => {
+    setPendingMax(n);
+    await sv.save({ maxParallelRuns: n }, { revert: () => setPendingMax(undefined) });
+    setPendingMax(undefined);
+  };
+
+  return (
+    <Section id={`${id}-runs`} title="New runs" intro="How new runs start when the task or project doesn't say otherwise." status={<SaveStatus s={sv} />}>
+      {hiddenWf && (
+        <div className="note warn" role="status">
+          Your default workflow “{hiddenWf}” isn't available in {modeTitle(settings.libraryMode)} mode. New runs use Auto-triage until you switch back or pick another.
         </div>
       )}
-
       {lib.error && (
         <div className="note bad" role="alert">
           Couldn't load agents and workflows: {lib.error} <button className="btn small" onClick={lib.reload}>Retry</button>
         </div>
       )}
-
       <div className="settings-row">
         <label htmlFor={`${id}-wf`}>Default workflow</label>
         <select id={`${id}-wf`} value={wf} onChange={(e) => chooseWf(e.target.value)}>
@@ -266,33 +291,12 @@ function WorkspaceDefaults({ settings }: { settings: Settings }) {
           {workflows.map((w) => <option key={w.name} value={w.name}>{w.name}</option>)}
           {wf !== 'auto' && !wfNames.has(wf) && <option value={wf}>{wf} (unavailable)</option>}
         </select>
+        <label htmlFor={`${id}-max`}>Parallel agents</label>
+        <select id={`${id}-max`} value={max} onChange={(e) => chooseMax(Number(e.target.value))}>
+          {Array.from({ length: 16 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
       </div>
-      <p className="hint">Used for new runs when the task or project doesn't choose one.</p>
-
-      <div className="stack">
-        <div className="row">
-          <h3 style={{ flex: 1 }}>Default model per role</h3>
-          <button type="button" className="btn small" onClick={cheap} disabled={!agents.length || allCheap}><Zap size={13} /> Use cheap models</button>
-        </div>
-        <p className="hint">Applies when neither the run nor the project sets a model. “Use cheap models” sets every role below to Haiku.</p>
-        {lib.data && !agents.length && <p className="hint">No agents available.</p>}
-        {agents.map((a) => {
-          const cur = models[a.name] ?? '';
-          const known = !cur || MODELS.some((m) => m.id === cur) || ['opus', 'sonnet', 'haiku'].includes(cur);
-          return (
-            <div key={a.name} className="model-row">
-              <label htmlFor={`${id}-m-${a.name}`}>{a.name}</label>
-              <select id={`${id}-m-${a.name}`} value={cur} onChange={(e) => setModel(a.name, e.target.value)}>
-                <option value="">Agent default</option>
-                <option value="haiku">Haiku (cheap)</option>
-                {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                {!known && <option value={cur}>{modelLabel(cur)}</option>}
-              </select>
-            </div>
-          );
-        })}
-      </div>
-
+      <p className="hint">The most agents that run at once across all runs. Others wait their turn. Applies to the next agent that starts.</p>
       <div className="stack">
         <h3>Optional stages</h3>
         {(['design', 'review'] as SkippableStage[]).map((st) => (
@@ -308,6 +312,196 @@ function WorkspaceDefaults({ settings }: { settings: Settings }) {
         ))}
       </div>
     </Section>
+  );
+}
+
+function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuery }) {
+  const id = useId();
+  const sv = useSectionSave();
+  const [pendingModels, setPendingModels] = useState<Record<string, string>>();
+  const [pendingDefault, setPendingDefault] = useState<string>();
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const latestModels = useRef(settings.models);
+  latestModels.current = pendingModels ?? settings.models;
+  const models = pendingModels ?? settings.models;
+  const fallback = pendingDefault ?? settings.defaultModel ?? '';
+
+  const agents = lib.data?.agents ?? [];
+  const agentNames = new Set(agents.map((a) => a.name));
+  const hiddenModels = lib.data ? Object.keys(models).filter((k) => !agentNames.has(k)) : [];
+  const allCheap = agents.length > 0 && agents.every((a) => models[a.name] === 'haiku');
+
+  const saveModels = (next: Record<string, string>) => {
+    setPendingModels(next);
+    latestModels.current = next;
+    // Serialized: each save sends the latest local map, so a fast second change can't be overwritten.
+    queue.current = queue.current.then(async () => {
+      const r = await sv.save({ models: latestModels.current }, { revert: () => { latestModels.current = settings.models; setPendingModels(undefined); } });
+      if (r && latestModels.current === next) setPendingModels(undefined);
+    });
+  };
+  const setModel = (agent: string, value: string) => {
+    const next = { ...latestModels.current };
+    if (value) next[agent] = value; else delete next[agent];
+    saveModels(next);
+  };
+  const cheap = () => saveModels({ ...latestModels.current, ...Object.fromEntries(agents.map((a) => [a.name, 'haiku'])) });
+  const chooseFallback = async (m: string) => {
+    setPendingDefault(m);
+    await sv.save({ defaultModel: m || null }, { revert: () => setPendingDefault(undefined) });
+    setPendingDefault(undefined);
+  };
+
+  const options = (cur: string) => {
+    const known = !cur || MODELS.some((m) => m.id === cur) || ['opus', 'sonnet', 'haiku'].includes(cur);
+    return (
+      <>
+        <option value="haiku">Haiku (cheap)</option>
+        {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+        {!known && <option value={cur}>{modelLabel(cur)}</option>}
+      </>
+    );
+  };
+
+  return (
+    <Section id={`${id}-models`} title="Models" intro="Applies when neither the run nor the project sets a model." status={<SaveStatus s={sv} />}>
+      {hiddenModels.length > 0 && (
+        <div className="note warn" role="status">
+          Model settings for {hiddenModels.join(', ')} are saved but unused in {modeTitle(settings.libraryMode)} mode.
+        </div>
+      )}
+      <div className="model-row">
+        <label htmlFor={`${id}-fb`}>Fallback model</label>
+        <select id={`${id}-fb`} value={fallback} onChange={(e) => chooseFallback(e.target.value)}>
+          <option value="">Sonnet (built-in)</option>
+          {options(fallback)}
+        </select>
+      </div>
+      <p className="hint">Used by agents that have no model of their own and none set below.</p>
+      <div className="row">
+        <h3 style={{ flex: 1 }}>Model per role</h3>
+        <button type="button" className="btn small" onClick={cheap} disabled={!agents.length || allCheap}><Zap size={13} /> Use cheap models</button>
+      </div>
+      {lib.data && !agents.length && <p className="hint">No agents available.</p>}
+      {agents.map((a) => {
+        const cur = models[a.name] ?? '';
+        return (
+          <div key={a.name} className="model-row">
+            <label htmlFor={`${id}-m-${a.name}`}>{a.name}</label>
+            <select id={`${id}-m-${a.name}`} value={cur} onChange={(e) => setModel(a.name, e.target.value)}>
+              <option value="">Agent default</option>
+              {options(cur)}
+            </select>
+          </div>
+        );
+      })}
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------- behaviour
+
+const LANDING: { value: LandingPage; label: string }[] = [
+  { value: 'runs', label: 'Runs' },
+  { value: 'chat', label: 'Chat' },
+  { value: 'last', label: 'Last visited page' },
+];
+
+function BehaviourSection({ settings }: { settings: Settings }) {
+  const id = useId();
+  const sv = useSectionSave();
+  const [pending, setPending] = useState<Partial<Settings>>({});
+  const cur = { ...settings, ...pending };
+  const change = async (patch: Partial<Settings>) => {
+    setPending((p) => ({ ...p, ...patch }));
+    const clear = () => setPending((p) => { const q = { ...p } as Record<string, unknown>; Object.keys(patch).forEach((k) => delete q[k]); return q as Partial<Settings>; });
+    const r = await sv.save(patch, { revert: clear });
+    if (r) clear();
+  };
+  return (
+    <Section id={`${id}-bh`} title="Behaviour" intro="What the app does when it opens, and when to double-check you." status={<SaveStatus s={sv} />}>
+      <div className="settings-row">
+        <label htmlFor={`${id}-land`}>Open on</label>
+        <select id={`${id}-land`} value={cur.landingPage} onChange={(e) => change({ landingPage: e.target.value as LandingPage })}>
+          {LANDING.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
+        </select>
+      </div>
+      <p className="hint">Where the app starts when you open it. Chat opens the chat of your most recently active project.</p>
+      <label className="row switch-row">
+        <input type="checkbox" role="switch" checked={cur.confirmDestructive} onChange={(e) => change({ confirmDestructive: e.target.checked })} />
+        <span className="stack" style={{ gap: 2 }}>
+          <span>Confirm before deleting or stopping a run</span>
+          <span className="hint">Ask first when a run is deleted or all its agents are stopped.</span>
+        </span>
+      </label>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------- usage
+
+/** USD with 2 decimals, or 4 for sub-dollar amounts so small spends don't read as $0.00. */
+export function usd(n: number): string {
+  return `$${n.toFixed(n > 0 && n < 1 ? 4 : 2)}`;
+}
+
+function UsageSection() {
+  const id = useId();
+  const q = useFetch<Usage>('/usage');
+  const u = q.data;
+  const empty = u && u.allTime.calls === 0;
+  return (
+    <Section id={`${id}-us`} title="Usage and credits" intro="Spend so far, added up from the cost recorded on your runs and chats."
+      status={<button type="button" className="icon-btn" aria-label="Refresh usage" title="Refresh" onClick={q.reload}><RefreshCw size={14} /></button>}>
+      {q.error && (
+        <div className="note bad" role="alert">
+          <div>Couldn't load usage: {q.error}</div>
+          <div className="row"><button className="btn small" onClick={q.reload}>Retry</button></div>
+        </div>
+      )}
+      {!u && !q.error && <div className="stack" aria-busy="true" aria-label="Loading usage"><div className="skeleton" /><div className="skeleton" /></div>}
+      {u && (
+        <>
+          <div className="usage-grid">
+            <UsageCard title="Today" p={u.today} />
+            <UsageCard title="Last 7 days" p={u.last7Days} />
+            <UsageCard title="All time" p={u.allTime} />
+          </div>
+          {empty && <p className="hint">No spend yet. Costs show up here after your first run or chat.</p>}
+          {!empty && (
+            <div className="usage-tables">
+              <UsageTable title="By agent" rows={u.byAgent} />
+              <UsageTable title="By model" rows={u.byModel} />
+            </div>
+          )}
+          <div className="note info" role="note">
+            <b>Credits remaining:</b> unavailable. {u.creditsNote}
+          </div>
+        </>
+      )}
+    </Section>
+  );
+}
+
+function UsageCard({ title, p }: { title: string; p: UsagePeriod }) {
+  return (
+    <div className="conn-card usage-card">
+      <span className="hint">{title}</span>
+      <b className="usage-cost">{usd(p.costUsd)}</b>
+      <span className="hint">{plural(p.runs, 'run')} · {plural(p.calls, 'call')}</span>
+    </div>
+  );
+}
+
+function UsageTable({ title, rows }: { title: string; rows: UsageRow[] }) {
+  return (
+    <table className="usage-table">
+      <caption>{title}</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Calls</th><th scope="col">Cost</th></tr></thead>
+      <tbody>
+        {rows.map((r) => <tr key={r.name}><td>{r.name}</td><td>{r.calls}</td><td>{usd(r.costUsd)}</td></tr>)}
+      </tbody>
+    </table>
   );
 }
 
@@ -398,7 +592,7 @@ function ConnectionsSection() {
   const c = data?.claude;
   const g = data?.github;
   return (
-    <Section id={`${id}-cn`} title="Connections" intro="Check that Shipyard can reach Claude and GitHub."
+    <Section id={`${id}-cn`} title="Claude and GitHub" intro="Check that Shipyard can reach Claude and GitHub. Status only: keys and tokens are never shown or stored here."
       status={<button type="button" className="icon-btn" aria-label="Refresh status" title="Refresh" onClick={load} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /></button>}>
       {error && (
         <div className="note bad" role="alert">

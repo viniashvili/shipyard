@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type MouseEvent, type RefObject } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type MouseEvent, type RefObject } from 'react';
 import { marked } from 'marked';
 import { Check, X } from 'lucide-react';
+import { UiContext } from './ui.tsx';
 import { api, navigate, type LogEvent, type Run } from './api.ts';
 
 export function Link({ to, children, className, title, 'aria-current': ariaCurrent }: { to: string; children: ReactNode; className?: string; title?: string; 'aria-current'?: 'page' }) {
@@ -46,15 +47,19 @@ export function ErrorNote({ error }: { error?: string }) {
 
 /** Button that runs an async action, shows progress and surfaces the error. */
 export function Action({
-  onRun, children, kind = 'secondary', confirm, disabled, small,
+  onRun, children, kind = 'secondary', confirm, destructive, disabled, small,
 }: {
   onRun: () => Promise<unknown>;
   children: ReactNode;
   kind?: 'primary' | 'secondary' | 'danger' | 'ghost';
   confirm?: string;
+  /** A delete or cancel that the "Confirm before destructive actions" setting can switch off. */
+  destructive?: boolean;
   disabled?: boolean;
   small?: boolean;
 }) {
+  const ui = useContext(UiContext);
+  const ask = confirm && (!destructive || ui?.settings?.confirmDestructive !== false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
   const cls = { primary: 'light', secondary: '', danger: 'danger', ghost: 'ghost' }[kind];
@@ -64,7 +69,7 @@ export function Action({
         className={`btn ${cls} ${small ? 'small' : ''}`}
         disabled={busy || disabled}
         onClick={async () => {
-          if (confirm && !window.confirm(confirm)) return;
+          if (ask && !window.confirm(confirm)) return;
           setBusy(true);
           setErr(undefined);
           try {

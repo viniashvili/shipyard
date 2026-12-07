@@ -95,10 +95,50 @@ struct InvokeOpts {
     env: Vec<(String, String)>,
 }
 
+/// Caps agents across all runs. The limit is read on every wait, so changing the setting applies
+/// to the next agent without a restart. `ORCH_MAX_AGENTS`, when set, overrides the setting.
+#[derive(Default)]
+pub(crate) struct GlobalSlots {
+    running: Mutex<usize>,
+    freed: tokio::sync::Notify,
+}
+
+pub(crate) struct GlobalPermit(Arc<GlobalSlots>);
+
+impl Drop for GlobalPermit {
+    fn drop(&mut self) {
+        *self.0.running.lock() -= 1;
+        self.0.freed.notify_waiters();
+    }
+}
+
+impl GlobalSlots {
+    fn limit() -> usize {
+        std::env::var("ORCH_MAX_AGENTS").ok().and_then(|v| v.parse().ok()).unwrap_or(settings::current().max_parallel_runs as usize).max(1)
+    }
+
+    async fn acquire(self: Arc<Self>) -> GlobalPermit {
+        loop {
+            let freed = self.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            {
+                let mut n = self.running.lock();
+                if *n < Self::limit() {
+                    *n += 1;
+                    return GlobalPermit(self.clone());
+                }
+            }
+            // Wake now and then too, so a raised limit is noticed while agents are still running.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), freed).await;
+        }
+    }
+}
+
 pub struct Engine {
     pub store: Arc<Store>,
     /// Caps agents across all runs on this machine.
-    global_slots: Arc<Semaphore>,
+    global_slots: Arc<GlobalSlots>,
     active: Mutex<HashSet<String>>,
     tokens: Mutex<HashMap<String, CancellationToken>>,
     /// Why a run must stop (user cancel, budget). Checked before every agent starts.
@@ -120,10 +160,9 @@ fn summary_of(structured: &Option<Value>) -> Option<String> {
 
 impl Engine {
     pub fn new(store: Arc<Store>) -> Arc<Self> {
-        let max: usize = std::env::var("ORCH_MAX_AGENTS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
         Arc::new(Self {
             store,
-            global_slots: Arc::new(Semaphore::new(max.max(1))),
+            global_slots: Arc::new(GlobalSlots::default()),
             active: Mutex::new(HashSet::new()),
             tokens: Mutex::new(HashMap::new()),
             stop_reason: Mutex::new(HashMap::new()),
@@ -688,7 +727,7 @@ impl Engine {
         let candidates: Vec<&WorkflowDef> = match pick_candidates(&ctx.workflows, &project_agents, &requested).map_err(StopRun)? {
             Pick::Candidates(c) => c,
             Pick::Generalist { reason } => {
-                let model = ctx.agents.get(GENERALIST).and_then(|a| a.model.clone()).unwrap_or_else(|| "sonnet".into());
+                let model = ctx.agents.get(GENERALIST).and_then(|a| a.model.clone()).unwrap_or_else(|| settings::current().default_model.unwrap_or_else(|| "sonnet".into()));
                 self.info(
                     &ctx.run_id,
                     format!("No runnable workflow is enabled for this project ({reason}), so this task runs with the default generalist: one build step on {model}."),
@@ -1537,11 +1576,11 @@ impl Engine {
             return Err(StopRun(msg).into());
         }
         let run_override = ctx.run.lock().model_override.clone();
-        let model = resolve_model(run_override.as_deref(), ctx.config.models.as_ref(), &ctx.settings.models, &agent.name, agent.model.as_deref());
+        let model = resolve_model(run_override.as_deref(), ctx.config.models.as_ref(), &ctx.settings.models, &agent.name, agent.model.as_deref(), ctx.settings.default_model.as_deref());
         let claude_effort = effective_effort(&model, agent.effort.as_deref());
 
         let run_permit = ctx.slots.clone().acquire_owned().await?;
-        let global_permit = self.global_slots.clone().acquire_owned().await?;
+        let global_permit = self.global_slots.clone().acquire().await;
         let cancel = ctx.token.child_token();
         if self.stop_reason.lock().contains_key(&ctx.run_id) {
             cancel.cancel();

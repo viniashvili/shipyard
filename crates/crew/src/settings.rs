@@ -80,6 +80,26 @@ pub enum FontSize {
     Large,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Landing {
+    #[default]
+    Runs,
+    Chat,
+    Last,
+}
+
+pub const MAX_PARALLEL_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
+pub const DEFAULT_MAX_PARALLEL: u32 = 6;
+
+fn default_max_parallel() -> u32 {
+    DEFAULT_MAX_PARALLEL
+}
+
+fn yes() -> bool {
+    true
+}
+
 pub const ACCENTS: [&str; 5] = ["blue", "violet", "green", "orange", "rose"];
 /// Optional workflow stages a user may skip by default.
 pub const SKIPPABLE_STAGES: [&str; 2] = ["design", "review"];
@@ -109,6 +129,17 @@ pub struct Settings {
     pub font_size: FontSize,
     #[serde(default)]
     pub reduced_motion: bool,
+    /// Model for agents with no model anywhere else (run, project, settings, agent definition).
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Most agents running at once across all runs (1-16).
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel_runs: u32,
+    /// Ask before deleting or cancelling a run.
+    #[serde(default = "yes")]
+    pub confirm_destructive: bool,
+    #[serde(default)]
+    pub landing_page: Landing,
 }
 
 impl Settings {
@@ -124,6 +155,10 @@ impl Settings {
             density: Density::default(),
             font_size: FontSize::default(),
             reduced_motion: false,
+            default_model: None,
+            max_parallel_runs: DEFAULT_MAX_PARALLEL,
+            confirm_destructive: true,
+            landing_page: Landing::default(),
         }
     }
 }
@@ -159,7 +194,7 @@ pub fn resolve_in(home: &Path) -> Settings {
 
 /// Validate a partial JSON body and return the merged settings. Writes nothing.
 pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 14] = [
         "libraryMode",
         "onboardingCompleted",
         "defaultWorkflow",
@@ -170,6 +205,10 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         "density",
         "fontSize",
         "reducedMotion",
+        "defaultModel",
+        "maxParallelRuns",
+        "confirmDestructive",
+        "landingPage",
     ];
     let bad = |msg: &str| coded("BAD_REQUEST", msg);
     let obj = patch
@@ -233,10 +272,32 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
     if let Some(v) = obj.get("reducedMotion") {
         out.reduced_motion = v.as_bool().ok_or_else(|| bad("reducedMotion must be true or false"))?;
     }
+    if let Some(v) = obj.get("defaultModel") {
+        let msg = "defaultModel must be a model name, or null to clear it";
+        out.default_model = match v {
+            Value::Null => None,
+            Value::String(m) if !m.trim().is_empty() => Some(m.trim().to_string()),
+            _ => return Err(bad(msg)),
+        };
+    }
+    if let Some(v) = obj.get("maxParallelRuns") {
+        let n = v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| MAX_PARALLEL_RANGE.contains(n));
+        out.max_parallel_runs = n.ok_or_else(|| bad("maxParallelRuns must be a whole number from 1 to 16"))?;
+    }
+    if let Some(v) = obj.get("confirmDestructive") {
+        out.confirm_destructive = v.as_bool().ok_or_else(|| bad("confirmDestructive must be true or false"))?;
+    }
+    if let Some(v) = obj.get("landingPage") {
+        out.landing_page = en(v, "landingPage must be one of runs, chat, last")?;
+    }
     Ok(out)
 }
 
+/// Serializes read-merge-write so two overlapping saves can't lose one patch.
+static WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 pub fn update_in(home: &Path, patch: &Value) -> Result<Settings> {
+    let _g = WRITE_LOCK.lock();
     let next = apply_patch(resolve_in(home), patch)?;
     write_json(&settings_file(home), &next)?;
     Ok(next)
@@ -244,6 +305,7 @@ pub fn update_in(home: &Path, patch: &Value) -> Result<Settings> {
 
 /// Back to the default mode; onboarding status is left as it is.
 pub fn reset_in(home: &Path) -> Result<Settings> {
+    let _g = WRITE_LOCK.lock();
     let next = Settings { library_mode: LibraryMode::default(), ..resolve_in(home) };
     write_json(&settings_file(home), &next)?;
     Ok(next)
@@ -339,7 +401,7 @@ mod tests {
         Settings::new(LibraryMode::Full, true)
     }
 
-    const NOTHING: &str = "nothing to update: send one or more of libraryMode, onboardingCompleted, defaultWorkflow, models, skipStages, theme, accent, density, fontSize, reducedMotion";
+    const NOTHING: &str = "nothing to update: send one or more of libraryMode, onboardingCompleted, defaultWorkflow, models, skipStages, theme, accent, density, fontSize, reducedMotion, defaultModel, maxParallelRuns, confirmDestructive, landingPage";
 
     #[test]
     fn fresh_home_is_starter_and_only_settings_json_is_written() {
@@ -352,7 +414,8 @@ mod tests {
         assert_eq!(
             json,
             json!({"libraryMode": "starter", "onboardingCompleted": false, "defaultWorkflow": "auto", "models": {}, "skipStages": [],
-                   "theme": "system", "accent": "blue", "density": "comfortable", "fontSize": "medium", "reducedMotion": false})
+                   "theme": "system", "accent": "blue", "density": "comfortable", "fontSize": "medium", "reducedMotion": false,
+                   "defaultModel": null, "maxParallelRuns": 6, "confirmDestructive": true, "landingPage": "runs"})
         );
         let _ = fs::remove_dir_all(&h);
     }
@@ -588,6 +651,52 @@ mod tests {
         let r = reset_in(&h).unwrap();
         assert_eq!(r.library_mode, LibraryMode::Starter);
         assert_eq!(Settings { library_mode: LibraryMode::Full, ..r }, s);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn practical_settings_default_validate_and_persist() {
+        let h = home("practical");
+        // An old file with only the original keys loads with defaults and is not rewritten.
+        let old = "{\"libraryMode\":\"full\",\"onboardingCompleted\":true}";
+        fs::write(settings_file(&h), old).unwrap();
+        let s = resolve_in(&h);
+        assert_eq!((s.default_model.clone(), s.max_parallel_runs, s.confirm_destructive, s.landing_page), (None, 6, true, Landing::Runs));
+        assert_eq!(fs::read_to_string(settings_file(&h)).unwrap(), old);
+
+        let s = update_in(&h, &json!({"defaultModel": " haiku ", "maxParallelRuns": 16, "confirmDestructive": false, "landingPage": "last"})).unwrap();
+        assert_eq!(resolve_in(&h), s);
+        assert_eq!((s.default_model.as_deref(), s.max_parallel_runs, s.confirm_destructive, s.landing_page), (Some("haiku"), 16, false, Landing::Last));
+        assert_eq!(update_in(&h, &json!({"defaultModel": null})).unwrap().default_model, None);
+
+        let before = fs::read(settings_file(&h)).unwrap();
+        for b in [
+            json!({"defaultModel": ""}), json!({"defaultModel": 3}),
+            json!({"maxParallelRuns": 0}), json!({"maxParallelRuns": 17}), json!({"maxParallelRuns": 2.5}), json!({"maxParallelRuns": "4"}), json!({"maxParallelRuns": -1}),
+            json!({"confirmDestructive": "no"}), json!({"landingPage": "home"}), json!({"landingPage": 1}),
+        ] {
+            assert!(bad_request(update_in(&h, &b)), "{b}");
+            assert_eq!(fs::read(settings_file(&h)).unwrap(), before, "{b}");
+        }
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn concurrent_updates_do_not_lose_patches() {
+        let h = home("concurrent");
+        resolve_in(&h);
+        let handles: Vec<_> = (1..=8u32)
+            .map(|n| {
+                let h = h.clone();
+                std::thread::spawn(move || {
+                    let patch = if n % 2 == 0 { json!({"maxParallelRuns": n}) } else { json!({"models": {format!("a{n}"): "haiku"}}) };
+                    update_in(&h, &patch).unwrap();
+                })
+            })
+            .collect();
+        handles.into_iter().for_each(|t| t.join().unwrap());
+        let s = resolve_in(&h);
+        assert!((2..=8).contains(&s.max_parallel_runs));
         let _ = fs::remove_dir_all(&h);
     }
 

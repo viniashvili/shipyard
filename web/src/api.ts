@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef, ModePreview, Connections, ClaudeTest } from './types.ts';
+import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef, ModePreview, Connections, ClaudeTest, Usage, UsagePeriod, UsageRow, LandingPage } from './types.ts';
 
-export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef, ModePreview, Connections, ClaudeTest };
+export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef, ModePreview, Connections, ClaudeTest, Usage, UsagePeriod, UsageRow, LandingPage };
 export type { LibraryMode, Theme, Accent, Density, FontSize, SkippableStage, AuthMethod } from './types.ts';
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
@@ -22,6 +22,7 @@ export const fetchCatalog = (projectId: string, kind: DefKind) =>
 export const fetchSettings = () => api<Settings>('GET', '/settings');
 export const saveSettings = (patch: Partial<Settings>) => api<Settings>('PUT', '/settings', patch);
 export const fetchModes = () => api<ModePreview>('GET', '/settings/modes');
+export const fetchUsage = () => api<Usage>('GET', '/usage');
 export const fetchConnections = () => api<Connections>('GET', '/connections');
 export const testClaude = () => api<ClaudeTest>('POST', '/connections/claude/test');
 export const resetSettings = () => api<Settings>('POST', '/settings/reset');
