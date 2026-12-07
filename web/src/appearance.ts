@@ -1,24 +1,29 @@
 import { useSyncExternalStore } from 'react';
 
 export type Mode = 'dark' | 'light' | 'system';
-export type TemplateId = 'shipyard' | 'harbor' | 'slate' | 'ember' | 'meadow' | 'graphite';
+export type TemplateId = 'tide' | 'shipyard' | 'harbor' | 'slate' | 'ember' | 'meadow' | 'graphite';
 export type Resolved = 'dark' | 'light';
 export interface AppearanceState { mode: Mode; template: TemplateId; resolved: Resolved; persistFailed: boolean }
 
-export const TEMPLATES: readonly { id: TemplateId; name: string; vibe: string }[] = [
+export const TEMPLATES = [
+  { id: 'tide', name: 'Tide', vibe: 'Teal-blue accent, soft glass and glow' },
   { id: 'shipyard', name: 'Shipyard', vibe: 'Orange on navy, the original' },
   { id: 'harbor', name: 'Harbor', vibe: 'Teal accent, cool blue-grey' },
   { id: 'slate', name: 'Slate', vibe: 'Violet accent, neutral grey, sans headings' },
   { id: 'ember', name: 'Ember', vibe: 'Coral accent, warm tones, firm lines' },
   { id: 'meadow', name: 'Meadow', vibe: 'Green accent, soft tinted surfaces' },
   { id: 'graphite', name: 'Graphite', vibe: 'Monochrome black and grey, silver accent' },
-];
+] as const satisfies readonly { id: TemplateId; name: string; vibe: string }[];
+// Compile-time guard: typecheck fails if a TemplateId is missing from TEMPLATES.
+type MissingTemplates = Exclude<TemplateId, (typeof TEMPLATES)[number]['id']>;
+const _templatesComplete: [MissingTemplates] extends [never] ? true : never = true;
+void _templatesComplete;
 export const MODES: readonly Mode[] = ['dark', 'light', 'system'];
 
 // Duplicate of the validation in the inline script in index.html. Keep in sync.
 const KEY_TEMPLATE = 'shipyard.appearance.template';
 const KEY_MODE = 'shipyard.appearance.mode';
-const DEFAULT_TEMPLATE: TemplateId = 'shipyard';
+const DEFAULT_TEMPLATE: TemplateId = 'tide';
 const DEFAULT_MODE: Mode = 'dark';
 
 const validTemplate = (v: unknown): v is TemplateId => TEMPLATES.some((t) => t.id === v);
