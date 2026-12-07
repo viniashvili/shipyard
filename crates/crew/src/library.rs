@@ -607,7 +607,8 @@ mod tests {
     fn builtin_agents_have_no_effort() {
         let agents = load_agents(None);
         assert!(!agents.is_empty());
-        assert!(agents.values().all(|a| a.effort.is_none()));
+        // only the bundled layer: the machine's global library may legitimately set effort
+        assert!(agents.values().filter(|a| a.source == Layer::Builtin).all(|a| a.effort.is_none()));
     }
 
     fn tmp(tag: &str) -> PathBuf {

@@ -334,12 +334,45 @@ pub fn missing_agents(w: &ParsedWorkflow, agents: &[AvailableAgent]) -> Vec<Stri
     out
 }
 
-pub fn parse_workflow_output(v: &Value, agents: &[AvailableAgent]) -> Result<(String, ParsedWorkflow, Vec<String>)> {
-    let yaml = v.get("yaml").and_then(Value::as_str).map(strip_fences).unwrap_or("");
-    if yaml.is_empty() {
+/// The workflow YAML from the model's reply. Models sometimes return the workflow as a JSON object
+/// (in `yaml` or at the top level) or nest it under a `workflow` key instead of a YAML string.
+fn workflow_yaml(v: &Value) -> Result<String> {
+    let node = v.get("yaml").unwrap_or(v);
+    let owned: Value;
+    let node = match node.as_str() {
+        Some(s) => {
+            let text = strip_fences(s);
+            if text.is_empty() {
+                bail!("generated workflow is invalid: the yaml is empty");
+            }
+            match serde_yaml::from_str::<Value>(text) {
+                Ok(p) if p.get("stages").is_none() && p.get("workflow").is_some_and(Value::is_object) => {
+                    owned = p;
+                    &owned
+                }
+                Ok(p) if text.starts_with('{') && p.is_object() => {
+                    owned = p;
+                    &owned
+                }
+                _ => return Ok(text.to_string()),
+            }
+        }
+        None => node,
+    };
+    let node = match node.get("workflow") {
+        Some(w) if w.is_object() && node.get("stages").is_none() => w,
+        _ => node,
+    };
+    if !node.is_object() {
         bail!("generated workflow is invalid: the yaml is empty");
     }
-    let parsed = library::parse_workflow(yaml).map_err(|e| anyhow!("generated workflow is invalid: {e}"))?;
+    let out = serde_yaml::to_string(node).map_err(|e| anyhow!("generated workflow is invalid: {e}"))?;
+    Ok(out.trim().to_string())
+}
+
+pub fn parse_workflow_output(v: &Value, agents: &[AvailableAgent]) -> Result<(String, ParsedWorkflow, Vec<String>)> {
+    let yaml = workflow_yaml(v)?;
+    let parsed = library::parse_workflow(&yaml).map_err(|e| anyhow!("generated workflow is invalid: {e}"))?;
     let missing = missing_agents(&parsed, agents);
     Ok((format!("{yaml}\n"), parsed, missing))
 }
@@ -863,5 +896,36 @@ mod tests {
                 _ => panic!("expected agent"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod workflow_shape_tests {
+    use super::*;
+    use serde_json::json;
+
+    const Y: &str = "name: quick\ndescription: d\nstages:\n  - id: a\n    type: agent\n    agent: dev\n";
+
+    #[test]
+    fn accepts_yaml_string_object_and_wrapped_shapes() {
+        for v in [
+            json!({ "yaml": Y }),
+            json!({ "yaml": r#"{"name":"quick","stages":[{"id":"a","type":"agent","agent":"dev"}]}"# }),
+            json!({ "yaml": format!("```yaml\n{Y}```") }),
+            json!({ "yaml": { "name": "quick", "description": "d", "stages": [{ "id": "a", "type": "agent", "agent": "dev" }] } }),
+            json!({ "name": "quick", "description": "d", "stages": [{ "id": "a", "type": "agent", "agent": "dev" }] }),
+            json!({ "yaml": { "workflow": { "name": "quick", "stages": [{ "id": "a", "type": "agent", "agent": "dev" }] } } }),
+            json!({ "yaml": format!("workflow:\n{}", Y.lines().map(|l| format!("  {l}\n")).collect::<String>()) }),
+        ] {
+            let (_, w, _) = parse_workflow_output(&v, &[]).unwrap_or_else(|e| panic!("{v}: {e}"));
+            assert_eq!(w.name, "quick");
+        }
+    }
+
+    #[test]
+    fn rejects_empty_and_non_workflow() {
+        assert!(parse_workflow_output(&json!({ "yaml": "" }), &[]).is_err());
+        assert!(parse_workflow_output(&json!({ "yaml": 5 }), &[]).is_err());
+        assert!(parse_workflow_output(&json!({ "yaml": "name: x" }), &[]).is_err());
     }
 }
