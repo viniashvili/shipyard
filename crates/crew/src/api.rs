@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -17,12 +18,13 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::chat::{self, ChatManager};
 use crate::engine::Engine;
-use crate::error::Coded;
+use crate::error::{Coded, coded};
 use crate::export::export_claude_agents;
 use crate::generate;
 use crate::library::{self, AgentInput, DefKind};
 use crate::paths::web_dist;
 use crate::projects;
+use crate::settings;
 use crate::types::{Layer, Project};
 
 /// Native features only the desktop app can provide (folder picker, opening links).
@@ -116,6 +118,8 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/chats/{chat}/proposals/{pid}/start", post(start_proposal))
         .route("/projects/{id}/chats/{chat}/proposals/{pid}/dismiss", post(dismiss_proposal))
         .route("/projects/{id}/export-claude", post(export_claude))
+        .route("/settings", get(get_settings).put(put_settings))
+        .route("/settings/reset", post(reset_settings))
         .route("/library", get(get_library))
         .route("/library/generate", post(generate_def))
         .route("/library/revise", post(revise_def))
@@ -395,7 +399,22 @@ async fn revise_def(Json(b): Json<generate::ReviseRequest>) -> ApiResult {
     to_json(generate::revise(&current, &instruction, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
 }
 
+async fn get_settings() -> ApiResult {
+    to_json(settings::get())
+}
+
+/// Takes the raw body so malformed JSON is a 400 like every other invalid input (axum's `Json` gives 422).
+async fn put_settings(body: Bytes) -> ApiResult {
+    let patch: Value = serde_json::from_slice(&body).map_err(|e| coded("BAD_REQUEST", format!("invalid JSON body: {e}")))?;
+    to_json(settings::update(&patch)?)
+}
+
+async fn reset_settings() -> ApiResult {
+    to_json(settings::reset()?)
+}
+
 async fn get_library(Query(q): Query<Scope>) -> ApiResult {
+    let project_path = q.project_path()?;
     let (agents, (workflows, errors)) = match &q.project {
         Some(id) => {
             let project = projects::get_project(id)?;
@@ -403,9 +422,21 @@ async fn get_library(Query(q): Query<Scope>) -> ApiResult {
         }
         None => (library::load_agents(None), library::load_workflows(None)),
     };
+    let mode = settings::library_mode();
+    let workflows: Vec<Value> = workflows
+        .into_values()
+        .map(|w| {
+            let warnings = library::hidden_agent_warnings(&w, project_path.as_deref(), mode);
+            let mut v = serde_json::to_value(&w).unwrap_or_default();
+            if !warnings.is_empty() {
+                v["warnings"] = json!(warnings);
+            }
+            v
+        })
+        .collect();
     Ok(Json(json!({
         "agents": agents.into_values().collect::<Vec<_>>(),
-        "workflows": workflows.into_values().collect::<Vec<_>>(),
+        "workflows": workflows,
         "errors": errors,
     })))
 }

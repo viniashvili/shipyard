@@ -22,6 +22,8 @@ pub fn default_port() -> u16 {
 /// Fails with an `io::ErrorKind::AddrInUse` error (and no side effects) if the port is taken.
 pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<Engine>> {
     ensure_dir(orch_home())?;
+    // Lock in the fresh-install or existing-user decision before anything can create projects.json.
+    let _ = crate::settings::get();
     let listener = TcpListener::bind((HOST, port)).await?;
     let store = Arc::new(Store::new());
     store.load();
