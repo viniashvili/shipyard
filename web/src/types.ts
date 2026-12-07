@@ -13,8 +13,20 @@ export interface AgentDef {
   path: string;
   /** Layers this name is also defined in, lower priority first. */
   overrides: Layer[];
-  /** Disabled for the requested project (project scope only). */
+  /** Legacy; no longer sent. Projects opt in to library items instead. */
   disabled?: boolean;
+}
+
+/** One library (built-in/global) item as offered to a project; `added` = enabled in it. */
+export interface CatalogItem {
+  name: string;
+  description: string;
+  model?: string | null;
+  effort?: string | null;
+  source: 'builtin' | 'global';
+  added: boolean;
+  stages: string[];
+  agents: string[];
 }
 
 export type OutputKind = 'criteria' | 'tasks' | 'verdict' | 'followup';

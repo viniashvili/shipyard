@@ -25,6 +25,11 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
     let listener = TcpListener::bind((HOST, port)).await?;
     let store = Arc::new(Store::new());
     store.load();
+    for project in crate::projects::list_projects() {
+        if let Err(e) = crate::library::migrate_project(&project) {
+            eprintln!("[library] could not migrate {}: {e}", project.name);
+        }
+    }
     let engine = Engine::new(store);
     {
         let engine = engine.clone();

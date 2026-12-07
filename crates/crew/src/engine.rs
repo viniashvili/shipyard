@@ -20,7 +20,7 @@ use crate::checks::{self, Kind};
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
-use crate::library::{load_agents, load_workflows, without_disabled, workflow_disabled_agent};
+use crate::library::{GENERALIST, check_workflow_runnable, generalist_agent, generalist_workflow, lead_agent, lead_model, load_project_agents, load_project_workflows, workflow_missing_agent};
 use crate::models::effective_effort;
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
@@ -159,14 +159,8 @@ impl Engine {
         let project = get_project(project_id)?;
         let config = load_config(&project);
         let requested = workflow.filter(|w| !w.is_empty()).or(config.default_workflow.clone()).unwrap_or_else(|| "auto".into());
-        if requested != "auto" && !load_workflows(Some(&project.path)).0.contains_key(&requested) {
-            bail!("unknown workflow \"{requested}\"");
-        }
-        if requested != "auto"
-            && let Some(wf) = load_workflows(Some(&project.path)).0.get(&requested)
-            && let Some(a) = workflow_disabled_agent(wf, config.disabled_agents())
-        {
-            bail!("workflow \"{requested}\" uses disabled agent \"{a}\"");
+        if requested != "auto" {
+            check_workflow_runnable(&project, &requested)?;
         }
         let prompt = prompt.trim();
         if prompt.is_empty() {
@@ -551,10 +545,24 @@ impl Engine {
         let project = get_project(&run.lock().project_id).map_err(|e| StopRun(e.to_string()))?;
         let config = load_config(&project);
         let slots = Arc::new(Semaphore::new(config.max_parallel_agents.unwrap_or(3).max(1) as usize));
+        // The lead is a system role and the generalist is the fallback: neither needs to be enabled.
+        let mut agents = load_project_agents(&project);
+        if !agents.contains_key("lead")
+            && let Some(lead) = lead_agent(&project)
+        {
+            agents.insert(lead.name.clone(), lead);
+        }
+        if !agents.contains_key(GENERALIST) {
+            agents.insert(GENERALIST.into(), generalist_agent(lead_model(&project, &config)));
+        }
+        let mut workflows = load_project_workflows(&project).0;
+        if !workflows.contains_key(GENERALIST) {
+            workflows.insert(GENERALIST.into(), generalist_workflow());
+        }
         Ok(Ctx {
             run_id: run_id.to_string(),
-            agents: without_disabled(load_agents(Some(&project.path)), config.disabled_agents()),
-            workflows: load_workflows(Some(&project.path)).0,
+            agents,
+            workflows,
             run,
             project,
             config,
@@ -666,20 +674,22 @@ impl Engine {
             }
             (r.requested_workflow.clone(), r.prompt.clone(), PathBuf::from(&r.worktree))
         };
-        let disabled = ctx.config.disabled_agents();
-        let candidates: Vec<&WorkflowDef> = if requested == "auto" {
-            ctx.workflows.values().filter(|w| workflow_disabled_agent(w, disabled).is_none()).collect()
-        } else {
-            let wf = ctx.workflows.get(&requested).ok_or_else(|| StopRun(format!("workflow \"{requested}\" no longer exists")))?;
-            if let Some(a) = workflow_disabled_agent(wf, disabled) {
-                return Err(StopRun(format!("workflow \"{requested}\" uses disabled agent \"{a}\"")).into());
+        let project_agents = load_project_agents(&ctx.project);
+        let candidates: Vec<&WorkflowDef> = match pick_candidates(&ctx.workflows, &project_agents, &requested).map_err(StopRun)? {
+            Pick::Candidates(c) => c,
+            Pick::Generalist { reason } => {
+                let model = ctx.agents.get(GENERALIST).and_then(|a| a.model.clone()).unwrap_or_else(|| "sonnet".into());
+                self.info(
+                    &ctx.run_id,
+                    format!("No runnable workflow is enabled for this project ({reason}), so this task runs with the default generalist: one build step on {model}."),
+                );
+                self.update(&ctx.run, |r| {
+                    r.workflow = GENERALIST.into();
+                    r.triage = Some(Triage { workflow: GENERALIST.into(), skip_stages: vec![], reasoning: format!("default generalist used: {reason}") });
+                });
+                return Ok(());
             }
-            vec![wf]
         };
-        if candidates.is_empty() {
-            let msg = if ctx.workflows.is_empty() { "no workflows are defined" } else { "every workflow uses a disabled agent" };
-            return Err(StopRun(msg.into()).into());
-        }
         let mut optional: Vec<String> = vec![];
         for s in candidates.iter().flat_map(|w| w.stages.iter()).filter(|s| s.is_optional()) {
             if !optional.contains(&s.id) {
@@ -755,7 +765,10 @@ impl Engine {
 
     async fn agent_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
         let agent = def.agent.clone().unwrap_or_default();
-        let implementers: Vec<&AgentDef> = ctx.agents.values().filter(|a| a.name != "lead").collect();
+        let mut implementers: Vec<&AgentDef> = ctx.agents.values().filter(|a| a.name != "lead" && a.name != GENERALIST).collect();
+        if implementers.is_empty() {
+            implementers = ctx.agents.values().filter(|a| a.name == GENERALIST).collect();
+        }
         let schema = match def.output {
             Some(OutputKind::Criteria) => Some(schemas::criteria()),
             Some(OutputKind::Tasks) => Some(schemas::tasks(&implementers.iter().map(|a| a.name.clone()).collect::<Vec<_>>())),
@@ -1502,7 +1515,12 @@ impl Engine {
     }
 
     async fn invoke(self: &Arc<Self>, ctx: &Arc<Ctx>, o: InvokeOpts) -> Result<AgentResult> {
-        let agent = resolve_agent(&ctx.agents, ctx.config.disabled_agents(), &o.agent)?;
+        let mut o = o;
+        if !ctx.agents.contains_key(&o.agent) && follow_up_of(&o.stage_id).is_some() {
+            self.info(&ctx.run_id, format!("agent \"{}\" isn't enabled; using the default generalist for this step", o.agent));
+            o.agent = GENERALIST.into();
+        }
+        let agent = resolve_agent(&ctx.agents, &o.agent)?;
         if let Some((_, msg)) = self.stop_reason.lock().get(&ctx.run_id).cloned() {
             return Err(StopRun(msg).into());
         }
@@ -1890,12 +1908,44 @@ fn task_slug(s: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// Look up an agent for a stage; a disabled one is reported as such rather than as missing.
-fn resolve_agent(agents: &IndexMap<String, AgentDef>, disabled: &[String], name: &str) -> Result<AgentDef> {
-    if disabled.iter().any(|d| d == name) {
-        bail!("agent \"{name}\" is disabled for this project");
+/// Look up an agent for a stage.
+fn resolve_agent(agents: &IndexMap<String, AgentDef>, name: &str) -> Result<AgentDef> {
+    agents.get(name).cloned().ok_or_else(|| anyhow!("agent \"{name}\" is not enabled for this project"))
+}
+
+enum Pick<'a> {
+    /// Workflows the lead may choose from (exactly one for an explicit request).
+    Candidates(Vec<&'a WorkflowDef>),
+    /// Nothing runnable is enabled: run the synthesized generalist. `reason` says why.
+    Generalist { reason: String },
+}
+
+/// Choose the workflows a run may use. `workflows` are the enabled ones plus the synthetic generalist;
+/// `project_agents` are the enabled agents without the lead/generalist extras.
+fn pick_candidates<'a>(workflows: &'a IndexMap<String, WorkflowDef>, project_agents: &IndexMap<String, AgentDef>, requested: &str) -> std::result::Result<Pick<'a>, String> {
+    let synthetic = |w: &WorkflowDef| w.name == GENERALIST && w.path.is_empty();
+    if requested != "auto" {
+        let wf = workflows.get(requested).ok_or_else(|| format!("workflow \"{requested}\" no longer exists"))?;
+        if !synthetic(wf)
+            && let Some(a) = workflow_missing_agent(wf, project_agents)
+        {
+            return Err(format!("workflow \"{requested}\" needs agent \"{a}\", which is not enabled for this project"));
+        }
+        return Ok(Pick::Candidates(vec![wf]));
     }
-    agents.get(name).cloned().ok_or_else(|| anyhow!("agent \"{name}\" is not defined"))
+    let real: Vec<&WorkflowDef> = workflows.values().filter(|w| !synthetic(w)).collect();
+    let candidates: Vec<&WorkflowDef> = real.iter().copied().filter(|w| workflow_missing_agent(w, project_agents).is_none()).collect();
+    if !candidates.is_empty() {
+        return Ok(Pick::Candidates(candidates));
+    }
+    let reason = if real.is_empty() && project_agents.is_empty() {
+        "no agents or workflows enabled".to_string()
+    } else if real.is_empty() {
+        "no workflows enabled".to_string()
+    } else {
+        real.iter().filter_map(|w| workflow_missing_agent(w, project_agents).map(|a| format!("{} needs {a}", w.name))).collect::<Vec<_>>().join(", ")
+    };
+    Ok(Pick::Generalist { reason })
 }
 
 fn apply_tasks(r: &mut Run, agents: &IndexMap<String, AgentDef>, out: &Option<Value>, scope: Option<u32>) -> Vec<String> {
@@ -2284,7 +2334,7 @@ mod tests {
         assert_eq!(new_criteria(&r, 1), ["AC-2"]);
         let agents: IndexMap<String, AgentDef> = IndexMap::from([(
             "engineer".to_string(),
-            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![], disabled: false },
+            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] },
         )]);
         let task = |id: &str, deps: Vec<&str>, covers: Vec<&str>| json!({ "id": id, "title": id, "description": "d", "agent": "engineer", "dependsOn": deps, "covers": covers });
         let uncovered = Some(json!({ "tasks": [task("a", vec![], vec!["AC-1"])] }));
@@ -2418,29 +2468,79 @@ mod tests {
         assert_eq!(apply_criteria(&mut r, &eleven, 10).len(), 1, "more than 10 criteria are rejected");
     }
 
-    #[test]
-    fn resolve_agent_reports_disabled_missing_and_ok() {
-        let agents = IndexMap::from([(
-            "engineer".to_string(),
-            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![], disabled: false },
-        )]);
-        assert_eq!(resolve_agent(&agents, &[], "engineer").unwrap().name, "engineer");
-        let e = resolve_agent(&agents, &["engineer".to_string()], "engineer").unwrap_err().to_string();
-        assert_eq!(e, "agent \"engineer\" is disabled for this project");
-        let e = resolve_agent(&agents, &[], "ghost").unwrap_err().to_string();
-        assert_eq!(e, "agent \"ghost\" is not defined");
+    fn def(name: &str) -> AgentDef {
+        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![] }
+    }
+
+    fn agents(names: &[&str]) -> IndexMap<String, AgentDef> {
+        names.iter().map(|n| (n.to_string(), def(n))).collect()
+    }
+
+    fn workflow(name: &str, agent: &str, fix: Option<&str>) -> WorkflowDef {
+        let fix = fix.map(|f| format!("    fixAgent: {f}\n")).unwrap_or_default();
+        let raw = format!("name: {name}\nstages:\n  - id: build\n    type: agent\n    agent: {agent}\n{fix}");
+        let w = crate::library::parse_workflow(&raw).unwrap();
+        WorkflowDef { name: w.name, description: String::new(), stages: w.stages, source: Layer::Builtin, path: format!("{name}.yaml"), overrides: vec![], raw }
+    }
+
+    fn wfs(list: Vec<WorkflowDef>) -> IndexMap<String, WorkflowDef> {
+        let mut m: IndexMap<String, WorkflowDef> = list.into_iter().map(|w| (w.name.clone(), w)).collect();
+        m.insert(GENERALIST.into(), generalist_workflow());
+        m
     }
 
     #[test]
-    fn apply_tasks_rejects_a_task_for_a_disabled_agent() {
+    fn resolve_agent_reports_missing_and_ok() {
+        let a = agents(&["engineer"]);
+        assert_eq!(resolve_agent(&a, "engineer").unwrap().name, "engineer");
+        assert_eq!(resolve_agent(&a, "ghost").unwrap_err().to_string(), "agent \"ghost\" is not enabled for this project");
+    }
+
+    #[test]
+    fn zero_agents_and_workflows_pick_the_generalist() {
+        let w = wfs(vec![]);
+        match pick_candidates(&w, &agents(&[]), "auto").unwrap() {
+            Pick::Generalist { reason } => assert_eq!(reason, "no agents or workflows enabled"),
+            Pick::Candidates(_) => panic!("expected generalist"),
+        }
+        let w = wfs(vec![]);
+        match pick_candidates(&w, &agents(&["engineer"]), "auto").unwrap() {
+            Pick::Generalist { reason } => assert_eq!(reason, "no workflows enabled"),
+            Pick::Candidates(_) => panic!("expected generalist"),
+        }
+    }
+
+    #[test]
+    fn auto_skips_workflows_with_missing_agents() {
+        let w = wfs(vec![workflow("feature", "tester", None), workflow("quick", "engineer", None), workflow("fix", "engineer", Some("reviewer"))]);
+        let a = agents(&["engineer"]);
+        match pick_candidates(&w, &a, "auto").unwrap() {
+            Pick::Candidates(c) => assert_eq!(c.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["quick"]),
+            Pick::Generalist { .. } => panic!("expected candidates"),
+        }
+        let w = wfs(vec![workflow("feature", "tester", None), workflow("fix", "engineer", Some("reviewer"))]);
+        match pick_candidates(&w, &a, "auto").unwrap() {
+            Pick::Generalist { reason } => assert_eq!(reason, "feature needs tester, fix needs reviewer"),
+            Pick::Candidates(_) => panic!("expected generalist"),
+        }
+    }
+
+    #[test]
+    fn explicit_request_errors_on_missing_agent_and_accepts_generalist() {
+        let w = wfs(vec![workflow("feature", "tester", None), workflow("quick", "engineer", None)]);
+        let a = agents(&["engineer"]);
+        let Err(e) = pick_candidates(&w, &a, "feature") else { panic!("expected error") };
+        assert_eq!(e, "workflow \"feature\" needs agent \"tester\", which is not enabled for this project");
+        assert!(matches!(pick_candidates(&w, &a, "quick"), Ok(Pick::Candidates(c)) if c.len() == 1));
+        assert!(matches!(pick_candidates(&w, &agents(&[]), GENERALIST), Ok(Pick::Candidates(c)) if c[0].name == GENERALIST));
+        assert!(pick_candidates(&w, &a, "ghost").is_err());
+    }
+
+    #[test]
+    fn apply_tasks_rejects_a_task_for_an_agent_that_is_not_enabled() {
         let mut r = run();
-        let all = IndexMap::from([(
-            "engineer".to_string(),
-            AgentDef { name: "engineer".into(), description: String::new(), model: None, effort: None, tools: vec![], max_budget_usd: None, prompt: String::new(), source: Layer::Builtin, path: String::new(), overrides: vec![], disabled: false },
-        )]);
-        let filtered = crate::library::without_disabled(all, &["engineer".to_string()]);
         let out = Some(json!({ "tasks": [{ "id": "a", "title": "a", "description": "d", "agent": "engineer", "dependsOn": [] }] }));
-        let problems = apply_tasks(&mut r, &filtered, &out, None);
+        let problems = apply_tasks(&mut r, &agents(&[]), &out, None);
         assert!(problems.iter().any(|p| p.contains("uses unknown agent \"engineer\"")), "{problems:?}");
     }
 }

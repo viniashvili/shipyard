@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Bot, ChevronDown, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search } from 'lucide-react';
 import { useConnected, useFetch, useLive, usePath, navigate, type ProjectRow, type Run } from './api.ts';
-import { DryDock, Link } from './components.tsx';
+import { DryDock, Link, ToastHost } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
 import { UiContext, useUi, type Ui } from './ui.tsx';
 import { BoardPage } from './pages/Board.tsx';
@@ -69,6 +69,7 @@ export function App() {
         <Sidebar section={section} id={id} connected={connected} />
         <div className="main" onClick={() => navOpen && setNavOpen(false)}>{page}</div>
       </div>
+      <ToastHost />
       {dialog?.kind === 'task' && <NewTaskDialog projectId={dialog.projectId} onClose={close} />}
       {dialog?.kind === 'project' && <AddProjectDialog onClose={close} />}
       {dialog?.kind === 'palette' && <CommandPalette onClose={close} />}

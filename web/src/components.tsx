@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type MouseEvent, type RefObject } from 'react';
 import { marked } from 'marked';
 import { X } from 'lucide-react';
 import { api, navigate, type LogEvent, type Run } from './api.ts';
@@ -96,19 +96,60 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: [T, st
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide }: {
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Dialog with focus management: focuses `initialFocus` (else the first focusable control in the
+ * body/footer), traps Tab, and restores focus to the opener on close (or to `focusFallback` if the
+ * opener has unmounted meanwhile).
+ */
+export function Modal({ title, onClose, children, footer, wide, initialFocus, focusFallback }: {
   title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean;
+  initialFocus?: RefObject<HTMLElement | null>; focusFallback?: RefObject<HTMLElement | null>;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const titleId = useId();
+  const fallback = useRef(focusFallback);
+  fallback.current = focusFallback;
+  const initial = useRef(initialFocus);
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const opener = document.activeElement as HTMLElement | null;
+    const el = box.current;
+    const target = initial.current?.current
+      ?? el?.querySelector<HTMLElement>(`.dialog-body :is(${FOCUSABLE}), .dialog-foot :is(${FOCUSABLE})`)
+      ?? el?.querySelector<HTMLElement>('.dialog-head button');
+    target?.focus();
+    return () => {
+      if (opener && opener.isConnected && opener !== document.body) opener.focus();
+      else fallback.current?.current?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { closeRef.current(); return; }
+      if (e.key !== 'Tab' || !box.current) return;
+      const items = Array.from(box.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((n) => n.offsetParent !== null || n === document.activeElement);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (!box.current.contains(active)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, []);
+
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`dialog ${wide ? 'wide' : ''}`} role="dialog" aria-modal>
+      <div className={`dialog ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>
         <div className="dialog-head">
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <span className="spacer" />
           <button className="icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
         </div>
@@ -117,6 +158,48 @@ export function Modal({ title, onClose, children, footer, wide }: {
       </div>
     </div>
   );
+}
+
+// ---- toasts: a tiny global store so any component can post one
+export interface ToastInput { text: string; action?: { label: string; run: () => void | Promise<unknown> }; kind?: 'info' | 'error' }
+interface ToastItem extends ToastInput { id: number }
+let toasts: ToastItem[] = [];
+let toastSeq = 0;
+const toastListeners = new Set<() => void>();
+const emitToasts = () => toastListeners.forEach((l) => l());
+const dismissToast = (id: number) => { toasts = toasts.filter((t) => t.id !== id); emitToasts(); };
+export function toast(t: ToastInput) {
+  toasts = [...toasts, { ...t, id: ++toastSeq }].slice(-3);
+  emitToasts();
+}
+export const useToast = () => toast;
+
+function ToastView({ t }: { t: ToastItem }) {
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const start = () => { clearTimeout(timer.current); timer.current = setTimeout(() => dismissToast(t.id), 8000); };
+  const stop = () => clearTimeout(timer.current);
+  useEffect(() => { start(); return stop; }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className={`toast ${t.kind === 'error' ? 'bad' : ''}`} role={t.kind === 'error' ? 'alert' : undefined}
+      onMouseEnter={stop} onMouseLeave={start} onFocus={stop} onBlur={start}>
+      <span className="toast-text">{t.text}</span>
+      {t.action && (
+        <button className="btn small" onClick={async () => { dismissToast(t.id); try { await t.action!.run(); } catch (e) { toast({ text: (e as Error).message, kind: 'error' }); } }}>
+          {t.action.label}
+        </button>
+      )}
+      <button className="icon-btn" aria-label="Dismiss" onClick={() => dismissToast(t.id)}><X size={14} /></button>
+    </div>
+  );
+}
+
+/** Mount once near the app root. */
+export function ToastHost() {
+  const list = useSyncExternalStore(
+    (cb) => { toastListeners.add(cb); return () => void toastListeners.delete(cb); },
+    () => toasts,
+  );
+  return <div className="toasts" role="status" aria-live="polite">{list.map((t) => <ToastView key={t.id} t={t} />)}</div>;
 }
 
 export const money = (n: number) => `$${n.toFixed(n < 1 ? 3 : 2)}`;

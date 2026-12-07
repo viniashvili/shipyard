@@ -5,13 +5,13 @@ import { Action, ErrorNote, Tabs } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { NewTaskButton, Topbar } from '../App.tsx';
 import { DockBanner, Kanban } from './Board.tsx';
-import { LibraryEditor } from './Library.tsx';
+import { ProjectDefs } from './ProjectDefs.tsx';
 import { AgentsPanel } from './Agents.tsx';
 import { ChatTab } from './Chat.tsx';
 import { CompactSettings, DEFAULT_COMPACT_THRESHOLD } from './ChatCompactSettings.tsx';
 
 type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'settings';
-const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Roles'], ['workflows', 'Workflows'], ['settings', 'Settings']];
+const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['settings', 'Settings']];
 
 export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();
@@ -54,8 +54,8 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
             <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />
           </>
         )}
-        {current === 'agents' && <AgentsTab projectId={id} />}
-        {current === 'workflows' && <div className="page"><LibraryEditor kind="workflows" projectId={id} /></div>}
+        {current === 'agents' && <AgentsTab projectId={id} initial={sub === 'definitions' ? 'definitions' : 'running'} />}
+        {current === 'workflows' && <div className="page"><ProjectDefs kind="workflows" projectId={id} /></div>}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
       </div>
       )}
@@ -63,12 +63,12 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
   );
 }
 
-function AgentsTab({ projectId }: { projectId: string }) {
-  const [view, setView] = useState<'running' | 'definitions'>('running');
+function AgentsTab({ projectId, initial }: { projectId: string; initial: 'running' | 'definitions' }) {
+  const [view, setView] = useState<'running' | 'definitions'>(initial);
   return (
     <div className="page">
       <Tabs<'running' | 'definitions'> value={view} onChange={setView} tabs={[['running', 'Running'], ['definitions', 'Definitions']]} />
-      {view === 'running' ? <AgentsPanel projectId={projectId} /> : <LibraryEditor kind="agents" projectId={projectId} />}
+      {view === 'running' ? <AgentsPanel projectId={projectId} /> : <ProjectDefs kind="agents" projectId={projectId} />}
     </div>
   );
 }

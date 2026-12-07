@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::api::AppState;
 use crate::chat::{MCP_TOOLS, ProposalKind, ProposalStatus};
-use crate::library::load_workflows;
+use crate::library::check_workflow_runnable;
 use crate::projects::get_project;
 use crate::types::{Run, RunStatus};
 
@@ -201,10 +201,8 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
                 let prompt = str_arg(args, "prompt").ok_or("prompt is required")?;
                 let workflow = str_arg(args, "workflow").map(String::from);
                 if let Some(w) = workflow.as_deref().filter(|w| *w != "auto") {
-                    let path = get_project(&project).map(|p| p.path).map_err(|e| e.to_string())?;
-                    if !load_workflows(Some(&path)).0.contains_key(w) {
-                        return Err(format!("unknown workflow \"{w}\""));
-                    }
+                    let p = get_project(&project).map_err(|e| e.to_string())?;
+                    check_workflow_runnable(&p, w).map_err(|e| e.to_string())?;
                 }
                 state.chats.add_proposal(chat, ProposalKind::Run, prompt, workflow, None, reason).await
             } else {
