@@ -7,7 +7,7 @@ import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { AgentRows, useRunningAgents, type Row } from './Agents.tsx';
-import { firstLine, shortId } from '../util.ts';
+import { filterByRound, firstLine, roundOf, shortId } from '../util.ts';
 import type { StageDef, StageState, Task } from '../types.ts';
 
 interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
@@ -583,18 +583,30 @@ function ChangedFiles({ d }: { d: { data?: RunDiff; error?: string } }) {
 
 /** Left column: live agents first, then the run's finished calls and the artifacts its agents produced. */
 function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[]; files: string[]; onOpen: (f: string) => void }) {
-  const past = run.invocations.filter((i) => i.status !== 'running').reverse();
+  const [sel, setSel] = useState<number | 'all'>('all');
+  const rounds = [...new Set([0, ...run.stages.map((s) => roundOf(s.id)), ...run.invocations.map((i) => roundOf(i.stageId)), ...(run.followUps ?? []).map((f) => f.n)])].sort((a, b) => a - b);
+  const round = typeof sel === 'number' && !rounds.includes(sel) ? 'all' : sel;
+  const shownRunning = running.filter((r) => round === 'all' || roundOf(r.inv.stageId) === round);
+  const calls = filterByRound(run.invocations, round);
+  const past = calls.filter((i) => i.status !== 'running').reverse();
   return (
     <>
-      {running.length > 0 && (
+      {rounds.length > 1 && (
+        <select className="round-select" aria-label="Show agent calls of" value={round}
+          onChange={(e) => setSel(e.target.value === 'all' ? 'all' : Number(e.target.value))}>
+          <option value="all">All</option>
+          {rounds.map((n) => <option key={n} value={n}>{n === 0 ? 'Original' : `Follow-up ${n}`}</option>)}
+        </select>
+      )}
+      {shownRunning.length > 0 && (
         <div className="side-group">
           <div className="side-title">Working now</div>
-          <AgentRows rows={running} showProject={false} />
+          <AgentRows rows={shownRunning} showProject={false} />
         </div>
       )}
       {past.length > 0 && (
         <div className="side-group">
-          <div className="side-title">Agent calls ({run.invocations.length})</div>
+          <div className="side-title">Agent calls ({calls.length})</div>
           <div className="block" role="list">
             {past.map((i) => (
               <div key={i.id} role="listitem" className="call-row" title={i.error ?? i.summary ?? ''}>
@@ -613,6 +625,7 @@ function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[];
           </div>
         </div>
       )}
+      {calls.length === 0 && rounds.length > 1 && <p className="hint">No agent calls in this round.</p>}
       <div className="side-group">
         <div className="side-title">Artifacts ({files.length})</div>
         {files.length

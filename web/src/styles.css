@@ -312,6 +312,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .agents-side .agent-where { display: block; }
 .agents-side { display: flex; flex-direction: column; gap: 18px; }
 .side-group { min-width: 0; }
+.round-select { width: 100%; min-width: 0; margin-bottom: 14px; }
 .call-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 9px 14px; border-bottom: 1px solid var(--line); }
 .call-row:last-child { border-bottom: none; }
 .call-row .sub { overflow-wrap: anywhere; }
