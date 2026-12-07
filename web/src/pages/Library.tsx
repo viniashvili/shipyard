@@ -275,7 +275,7 @@ export function AgentForm({ agent, prefill, projectId, existingNames = [], onSav
         <div className="field">
           <label htmlFor={`${id}-desc`}><span>Description</span></label>
           <input id={`${id}-desc`} value={description} onChange={(e) => setDescription(e.target.value)} aria-describedby={`${id}-desc-help`} />
-          <small id={`${id}-desc-help`} className="hint">Shown to the lead and planner so they pick the right agent.</small>
+          <small id={`${id}-desc-help`} className="hint">Shown to the assistant and planner so they pick the right agent.</small>
         </div>
       </fieldset>
 
@@ -460,7 +460,7 @@ agent: <agent name>            # agent and verify stages
 produces: [file.md]            # must exist in the artifacts dir afterwards
 output: criteria | tasks | verdict
 approval: true                 # pause for your approval after this stage
-optional: true                 # the lead may skip it
+optional: true                 # the assistant may skip it
 instructions: extra text for this step
 maxParallel: 3                 # fanout
 fixAgent: engineer             # verify: who fixes failures

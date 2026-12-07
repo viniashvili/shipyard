@@ -102,7 +102,7 @@ export function RunCard({ runId }: { runId: string }) {
         {['failed', 'cancelled', 'interrupted'].includes(run.status) && (
           <>
             {run.error && <div className="note bad clamp-2">{run.error}</div>}
-            <div className="hint">Open the run to resume, or ask the lead for a follow-up.</div>
+            <div className="hint">Open the run to resume, or ask the assistant for a follow-up.</div>
           </>
         )}
         <div className="hint run-card-foot">Open run <ChevronRight size={13} /></div>

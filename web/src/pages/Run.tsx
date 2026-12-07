@@ -134,7 +134,7 @@ export function RunPage({ id }: { id: string }) {
               <span className="muted">{run.triage.reasoning}</span>
             </p>
           ) : !run.stages.length && run.status === 'running' ? (
-            <p className="say row"><StatusIcon status="running" /> The lead is reading the request and choosing a workflow…</p>
+            <p className="say row"><StatusIcon status="running" /> The assistant is reading the request and choosing a workflow…</p>
           ) : null}
 
           {renderStages(original, originalRun, true)}

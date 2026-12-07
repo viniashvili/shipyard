@@ -96,7 +96,7 @@ function ChatSettings({ projectId, value, loaded, onSaved, compact }: { projectI
         <input type="checkbox" role="switch" checked={auto} disabled={!loaded} onChange={(e) => toggle(e.target.checked)} />
         <span>
           <b>Start proposals automatically</b>
-          <span className="hint" style={{ display: 'block' }}>When on, the lead's proposed runs start immediately without asking. They cost money.</span>
+          <span className="hint" style={{ display: 'block' }}>When on, the assistant's proposed runs start immediately without asking. They cost money.</span>
         </span>
       </label>
       <CompactSettings projectId={projectId} enabled={compact.enabled} threshold={compact.threshold} loaded={loaded} onSaved={onSaved} />

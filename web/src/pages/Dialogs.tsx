@@ -72,7 +72,7 @@ export function NewTaskDialog({ projectId, onClose }: { projectId?: string; onCl
           ) : (
             <select value={workflow} onChange={(e) => setWorkflow(e.target.value)} aria-label="Workflow">
               <option value="">Project default</option>
-              <option value="auto">auto — lead decides</option>
+              <option value="auto">auto — assistant decides</option>
               {workflows.map((w) => {
                 const miss = missingOf(w);
                 return <option key={w.name} value={w.name} disabled={miss.length > 0}>{w.name}{miss.length ? ` — needs ${miss.join(', ')}` : ''}</option>;
