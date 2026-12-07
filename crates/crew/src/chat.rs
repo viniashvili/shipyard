@@ -23,7 +23,7 @@ use crate::claude::{claude_bin, describe_tool, track_child, untrack_child};
 use crate::engine::Engine;
 use crate::error::coded;
 use crate::git;
-use crate::library::{load_project_agents, load_workflows};
+use crate::library::{lead_agent, lead_model, load_project_agents, load_project_workflows};
 use crate::models::effective_effort;
 use crate::paths::{clip, now, project_orch_dir, read_json, write_json};
 use crate::projects::{compact_threshold, get_project, list_projects, load_config};
@@ -717,14 +717,25 @@ impl ChatManager {
     }
 
     fn system_prompt(&self, project: &Project, meta: &ChatMeta) -> String {
-        let agents = load_project_agents(project);
-        let base = agents.get("lead").map(|a| a.prompt.clone()).unwrap_or_else(|| {
+        let base = lead_agent(project).map(|a| a.prompt).unwrap_or_else(|| {
             "You are the lead of a software team of AI agents. Answer questions about the project by reading its code. You never edit code: for any change, call propose_run or propose_follow_up.".to_string()
         });
         let config = load_config(project);
-        let mut out = format!("{base}\n\n# Chat context\n\nYou are in a chat with the user about the project \"{}\" (root: {}). Use the shipyard tools (list_runs, get_run, propose_run, propose_follow_up) to look at runs and to propose work; nothing starts until the user presses Start.\n\nAvailable workflows:\n", project.name, project.path);
-        for (name, wf) in load_workflows(Some(&project.path)).0 {
+        let mut out = format!("{base}\n\n# Chat context\n\nYou are in a chat with the user about the project \"{}\" (root: {}). Use the shipyard tools (list_runs, get_run, propose_run, propose_follow_up) to look at runs and to propose work; nothing starts until the user presses Start.\n\nEnabled agents:\n", project.name, project.path);
+        let agents = load_project_agents(project);
+        if agents.is_empty() {
+            out.push_str("- none\n");
+        }
+        for (name, a) in &agents {
+            out.push_str(&format!("- {name}: {}\n", a.description.trim()));
+        }
+        out.push_str("\nAvailable workflows:\n");
+        let workflows = load_project_workflows(project).0;
+        for (name, wf) in &workflows {
             out.push_str(&format!("- {name}: {}\n", wf.description.trim()));
+        }
+        if workflows.is_empty() {
+            out.push_str("- none. No workflows are enabled: proposed runs use the default generalist (leave workflow empty or \"auto\").\n");
         }
         if let Some(ctx) = config.context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             out.push_str(&format!("\nProject notes:\n{ctx}\n"));
@@ -737,16 +748,11 @@ impl ChatManager {
 
     /// The lead agent's effort; `chat_args` drops it when the chat model does not support it.
     fn effort_for(project: &Project) -> Option<String> {
-        load_project_agents(project).get("lead").and_then(|a| a.effort.clone())
+        lead_agent(project).and_then(|a| a.effort)
     }
 
     fn model_for(project: &Project) -> String {
-        let config = load_config(project);
-        config
-            .models
-            .and_then(|m| m.get("lead").cloned())
-            .or_else(|| load_project_agents(project).get("lead").and_then(|a| a.model.clone()))
-            .unwrap_or_else(|| "sonnet".into())
+        lead_model(project, &load_config(project))
     }
 
     async fn run_turn(self: Arc<Self>, chat_id: String, text: String, token: CancellationToken) {

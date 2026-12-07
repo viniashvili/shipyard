@@ -38,8 +38,6 @@ pub struct AgentDef {
     pub path: String,
     /// Layers this name is also defined in, lower priority first.
     pub overrides: Vec<Layer>,
-    /// Disabled in the project's config (only set by project-scoped library listing).
-    pub disabled: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,15 +133,14 @@ pub struct ProjectConfig {
     pub chat_auto_compact: Option<bool>,
     /// Context fill (percent) that triggers auto-compact. Absent = 80; read clamped to 50–95.
     pub chat_compact_threshold: Option<u32>,
-    /// Agents hidden in this project, by name. Absent = none.
+    /// Library (built-in/global) agents enabled for this project. None = legacy config, migrated on first use.
+    pub enabled_agents: Option<Vec<String>>,
+    /// Library (built-in/global) workflows enabled for this project. None = legacy config.
+    pub enabled_workflows: Option<Vec<String>>,
+    /// Legacy; read only by the migration to enabledAgents.
     pub disabled_agents: Option<Vec<String>>,
 }
 
-impl ProjectConfig {
-    pub fn disabled_agents(&self) -> &[String] {
-        self.disabled_agents.as_deref().unwrap_or(&[])
-    }
-}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
