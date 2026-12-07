@@ -7,6 +7,7 @@ import { useUi } from '../ui.tsx';
 import { modelLabel } from '../models.ts';
 import { navigate } from '../api.ts';
 import { AgentForm, WorkflowForm, workflowAgents } from './Library.tsx';
+import { EditWithAiButton } from './EditWithAi.tsx';
 import { LibraryPickerDialog } from './LibraryPicker.tsx';
 import { GenerateStart } from './GenerateStart.tsx';
 import type { GenerateResult } from '../types.ts';
@@ -86,7 +87,8 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
     toast({ text: `Added ${name}` });
   };
 
-  const formDone = (name: string, verb: string) => { dirty.current = false; setSelected(name); setMode({ t: 'view' }); reload(); toast({ text: `${verb} ${name}` }); };
+  const formDone = (name: string, verb: string, suffix = '') => { dirty.current = false; setSelected(name); setMode({ t: 'view' }); reload(); toast({ text: `${verb} ${name}${suffix}` }); };
+  const aiApplied = (name: string) => formDone(name, 'Updated', ' with AI');
 
   const header = (
     <div className="defs-head">
@@ -141,11 +143,11 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
       ) : kind === 'agents' ? (
         <AgentForm key={`${mode.t}-${selected}-${mode.t === 'new' ? mode.phase : ''}`} generated={gen?.kind === 'agent' ? gen.agent : undefined} {...props} existingNames={existing} agent={mode.t === 'edit' ? current as AgentDef : undefined}
           prefill={mode.t === 'customize' ? current as AgentDef : undefined} customize={mode.t === 'customize'}
-          onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} />
+          onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} onAiApplied={aiApplied} />
       ) : (
         <WorkflowForm key={`${mode.t}-${selected}-${mode.t === 'new' ? mode.phase : ''}`} generated={gen?.kind === 'workflow' ? gen : undefined} {...props} existingNames={existing} agentNames={agentNames} onAddAgent={addAgent}
           workflow={mode.t === 'edit' ? current as WorkflowDef : undefined} prefill={mode.t === 'customize' ? current as WorkflowDef : undefined}
-          customize={mode.t === 'customize'} onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} />
+          customize={mode.t === 'customize'} onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} onAiApplied={aiApplied} />
       );
     } else if (current) {
       const missing = kind === 'workflows' ? missingFor(current as WorkflowDef) : [];
@@ -155,6 +157,7 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
             {kind === 'agents' ? <AgentIcon name={current.name} /> : <Workflow size={16} />}
             <h2>{current.name}</h2><Badge value={current.source} />
             <span className="spacer" />
+            <EditWithAiButton key={`${current.name}-${current.source}`} kind={noun} current={current} projectId={projectId} onApplied={aiApplied} />
             {current.source === 'project'
               ? <>
                   <button className="btn small" onClick={() => setMode({ t: 'edit' })}>Edit</button>

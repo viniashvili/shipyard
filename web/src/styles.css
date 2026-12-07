@@ -727,3 +727,19 @@ html.desktop .overlay { background: rgba(0, 0, 0, 0.35); }
 .gen-box textarea { width: 100%; resize: vertical; }
 .or-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .or-divider::before, .or-divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
+
+/* Edit with AI: old vs new preview */
+.diff { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; padding: 6px 0; }
+.diff-line { padding: 0 12px; }
+.diff-line.add { background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green-fg); }
+.diff-line.del { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red-fg); }
+.diff-line.same { color: var(--text-3); }
+.chip.diff-line { padding: 3px 9px; cursor: default; }
+.diff-fields { display: grid; gap: 14px; }
+.diff-field h4 { margin: 0 0 6px; font-size: 12.5px; color: var(--text-2); }
+.diff-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.diff-cols > div { min-width: 0; }
+.diff-cols > div > .diff-line { border-radius: var(--radius); padding: 6px 10px; overflow-wrap: anywhere; }
+.diff-collapse { display: block; width: 100%; text-align: left; font: inherit; font-size: 11.5px; color: var(--text-3); background: none; border: 0; padding: 2px 12px; cursor: pointer; }
+.diff-collapse:hover { color: var(--text); background: var(--tint-hover); }
+@media (max-width: 700px) { .diff-cols { grid-template-columns: 1fr; } }
