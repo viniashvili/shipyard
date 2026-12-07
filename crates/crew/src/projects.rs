@@ -38,7 +38,20 @@ settingSources: project
 
 # Start the lead's run proposals immediately instead of waiting for you to press Start.
 # chatAutoStart: false
+
+# Compact a chat (handoff first) before the next message when its context is nearly full.
+# chatAutoCompact: false
+
+# Context fill in percent (50-95) at which auto-compact runs.
+# chatCompactThreshold: 80
 "#;
+
+pub const DEFAULT_COMPACT_THRESHOLD: u32 = 80;
+
+/// Effective auto-compact threshold in percent: default 80, clamped to 50–95.
+pub fn compact_threshold(cfg: &ProjectConfig) -> u32 {
+    cfg.chat_compact_threshold.unwrap_or(DEFAULT_COMPACT_THRESHOLD).clamp(50, 95)
+}
 
 pub fn list_projects() -> Vec<Project> {
     read_json(&projects_file()).unwrap_or_default()
@@ -167,5 +180,28 @@ mod tests {
         let cfg: ProjectConfig = serde_yaml::from_str::<Option<ProjectConfig>>(DEFAULT_CONFIG_YAML).unwrap().unwrap_or_default();
         assert_eq!(cfg.chat_auto_start, None);
         assert!(!cfg.chat_auto_start.unwrap_or(false));
+    }
+
+    #[test]
+    fn compact_settings_default_and_clamp() {
+        let cfg: ProjectConfig = serde_yaml::from_str::<Option<ProjectConfig>>(DEFAULT_CONFIG_YAML).unwrap().unwrap_or_default();
+        assert_eq!(cfg.chat_auto_compact, None);
+        assert_eq!(cfg.chat_compact_threshold, None);
+        assert_eq!(compact_threshold(&cfg), 80);
+        let low = ProjectConfig { chat_compact_threshold: Some(10), ..Default::default() };
+        let high = ProjectConfig { chat_compact_threshold: Some(120), ..Default::default() };
+        assert_eq!(compact_threshold(&low), 50);
+        assert_eq!(compact_threshold(&high), 95);
+    }
+
+    #[test]
+    fn compact_keys_round_trip_through_set_config_key() {
+        let out = set_config_key(DEFAULT_CONFIG_YAML, "chatAutoCompact", "true");
+        let out = set_config_key(&out, "chatCompactThreshold", "65");
+        assert!(out.contains("# chatAutoCompact: false") && out.contains("\nchatAutoCompact: true\n"));
+        let cfg = serde_yaml::from_str::<ProjectConfig>(&out).unwrap();
+        assert_eq!(cfg.chat_auto_compact, Some(true));
+        assert_eq!(cfg.chat_compact_threshold, Some(65));
+        assert_eq!(compact_threshold(&cfg), 65);
     }
 }

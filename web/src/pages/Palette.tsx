@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Bot, Folder, LayoutGrid, Library, MessageSquare, Monitor, Moon, Palette as PaletteIcon, Plus, Search, Sun } from 'lucide-react';
+import { Bot, Folder, LayoutGrid, Library, MessageSquare, Minimize2, Monitor, Moon, Palette as PaletteIcon, Plus, Search, Sun } from 'lucide-react';
 import { api, navigate, type ChatSummary } from '../api.ts';
 import { setMode, useAppearance, type Mode } from '../appearance.ts';
 import { StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
+import { compactErrorText, requestCompact } from './ChatContext.tsx';
 
-interface Item { group: string; label: string; detail?: string; keywords?: string; icon: ReactNode; run: () => void }
+interface Item { group: string; label: string; detail?: string; keywords?: string; icon: ReactNode; run: () => void | Promise<void> }
 
 export function Palette({ onClose }: { onClose: () => void }) {
   const ui = useUi();
   const { mode } = useAppearance();
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
+  const [actionErr, setActionErr] = useState<string>();
   const [chats, setChats] = useState<{ project: string; projectId: string; chat: ChatSummary }[]>([]);
 
   useEffect(() => {
@@ -45,13 +47,26 @@ export function Palette({ onClose }: { onClose: () => void }) {
         group: 'Runs', label: firstLine(r.prompt), icon: <StatusIcon status={r.merged ? 'done' : r.status} size={15} />, run: () => navigate(`/runs/${r.id}`),
       })),
     ];
+    const m = window.location.pathname.match(/^\/projects\/([^/]+)\/chat(?:\/([^/]+))?/);
+    if (m) {
+      const pid = decodeURIComponent(m[1]);
+      const cid = m[2] ? decodeURIComponent(m[2]) : chats.filter((c) => c.projectId === pid).map((c) => c.chat).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id;
+      if (cid) all.splice(2, 0, { group: 'Actions', label: 'Compact current chat', icon: <Minimize2 size={15} />, run: () => requestCompact(pid, cid) });
+    }
     const needle = q.trim().toLowerCase();
     return (needle ? all.filter((i) => `${i.label} ${i.keywords ?? ''}`.toLowerCase().includes(needle)) : all).slice(0, 40);
   }, [q, ui, chats, mode]);
 
-  const choose = (i: Item) => {
+  const choose = async (i: Item) => {
+    setActionErr(undefined);
+    try {
+      const r = i.run();
+      if (r instanceof Promise) { await r; onClose(); return; }
+    } catch (e) {
+      setActionErr(compactErrorText(e));
+      return;
+    }
     onClose();
-    i.run();
   };
 
   return (
@@ -63,7 +78,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
             autoFocus
             value={q}
             placeholder="Search projects, chats, runs, actions…"
-            onChange={(e) => { setQ(e.target.value); setSel(0); }}
+            onChange={(e) => { setQ(e.target.value); setSel(0); setActionErr(undefined); }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
               if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(s + 1, items.length - 1)); }
@@ -73,6 +88,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
           />
         </div>
         <div className="palette-list">
+          {actionErr && <div className="palette-group action-error" role="alert">{actionErr}</div>}
           {items.map((i, n) => (
             <div key={`${i.group}-${n}`}>
               {(n === 0 || items[n - 1].group !== i.group) && <div className="palette-group">{i.group}</div>}

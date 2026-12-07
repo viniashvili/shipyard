@@ -107,6 +107,8 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/chats/{chat}", get(get_chat).patch(rename_chat).delete(delete_chat))
         .route("/projects/{id}/chats/{chat}/messages", post(send_message))
         .route("/projects/{id}/chats/{chat}/stop", post(stop_chat))
+        .route("/projects/{id}/chats/{chat}/compact", post(compact_chat))
+        .route("/projects/{id}/chats/{chat}/handoff", get(get_handoff).put(put_handoff))
         .route("/projects/{id}/chats/{chat}/proposals/{pid}/start", post(start_proposal))
         .route("/projects/{id}/chats/{chat}/proposals/{pid}/dismiss", post(dismiss_proposal))
         .route("/projects/{id}/export-claude", post(export_claude))
@@ -173,18 +175,38 @@ async fn remove_project(UrlPath(id): UrlPath<String>) -> ApiResult {
 
 async fn get_config(UrlPath(id): UrlPath<String>) -> ApiResult {
     let project = projects::get_project(&id)?;
-    Ok(Json(json!({ "raw": projects::read_config_raw(&project), "chatAutoStart": projects::load_config(&project).chat_auto_start == Some(true) })))
+    let cfg = projects::load_config(&project);
+    Ok(Json(json!({
+        "raw": projects::read_config_raw(&project),
+        "chatAutoStart": cfg.chat_auto_start == Some(true),
+        "chatAutoCompact": cfg.chat_auto_compact == Some(true),
+        "chatCompactThreshold": projects::compact_threshold(&cfg),
+    })))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConfigPatch {
-    chat_auto_start: bool,
+    chat_auto_start: Option<bool>,
+    chat_auto_compact: Option<bool>,
+    chat_compact_threshold: Option<i64>,
 }
 
 async fn patch_config(UrlPath(id): UrlPath<String>, Json(b): Json<ConfigPatch>) -> ApiResult {
     let project = projects::get_project(&id)?;
-    let raw = projects::set_config_key(&projects::read_config_raw(&project), "chatAutoStart", &b.chat_auto_start.to_string());
+    if b.chat_compact_threshold.is_some_and(|t| !(50..=95).contains(&t)) {
+        return Err(anyhow::anyhow!("chatCompactThreshold must be a whole number from 50 to 95").into());
+    }
+    let mut raw = projects::read_config_raw(&project);
+    if let Some(v) = b.chat_auto_start {
+        raw = projects::set_config_key(&raw, "chatAutoStart", &v.to_string());
+    }
+    if let Some(v) = b.chat_auto_compact {
+        raw = projects::set_config_key(&raw, "chatAutoCompact", &v.to_string());
+    }
+    if let Some(v) = b.chat_compact_threshold {
+        raw = projects::set_config_key(&raw, "chatCompactThreshold", &v.to_string());
+    }
     projects::save_config_raw(&project, &raw)?;
     Ok(Json(json!({ "ok": true, "raw": raw })))
 }
@@ -261,6 +283,30 @@ async fn send_message(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(S
 
 async fn stop_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>) -> ApiResult {
     Ok(Json(json!({ "ok": true, "stopped": s.chats.stop(&id, &chat)? })))
+}
+
+async fn compact_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    s.chats.meta(&id, &chat)?;
+    s.chats.start_compaction(&id, &chat)?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true }))))
+}
+
+fn handoff_json((content, updated_at): (String, Option<String>)) -> ApiResult {
+    Ok(Json(json!({ "content": content, "updatedAt": updated_at })))
+}
+
+async fn get_handoff(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>) -> ApiResult {
+    handoff_json(s.chats.read_handoff(&id, &chat)?)
+}
+
+#[derive(Deserialize)]
+struct ContentBody {
+    #[serde(default)]
+    content: String,
+}
+
+async fn put_handoff(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>, Json(b): Json<ContentBody>) -> ApiResult {
+    handoff_json(s.chats.write_handoff(&id, &chat, &b.content)?)
 }
 
 #[derive(Deserialize, Default)]

@@ -8,6 +8,7 @@ import { DockBanner, Kanban } from './Board.tsx';
 import { LibraryEditor } from './Library.tsx';
 import { AgentsPanel } from './Agents.tsx';
 import { ChatTab } from './Chat.tsx';
+import { CompactSettings, DEFAULT_COMPACT_THRESHOLD } from './ChatCompactSettings.tsx';
 
 type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'settings';
 const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Roles'], ['workflows', 'Workflows'], ['settings', 'Settings']];
@@ -72,7 +73,7 @@ function AgentsTab({ projectId }: { projectId: string }) {
   );
 }
 
-function ChatSettings({ projectId, value, loaded, onSaved }: { projectId: string; value: boolean; loaded: boolean; onSaved: () => void }) {
+function ChatSettings({ projectId, value, loaded, onSaved, compact }: { projectId: string; value: boolean; loaded: boolean; onSaved: () => void; compact: { enabled: boolean; threshold: number } }) {
   const [auto, setAuto] = useState(value);
   const [err, setErr] = useState<string>();
   useEffect(() => setAuto(value), [value]);
@@ -98,6 +99,7 @@ function ChatSettings({ projectId, value, loaded, onSaved }: { projectId: string
           <span className="hint" style={{ display: 'block' }}>When on, the lead's proposed runs start immediately without asking. They cost money.</span>
         </span>
       </label>
+      <CompactSettings projectId={projectId} enabled={compact.enabled} threshold={compact.threshold} loaded={loaded} onSaved={onSaved} />
       {err && <span className="action-error">{err}</span>}
     </section>
   );
@@ -105,7 +107,7 @@ function ChatSettings({ projectId, value, loaded, onSaved }: { projectId: string
 
 function Settings({ projectId, name, path }: { projectId: string; name: string; path: string }) {
   const ui = useUi();
-  const cfg = useFetch<{ raw: string; chatAutoStart?: boolean }>(`/projects/${projectId}/config`);
+  const cfg = useFetch<{ raw: string; chatAutoStart?: boolean; chatAutoCompact?: boolean; chatCompactThreshold?: number }>(`/projects/${projectId}/config`);
   const [raw, setRaw] = useState('');
   const [saved, setSaved] = useState(false);
   const [exportMsg, setExportMsg] = useState<string>();
@@ -114,7 +116,8 @@ function Settings({ projectId, name, path }: { projectId: string; name: string; 
 
   return (
     <div className="page narrow">
-      <ChatSettings projectId={projectId} value={!!cfg.data?.chatAutoStart} loaded={!!cfg.data} onSaved={cfg.reload} />
+      <ChatSettings projectId={projectId} value={!!cfg.data?.chatAutoStart} loaded={!!cfg.data} onSaved={cfg.reload}
+        compact={{ enabled: !!cfg.data?.chatAutoCompact, threshold: cfg.data?.chatCompactThreshold ?? DEFAULT_COMPACT_THRESHOLD }} />
       <section className="card stack">
         <div className="row"><h2>config.yaml</h2><span className="spacer" /><span className="hint mono">.orchestrator/config.yaml</span></div>
         <p className="hint">Project notes every agent sees, test command, default workflow, per-agent models, budget and parallelism.</p>

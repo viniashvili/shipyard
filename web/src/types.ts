@@ -191,6 +191,10 @@ export interface ChatSummary {
   updatedAt: string;
   costUsd: number;
   streaming?: boolean;
+  contextTokens?: number | null;
+  contextWindow?: number | null;
+  handoffAt?: string | null;
+  compacting?: boolean;
 }
 
 export interface ToolUse {
@@ -214,7 +218,10 @@ export type ChatMessage =
   | { kind: 'user'; id: string; ts: string; text: string }
   | { kind: 'assistant'; id: string; ts: string; text: string; tools: ToolUse[]; costUsd: number; stopped: boolean }
   | { kind: 'error'; id: string; ts: string; text: string }
-  | { kind: 'proposal'; id: string; ts: string; proposal: Proposal };
+  | { kind: 'proposal'; id: string; ts: string; proposal: Proposal }
+  | { kind: 'compacted'; id: string; ts: string; auto: boolean; pct?: number | null };
+
+export interface ChatHandoff { content: string; updatedAt: string | null }
 
 export type ChatEvent =
   | { kind: 'start'; messageId: string }
