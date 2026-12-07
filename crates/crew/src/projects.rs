@@ -35,6 +35,9 @@ maxParallelAgents: 3
 
 # Which Claude Code settings agents load: "project" keeps your personal plugins/hooks out.
 settingSources: project
+
+# Start the lead's run proposals immediately instead of waiting for you to press Start.
+# chatAutoStart: false
 "#;
 
 pub fn list_projects() -> Vec<Project> {
@@ -42,7 +45,7 @@ pub fn list_projects() -> Vec<Project> {
 }
 
 pub fn get_project(id: &str) -> Result<Project> {
-    list_projects().into_iter().find(|p| p.id == id).ok_or_else(|| anyhow!("unknown project {id}"))
+    list_projects().into_iter().find(|p| p.id == id).ok_or_else(|| coded("NOT_FOUND", format!("unknown project {id}")))
 }
 
 /// Register a directory. `init_git` must be true to turn a non-repo into one.
@@ -72,6 +75,7 @@ pub async fn add_project(dir: &str, init_git: bool, name: Option<String>) -> Res
         fs::write(&cfg, DEFAULT_CONFIG_YAML)?;
     }
     git::exclude_from_git(&abs, ".orchestrator/runs/").await?;
+    git::exclude_from_git(&abs, ".orchestrator/chats/").await?;
 
     let mut projects = list_projects();
     if let Some(existing) = projects.iter().find(|p| p.path == path) {
@@ -113,6 +117,55 @@ pub fn save_config_raw(project: &Project, raw: &str) -> Result<()> {
     Ok(())
 }
 
+/// Set a top-level scalar key in YAML text, keeping comments and other lines. Replaces the
+/// first uncommented `key:` line (or a commented-out `# key:` placeholder is left alone and the key appended).
+pub fn set_config_key(raw: &str, key: &str, value: &str) -> String {
+    let prefix = format!("{key}:");
+    let mut replaced = false;
+    let mut lines: Vec<String> = raw
+        .lines()
+        .map(|l| {
+            if !replaced && l.starts_with(&prefix) {
+                replaced = true;
+                format!("{key}: {value}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !replaced {
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.push(format!("{key}: {value}"));
+    }
+    lines.join("\n") + "\n"
+}
+
 pub fn exists(project: &Project) -> bool {
     Path::new(&project.path).is_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_config_key_replaces_and_appends() {
+        let raw = "# note\nbudgetUsd: 20\nchatAutoStart: false\nmaxParallelAgents: 3\n";
+        let out = set_config_key(raw, "chatAutoStart", "true");
+        assert_eq!(out, "# note\nbudgetUsd: 20\nchatAutoStart: true\nmaxParallelAgents: 3\n");
+        let out = set_config_key("# c\nbudgetUsd: 20\n\n", "chatAutoStart", "true");
+        assert_eq!(out, "# c\nbudgetUsd: 20\nchatAutoStart: true\n");
+        let out = set_config_key(DEFAULT_CONFIG_YAML, "chatAutoStart", "true");
+        assert!(out.contains("# chatAutoStart: false") && out.contains("\nchatAutoStart: true\n"));
+        assert_eq!(serde_yaml::from_str::<ProjectConfig>(&out).unwrap().chat_auto_start, Some(true));
+    }
+
+    #[test]
+    fn config_without_chat_auto_start_is_false() {
+        let cfg: ProjectConfig = serde_yaml::from_str::<Option<ProjectConfig>>(DEFAULT_CONFIG_YAML).unwrap().unwrap_or_default();
+        assert_eq!(cfg.chat_auto_start, None);
+        assert!(!cfg.chat_auto_start.unwrap_or(false));
+    }
 }

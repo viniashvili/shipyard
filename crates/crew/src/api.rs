@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::services::{ServeDir, ServeFile};
 
+use crate::chat::{self, ChatManager};
 use crate::engine::Engine;
 use crate::error::Coded;
 use crate::export::export_claude_agents;
@@ -32,6 +33,7 @@ pub struct DesktopHooks {
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Arc<Engine>,
+    pub chats: Arc<ChatManager>,
     pub desktop: Option<Arc<DesktopHooks>>,
 }
 
@@ -46,7 +48,13 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let code = self.0.downcast_ref::<Coded>().map(|c| c.code);
-        (StatusCode::BAD_REQUEST, Json(json!({ "error": self.0.to_string(), "code": code }))).into_response()
+        let status = match code {
+            Some("NOT_FOUND") => StatusCode::NOT_FOUND,
+            Some("CONFLICT") => StatusCode::CONFLICT,
+            Some("FORBIDDEN") => StatusCode::FORBIDDEN,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        (status, Json(json!({ "error": self.0.to_string(), "code": code }))).into_response()
     }
 }
 
@@ -94,7 +102,13 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/projects", get(list_projects).post(add_project))
         .route("/projects/{id}", delete(remove_project))
-        .route("/projects/{id}/config", get(get_config).put(put_config))
+        .route("/projects/{id}/config", get(get_config).put(put_config).patch(patch_config))
+        .route("/projects/{id}/chats", get(list_chats).post(create_chat))
+        .route("/projects/{id}/chats/{chat}", get(get_chat).patch(rename_chat).delete(delete_chat))
+        .route("/projects/{id}/chats/{chat}/messages", post(send_message))
+        .route("/projects/{id}/chats/{chat}/stop", post(stop_chat))
+        .route("/projects/{id}/chats/{chat}/proposals/{pid}/start", post(start_proposal))
+        .route("/projects/{id}/chats/{chat}/proposals/{pid}/dismiss", post(dismiss_proposal))
         .route("/projects/{id}/export-claude", post(export_claude))
         .route("/library", get(get_library))
         .route("/library/agents", put(put_agent))
@@ -106,6 +120,7 @@ pub fn router(state: AppState) -> Router {
         .route("/runs", get(list_runs).post(create_run))
         .route("/runs/{id}", get(get_run).delete(delete_run))
         .route("/runs/{id}/events", get(run_events))
+        .route("/runs/{id}/follow-up", post(follow_up))
         .route("/runs/{id}/approve", post(approve))
         .route("/runs/{id}/reject", post(reject))
         .route("/runs/{id}/cancel", post(cancel))
@@ -119,7 +134,7 @@ pub fn router(state: AppState) -> Router {
         .route("/open-external", post(open_external));
 
     let dist = web_dist();
-    let app = Router::new().nest("/api", api).route("/ws", get(ws));
+    let app = Router::new().nest("/api", api).route("/ws", get(ws)).route("/mcp", post(crate::mcp::handler));
     let app = if dist.join("index.html").exists() {
         app.fallback_service(ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))))
     } else {
@@ -155,7 +170,21 @@ async fn remove_project(UrlPath(id): UrlPath<String>) -> ApiResult {
 }
 
 async fn get_config(UrlPath(id): UrlPath<String>) -> ApiResult {
-    Ok(Json(json!({ "raw": projects::read_config_raw(&projects::get_project(&id)?) })))
+    let project = projects::get_project(&id)?;
+    Ok(Json(json!({ "raw": projects::read_config_raw(&project), "chatAutoStart": projects::load_config(&project).chat_auto_start == Some(true) })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigPatch {
+    chat_auto_start: bool,
+}
+
+async fn patch_config(UrlPath(id): UrlPath<String>, Json(b): Json<ConfigPatch>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    let raw = projects::set_config_key(&projects::read_config_raw(&project), "chatAutoStart", &b.chat_auto_start.to_string());
+    projects::save_config_raw(&project, &raw)?;
+    Ok(Json(json!({ "ok": true, "raw": raw })))
 }
 
 #[derive(Deserialize)]
@@ -178,6 +207,76 @@ struct ExportBody {
 async fn export_claude(UrlPath(id): UrlPath<String>, body: Option<Json<ExportBody>>) -> ApiResult {
     let overwrite = body.map(|b| b.overwrite).unwrap_or(false);
     to_json(export_claude_agents(&projects::get_project(&id)?, overwrite)?)
+}
+
+// ---------------------------------------------------------------- chats
+
+async fn list_chats(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    projects::get_project(&id)?;
+    Ok(Json(Value::Array(s.chats.list(&id).iter().map(chat::summary).collect())))
+}
+
+#[derive(Deserialize, Default)]
+struct CreateChat {
+    title: Option<String>,
+}
+
+async fn create_chat(State(s): State<AppState>, UrlPath(id): UrlPath<String>, body: Option<Json<CreateChat>>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    let meta = s.chats.create(&project, body.and_then(|b| b.0.title)).await?;
+    Ok(Json(chat::summary(&meta)))
+}
+
+async fn get_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>) -> ApiResult {
+    let (meta, messages) = s.chats.get(&id, &chat)?;
+    Ok(Json(json!({ "chat": chat::summary(&meta), "messages": messages })))
+}
+
+#[derive(Deserialize)]
+struct TitleBody {
+    #[serde(default)]
+    title: String,
+}
+
+async fn rename_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>, Json(b): Json<TitleBody>) -> ApiResult {
+    Ok(Json(chat::summary(&s.chats.rename(&id, &chat, &b.title)?)))
+}
+
+async fn delete_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>) -> ApiResult {
+    s.chats.delete(&id, &chat)?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct TextBody {
+    #[serde(default)]
+    text: String,
+}
+
+async fn send_message(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>, Json(b): Json<TextBody>) -> ApiResult {
+    Ok(Json(json!({ "message": s.chats.send_message(&id, &chat, &b.text).await? })))
+}
+
+async fn stop_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>) -> ApiResult {
+    Ok(Json(json!({ "ok": true, "stopped": s.chats.stop(&id, &chat)? })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct StartBody {
+    prompt: Option<String>,
+    workflow: Option<String>,
+    model_override: Option<String>,
+}
+
+async fn start_proposal(State(s): State<AppState>, UrlPath((id, chat, pid)): UrlPath<(String, String, String)>, body: Option<Json<StartBody>>) -> ApiResult {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    let (message, run) = s.chats.start_proposal(&id, &chat, &pid, b.prompt, b.workflow, b.model_override).await?;
+    Ok(Json(json!({ "message": message, "run": run })))
+}
+
+async fn dismiss_proposal(State(s): State<AppState>, UrlPath((id, chat, pid)): UrlPath<(String, String, String)>) -> ApiResult {
+    Ok(Json(json!({ "message": s.chats.dismiss_proposal(&id, &chat, &pid)? })))
 }
 
 // ---------------------------------------------------------------- library
@@ -279,6 +378,16 @@ async fn delete_run(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> 
 
 async fn run_events(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
     to_json(s.engine.store.read_events(&id))
+}
+
+#[derive(Deserialize)]
+struct FollowUpBody {
+    #[serde(default)]
+    message: String,
+}
+
+async fn follow_up(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(b): Json<FollowUpBody>) -> ApiResult {
+    to_json(s.engine.follow_up(&id, &b.message).await?)
 }
 
 async fn approve(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
