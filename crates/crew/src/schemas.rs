@@ -24,6 +24,29 @@ pub fn criteria() -> Value {
     })
 }
 
+pub fn follow_up_criteria() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "acceptanceCriteria": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "ignored; ids are assigned by the orchestrator" },
+                        "text": { "type": "string", "description": "Observable, testable statement" }
+                    },
+                    "required": ["text"]
+                }
+            },
+            "large": { "type": "boolean", "description": "true only if the change needs several independent parallel tasks" },
+            "summary": { "type": "string" }
+        },
+        "required": ["acceptanceCriteria", "large"]
+    })
+}
+
 pub fn tasks(agent_names: &[String]) -> Value {
     json!({
         "type": "object",
