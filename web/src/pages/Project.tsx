@@ -6,7 +6,6 @@ import { useUi } from '../ui.tsx';
 import { NewTaskButton, Topbar } from '../App.tsx';
 import { DockBanner, Kanban } from './Board.tsx';
 import { ProjectDefs } from './ProjectDefs.tsx';
-import { AgentsPanel } from './Agents.tsx';
 import { ChatTab } from './Chat.tsx';
 import { CompactSettings, DEFAULT_COMPACT_THRESHOLD } from './ChatCompactSettings.tsx';
 
@@ -54,22 +53,12 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
             <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />
           </>
         )}
-        {current === 'agents' && <AgentsTab projectId={id} initial={sub === 'definitions' ? 'definitions' : 'running'} />}
+        {current === 'agents' && <div className="page"><ProjectDefs kind="agents" projectId={id} /></div>}
         {current === 'workflows' && <div className="page"><ProjectDefs kind="workflows" projectId={id} /></div>}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
       </div>
       )}
     </>
-  );
-}
-
-function AgentsTab({ projectId, initial }: { projectId: string; initial: 'running' | 'definitions' }) {
-  const [view, setView] = useState<'running' | 'definitions'>(initial);
-  return (
-    <div className="page">
-      <Tabs<'running' | 'definitions'> value={view} onChange={setView} tabs={[['running', 'Running'], ['definitions', 'Definitions']]} />
-      {view === 'running' ? <AgentsPanel projectId={projectId} /> : <ProjectDefs kind="agents" projectId={projectId} />}
-    </div>
   );
 }
 

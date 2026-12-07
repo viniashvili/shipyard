@@ -1,15 +1,18 @@
 import { resolved } from '../types.ts';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, FileText, GitBranch, GitMerge, Play, Rocket, SendHorizontal, ShieldCheck, Split, Square, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, Split, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
 import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration, money } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
+import { AgentRows, useRunningAgents } from './Agents.tsx';
 import { firstLine, shortId } from '../util.ts';
 import type { StageDef, StageState, Task } from '../types.ts';
 
-type DetailTab = 'changes' | 'artifacts' | 'calls' | 'log';
+interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
+interface RunDiff { stat: string; patch: string; files?: ChangedFile[] }
+type DetailTab = 'files' | 'artifacts' | 'calls' | 'log';
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
 const FU_STAGE = /^follow-up-(\d+)-(.+)$/;
 const followUpOf = (stageId: string) => { const m = FU_STAGE.exec(stageId); return m ? Number(m[1]) : undefined; };
@@ -25,6 +28,7 @@ export function RunPage({ id }: { id: string }) {
   const artifacts = useFetch<{ name: string; size: number }[]>(`/runs/${id}/artifacts`, [run?.updatedAt]);
   const [open, setOpen] = useState<string>();
   const [, tick] = useState(0);
+  const running = useRunningAgents().filter((r) => r.run.id === id);
 
   useLive((m) => {
     if (m.type === 'run' && m.run.id === id) runQ.setData(m.run);
@@ -116,6 +120,13 @@ export function RunPage({ id }: { id: string }) {
         }
       />
       <div className="scroll">
+        <div className="run-layout">
+        {running.length > 0 && (
+          <aside className="agents-side" aria-label="Running agents">
+            <div className="side-title">Working now</div>
+            <AgentRows rows={running} showProject={false} />
+          </aside>
+        )}
         <div className="convo">
           <div className="bubble">{run.prompt}</div>
           <div className="meta-line">
@@ -156,7 +167,6 @@ export function RunPage({ id }: { id: string }) {
               <div className="block-head">
                 <StatusIcon status="done" size={18} />
                 <span className="title">{run.merged ? `Launched into ${run.baseBranch}` : 'Ready to launch'}</span>
-                <span className="aside">{money(run.costUsd)} · {run.invocations.length} agent calls</span>
               </div>
               <div className="block-body say">
                 {run.criteria.length > 0 && (() => {
@@ -166,7 +176,7 @@ export function RunPage({ id }: { id: string }) {
                     : <>All {run.criteria.length} acceptance criteria verified. </>;
                 })()}
                 The work is on <span className="mono">{run.branch}</span>
-                {run.merged ? '.' : ' — review the changes below and launch when you\'re happy.'}
+                {run.merged ? '.' : ' — see the changed files below and launch when you\'re happy.'}
               </div>
             </div>
           )}
@@ -187,6 +197,7 @@ export function RunPage({ id }: { id: string }) {
 
           <Details run={run} events={events.data ?? []} files={files} onOpen={setOpen} />
         </div>
+        </div>
       </div>
       {open && <ArtifactModal runId={id} name={open} version={run.updatedAt} onClose={() => setOpen(undefined)} />}
     </>
@@ -201,7 +212,7 @@ function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional
   if (!run.stages.length) return null;
   return (
     <div className="hull-wrap">
-      <div className="hull-caption mono">{shortId(run.id)} · {run.workflow}</div>
+      <div className="hull-caption mono">{shortId(run.id)}</div>
       <ol className="hull" aria-label="Pipeline">
         {run.stages.map((st) => {
           const state: keyof typeof HULL_WORD =
@@ -516,15 +527,17 @@ function ReviewGate({ run }: { run: Run }) {
 // ---------------------------------------------------------------- details
 
 function Details({ run, events, files, onOpen }: { run: Run; events: LogEvent[]; files: string[]; onOpen: (f: string) => void }) {
-  const [tab, setTab] = useState<DetailTab>('changes');
+  const diff = useFetch<RunDiff>(`/runs/${run.id}/diff`, [run.updatedAt]);
+  const changed = diff.data ? `Changed files (${diff.data.files?.length ?? 0})` : 'Changed files';
+  const [tab, setTab] = useState<DetailTab>('files');
   return (
     <section className="stack" style={{ marginTop: 12 }}>
       <div className="row wrap">
         <h2>Details</h2>
         <span className="spacer" />
-        <Tabs<DetailTab> value={tab} onChange={setTab} tabs={[['changes', 'Changes'], ['artifacts', `Artifacts (${files.length})`], ['calls', `Agent calls (${run.invocations.length})`], ['log', 'Full log']]} />
+        <Tabs<DetailTab> value={tab} onChange={setTab} tabs={[['files', changed], ['artifacts', `Artifacts (${files.length})`], ['calls', `Agent calls (${run.invocations.length})`], ['log', 'Full log']]} />
       </div>
-      {tab === 'changes' && <Changes runId={run.id} version={run.updatedAt} />}
+      {tab === 'files' && <ChangedFiles d={diff} />}
       {tab === 'artifacts' && (files.length
         ? <div className="chips">{files.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} />{f}</button>)}</div>
         : <p className="hint">No artifacts yet.</p>)}
@@ -548,22 +561,30 @@ function ArtifactModal({ runId, name, version, onClose }: { runId: string; name:
   );
 }
 
-function Changes({ runId, version }: { runId: string; version: string }) {
-  const d = useFetch<{ stat: string; patch: string }>(`/runs/${runId}/diff`, [version]);
-  if (d.error) return <ErrorNote error={d.error} />;
+function ChangedFiles({ d }: { d: { data?: RunDiff; error?: string } }) {
+  if (d.error && !d.data) return <ErrorNote error={d.error} />;
   if (!d.data) return <p className="hint">Loading…</p>;
-  if (!d.data.patch) return <p className="hint">No code changes on the run branch yet.</p>;
+  const files = d.data.files ?? [];
+  if (!files.length) return <p className="hint">No code changes on the run branch yet.</p>;
+  const added = files.reduce((n, f) => n + f.added, 0);
+  const removed = files.reduce((n, f) => n + f.removed, 0);
   return (
-    <div className="stack">
-      <pre className="code-block">{d.data.stat}</pre>
-      <pre className="diff">
-        {d.data.patch.split('\n').map((l, i) => (
-          <span key={i} className={l.startsWith('+++') || l.startsWith('---') ? 'd-file' : l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : l.startsWith('@@') ? 'd-hunk' : l.startsWith('diff ') ? 'd-head' : ''}>
-            {l}{'\n'}
-          </span>
-        ))}
-      </pre>
-    </div>
+    <ul className="block" aria-label="Changed files">
+      {files.map((f) => (
+        <li key={f.path} className="file-row">
+          <span className="file-path" title={f.path}>{f.path}</span>
+          {f.binary ? <span className="muted small file-bin">binary</span> : (
+            <>
+              <span className="file-add"><span className="sr-only">added </span>+{f.added}</span>
+              <span className="file-del"><span className="sr-only">removed </span>−{f.removed}</span>
+            </>
+          )}
+        </li>
+      ))}
+      <li className="file-total">
+        {files.length} file{files.length === 1 ? '' : 's'} changed, <span className="file-add">+{added}</span> <span className="file-del">−{removed}</span>
+      </li>
+    </ul>
   );
 }
 
