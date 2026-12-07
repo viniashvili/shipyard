@@ -530,7 +530,12 @@ details > summary { cursor: pointer; }
 .chat-new { position: absolute; left: 50%; bottom: 128px; transform: translateX(-50%); box-shadow: 0 4px 16px color-mix(in srgb, var(--shadow) 80%, transparent); z-index: 2; }
 .chat-composer { max-width: 920px; width: 100%; margin: 0 auto; padding: 8px 24px 16px; min-width: 0; }
 .chat-composer-card { border-radius: var(--radius); padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
-.chat-composer .composer { min-height: 44px; max-height: 200px; }
+.chat-composer .composer { min-height: 44px; max-height: 200px; font-size: 16px; }
+.chat-thread .bubble, .chat-thread .say { font-size: 15.5px; }
+.chat-thread .say .muted { font-size: 14px; }
+.chat-thread .markdown { font-size: 15px; }
+.chat-thread .markdown h1 { font-size: 19px; } .chat-thread .markdown h2 { font-size: 17px; } .chat-thread .markdown h3 { font-size: 15px; }
+.chat-thread .markdown code, .chat-thread .markdown pre code { font-size: 13.5px; }
 .chat-composer-foot { flex-wrap: wrap; gap: 6px 12px; }
 .tool-group { font-size: 12.5px; min-width: 0; }
 .tool-group .disclose { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
