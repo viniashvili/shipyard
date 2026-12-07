@@ -114,6 +114,10 @@ pub struct ProjectConfig {
     pub permission_mode: Option<String>,
     /// Chat proposals start immediately instead of waiting for the user. Absent = false.
     pub chat_auto_start: Option<bool>,
+    /// Compact a chat before the next message once its context is above the threshold. Absent = false.
+    pub chat_auto_compact: Option<bool>,
+    /// Context fill (percent) that triggers auto-compact. Absent = 80; read clamped to 50–95.
+    pub chat_compact_threshold: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
