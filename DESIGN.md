@@ -186,8 +186,12 @@ Gently rounded: 7px (`--radius`) on buttons, inputs, cards, dialogs and nav item
 - **Shape:** 7px radius, 1px border `rgba(200, 200, 205, 0.26)`, padding 6px 12px, label 12.5px at 550 weight with 0.02em tracking.
 - **Default:** faint gray tint fill (7%); hover raises to 12%.
 - **Primary (`light`):** silver fill with ink text; hover Bright Silver.
-- **Ghost:** transparent until hover. **Danger:** red text. **Small:** 3px 9px, 12.5px. Disabled: 45% opacity.
-- **Icon button:** 26px square, 7px radius, muted until hover.
+- **Ghost:** transparent until hover; for back, cancel-like and dismiss actions. **Danger:** red outline on a faint red tint, solid red on hover; every delete or remove uses it. **Small:** 3px 9px, 12.5px. Disabled: 45% opacity.
+- **Icon button:** 28px square, 7px radius, muted until hover (`icon-btn`, or `tool-btn icon` inside a toolbar).
+- **No bare text actions.** An action is a button with one of the classes above. Plain coloured text is only for links inside a sentence.
+- **Show more / fold:** always the `disclose` pattern: a chevron (`<Chev />`) then a 13px, 550-weight label; the chevron turns when open. `<details>` summaries use the same look. No typed arrows (▸ ← →) in place of icons.
+- **Message composers** (chat, new agent/workflow, run follow-up): one card with the textarea and, at the bottom right, a primary Send button with the up-arrow icon. Enter sends, Shift+Enter adds a line.
+- **Inputs:** one field style everywhere, dialogs included.
 
 ### Chips (badges, segmented control)
 - **Badge:** 11px uppercase, 550 weight, 0.06em tracking, 1px 7px padding, 6px radius, 1px border, tinted by status.

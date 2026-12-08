@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { ArrowLeft, FolderOpen } from 'lucide-react';
 import { api, navigate, useFetch } from '../api.ts';
 import { Action, ErrorNote, Tabs } from '../components.tsx';
 import { useUi } from '../ui.tsx';
@@ -69,7 +69,7 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
             <div className="team-switch">
               {section === 'agents'
                 ? <span className="hint">{SECTION_HINT.agents} Shipyard picks how they work together for each task.</span>
-                : <button className="btn ghost small" onClick={() => navigate(`/projects/${id}/agents`)}>← Agents</button>}
+                : <button className="btn ghost small" onClick={() => navigate(`/projects/${id}/agents`)}><ArrowLeft size={13} /> Agents</button>}
               <span className="spacer" />
               <span className="hint">Advanced:</span>
               {SECTIONS.filter((x) => x.id !== 'agents').map((x) => (

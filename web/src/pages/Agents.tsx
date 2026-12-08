@@ -131,7 +131,7 @@ export function AgentRow({ row, action, showProject }: { row: Row; action: strin
       {open && (
         <div className="agent-log" aria-live="off">
           {events ? <InvocationLog events={events} ids={[inv.id]} tall /> : <p className="hint">Loading…</p>}
-          <div className="row agent-open" style={{ marginTop: 8 }}><Link to={`/runs/${run.id}`} className="c-blue small">Open run</Link></div>
+          <div className="row agent-open" style={{ marginTop: 8 }}><Link to={`/runs/${run.id}`} className="btn small">Open run</Link></div>
         </div>
       )}
     </div>

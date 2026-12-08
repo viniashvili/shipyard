@@ -1,8 +1,8 @@
 import { resolved } from '../types.ts';
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, SkipForward, Square, Trash2, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, ShieldCheck, SkipForward, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
-import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, ago, duration } from '../components.tsx';
+import { Chev, Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, ago, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState, toneOf } from '../icons.tsx';
 import { TaskList } from './TaskList.tsx';
 import { useUi } from '../ui.tsx';
@@ -186,7 +186,7 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }:
             <Call inv={inv} open={isOpen(inv.id)} onToggle={() => setToggled((t) => ({ ...t, [inv.id]: !isOpen(inv.id) }))} />
             {inv.id === acAfter && checks > 0 && (
               <details className="ac-box">
-                <summary>Acceptance criteria <span className="muted">· {checks} {passed ? `· ${passed} passed` : ''}</span></summary>
+                <summary><Chev /> Acceptance criteria <span className="muted">· {checks} {passed ? `· ${passed} passed` : ''}</span></summary>
                 <Criteria run={run} />
               </details>
             )}
@@ -391,7 +391,7 @@ function Collapsible({ text: raw }: { text: string }) {
   return (
     <div>
       <Markdown source={full || !long ? text : `${text.slice(0, 420).trimEnd()}…`} />
-      {long && <button className="disclose" onClick={() => setFull(!full)}>{full ? 'Show less' : 'Show more'}</button>}
+      {long && <button className="disclose" aria-expanded={full} onClick={() => setFull(!full)}><Chev /> {full ? 'Show less' : 'Show more'}</button>}
     </div>
   );
 }
@@ -526,7 +526,7 @@ function Details({ run }: { run: Run }) {
   const diff = useFetch<RunDiff>(`/runs/${run.id}/diff`, [run.updatedAt]);
   return (
     <details className="ac-box run-changes">
-      <summary>{diff.data ? `Changed files (${diff.data.files?.length ?? 0})` : 'Changed files'}</summary>
+      <summary><Chev /> {diff.data ? `Changed files (${diff.data.files?.length ?? 0})` : 'Changed files'}</summary>
       <ChangedFiles d={diff} />
     </details>
   );
@@ -657,9 +657,10 @@ function FollowUpBox({ run }: { run: Run }) {
   };
   return (
     <div className="followup-box">
-      <div className="followup-row">
+      <div className="card chat-composer-card">
         <textarea
-          rows={2}
+          className="composer"
+          rows={1}
           value={message}
           disabled={!enabled || busy}
           placeholder="Ask for a change or something more…"
@@ -672,9 +673,12 @@ function FollowUpBox({ run }: { run: Run }) {
             void send();
           }}
         />
-        <button className="btn light" disabled={!enabled || busy || !message.trim()} onClick={send} aria-label="Send follow-up">
-          <SendHorizontal size={14} /> Send <span className="kbd">↵</span>
-        </button>
+        <div className="row chat-composer-foot">
+          <span className="spacer" />
+          <button className="btn light" disabled={!enabled || busy || !message.trim()} onClick={send} aria-label="Send follow-up">
+            <ArrowUp size={14} /> Send
+          </button>
+        </div>
       </div>
       {err && <span className="action-error">{err}</span>}
       {!enabled && <p className="hint">{FOLLOW_UP_DISABLED[run.status]}</p>}

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type MouseEvent, type RefObject } from 'react';
 import { marked } from 'marked';
-import { Check, X } from 'lucide-react';
+import { Check, ChevronRight, X } from 'lucide-react';
 import { UiContext } from './ui.tsx';
 import { api, navigate, type LogEvent, type Run } from './api.ts';
 
@@ -349,4 +349,9 @@ export function DryDock({ size = 'lg', className = '' }: { size?: 'lg' | 'sm'; c
       </g>
     </svg>
   );
+}
+
+/** The one disclosure chevron: put it first in a `.disclose` button or a `<summary>`; it turns when open. */
+export function Chev() {
+  return <ChevronRight size={13} className="chev" aria-hidden />;
 }

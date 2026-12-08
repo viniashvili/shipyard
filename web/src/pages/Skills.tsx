@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Check, ChevronRight, Download, FileCode2, Loader2, Plus, Trash2, Wand2 } from 'lucide-react';
 import { ApiError, api, useFetch, type Library } from '../api.ts';
-import { Action, DryDock, ErrorNote, Modal, toast } from '../components.tsx';
+import { Chev, Action, DryDock, ErrorNote, Modal, toast } from '../components.tsx';
 
 interface Skill { name: string; description: string; linked: boolean; scripts: string[]; setup: boolean }
 interface Found { name: string; description: string; skillMd: string; files: string[]; scripts: string[]; exists: boolean; setup: boolean }
@@ -260,7 +260,7 @@ function AddSkill({ projectId, personal, onClose, onDone, onSetUp }: { projectId
                 {open === s.name && (
                   <div className="found-body">
                     <pre className="code-block found-md">{s.skillMd}</pre>
-                    {s.files.length > 1 && <details className="hint"><summary>All files</summary><pre className="code-block">{s.files.join('\n')}</pre></details>}
+                    {s.files.length > 1 && <details className="hint"><summary><Chev /> All files</summary><pre className="code-block">{s.files.join('\n')}</pre></details>}
                   </div>
                 )}
               </li>

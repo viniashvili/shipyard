@@ -4,7 +4,7 @@ import {
   api, ApiError, navigate, useConnected, useFetch, useLive,
   type ChatMessage, type ChatSummary, type Library, type Proposal, type ToolUse,
 } from '../api.ts';
-import { Action, ErrorNote, Link, Markdown, Modal, ago } from '../components.tsx';
+import { Chev, Action, ErrorNote, Link, Markdown, Modal, ago } from '../components.tsx';
 import { StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
@@ -516,7 +516,7 @@ function ToolGroup({ tools, live }: { tools: ToolUse[]; live?: boolean }) {
   return (
     <div className="tool-group">
       <button className="disclose" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span aria-hidden>{open ? '▾' : '▸'}</span> {label}
+        <Chev /> {label}
       </button>
       {open && (
         <div className="log compact tool-list">

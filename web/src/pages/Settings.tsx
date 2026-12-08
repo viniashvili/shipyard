@@ -4,7 +4,7 @@ import {
   fetchConnections, fetchSettings, saveSettings, testClaude, useFetch,
   type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings, type SkippableStage,
 } from '../api.ts';
-import { Link, RadioSeg, Swatches, toast } from '../components.tsx';
+import { Chev, Link, RadioSeg, Swatches, toast } from '../components.tsx';
 import { CHAT_MODELS, MODELS, modelLabel, settingsChatModel } from '../models.ts';
 import { applyAppearance, normalizeAppearance, ACCENTS } from '../appearance.ts';
 import { useUi } from '../ui.tsx';
@@ -228,7 +228,7 @@ function LibrarySection({ settings, modes }: { settings: Settings; modes: Return
                   <span className="hint">{p ? `${plural(p.agents.length, 'agent')} · ${plural(p.workflows.length, 'workflow')}` : '…'}</span>
                   {p && (
                     <details>
-                      <summary>What's included</summary>
+                      <summary><Chev /> What's included</summary>
                       {p.agents.length === 0 && p.workflows.length === 0 && <p className="hint">Nothing built in.</p>}
                       <div className="chips">{p.agents.map((a) => <code key={`a-${a}`}>{a}</code>)}</div>
                       {p.workflows.length > 0 && <div className="chips">{p.workflows.map((w) => <code key={`w-${w}`}>{w}</code>)}</div>}

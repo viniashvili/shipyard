@@ -38,7 +38,7 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
     onClose();
   };
   const footStart = onDelete && (
-    <button type="button" className="btn delete-btn" onClick={remove}><Trash2 size={14} aria-hidden /> Delete</button>
+    <button type="button" className="btn danger" onClick={remove}><Trash2 size={14} aria-hidden /> Delete</button>
   );
   const formProps = { projectId, existingNames, bare: true, customize, footStart, onCancel: close, onSaved, onDirty: (d: boolean) => { dirty.current = d; } };
 

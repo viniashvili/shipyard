@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Split } from 'lucide-react';
+import { Chev } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
 
 export interface TrackStage {
@@ -73,11 +74,11 @@ export function ClampedText({ text, lines = 2, empty }: { text?: string; lines?:
   return (
     <div className="clamp" ref={box} style={{ '--lines': lines } as CSSProperties}>
       <p ref={para} className={`clamp-text${text ? '' : ' empty'}`}>{text || empty}</p>
-      {over && <button type="button" className="clamp-more" aria-expanded={open} onClick={() => setOpen((o) => !o)}>Show more</button>}
+      {over && <button type="button" className="disclose" aria-expanded={open} onClick={() => setOpen((o) => !o)}><Chev /> Show more</button>}
       {open && (
         <div className="clamp-pop" role="region" aria-label="Full description">
           <p>{text}</p>
-          <button type="button" className="clamp-more" onClick={() => setOpen(false)}>Show less</button>
+          <button type="button" className="disclose" aria-expanded onClick={() => setOpen(false)}><Chev /> Show less</button>
         </div>
       )}
     </div>

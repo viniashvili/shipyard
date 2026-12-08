@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, Check, Pencil, Sparkles, Workflow } from 'lucide-react';
 import { api, ApiError } from '../api.ts';
 import type { GenerateResult, GeneratedAgent } from '../types.ts';
-import { RadioSeg } from '../components.tsx';
+import { Chev, RadioSeg } from '../components.tsx';
 import { AgentIcon, StatusIcon } from '../icons.tsx';
 import { modelLabel } from '../models.ts';
 import { AgentForm, WorkflowForm } from './Library.tsx';
@@ -229,13 +229,13 @@ function BuiltCard({ built, onOpen }: { built: Built; onOpen: () => void }) {
       {r.kind === 'agent' ? (
         <>
           <span className="hint">{modelLabel(r.agent.model) || 'default model'} · {r.agent.tools.length} tools</span>
-          <details className="built-more"><summary>Prompt</summary><pre className="code-block">{r.agent.prompt}</pre></details>
+          <details className="built-more"><summary><Chev /> Prompt</summary><pre className="code-block">{r.agent.prompt}</pre></details>
         </>
       ) : (
         <>
           <span className="hint">{(r.workflow.stages as { id: string }[]).map((s) => s.id).join(' → ')}</span>
           {built.extra.length > 0 && <span className="hint">Also added the agents it needs: {built.extra.join(', ')}</span>}
-          <details className="built-more"><summary>YAML</summary><pre className="code-block">{r.raw}</pre></details>
+          <details className="built-more"><summary><Chev /> YAML</summary><pre className="code-block">{r.raw}</pre></details>
         </>
       )}
     </div>
