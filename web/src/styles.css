@@ -1090,3 +1090,5 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .create-form { padding: 18px 20px 0; }
 .create-form .form-foot { position: static; background: none; padding: 12px 0 16px; }
 .create-form textarea { min-height: 240px; }
+
+.team-switch { display: flex; }
