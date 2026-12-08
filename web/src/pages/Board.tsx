@@ -6,7 +6,7 @@ import { DryDock, ago } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { NewChatButton, Topbar } from '../App.tsx';
-import { firstLine, shortId } from '../util.ts';
+import { firstLine } from '../util.ts';
 
 const COLUMNS = [
   { id: 'working', label: 'On the slipway', color: 'var(--run)' },
@@ -107,7 +107,6 @@ export function RunCard({ run, showProject }: { run: Run; showProject?: boolean 
     <article className={`tcard ${s.column === 'needs' ? 'needs' : ''}`} onClick={() => navigate(`/runs/${run.id}`)} tabIndex={0}
       onKeyDown={(e) => e.key === 'Enter' && navigate(`/runs/${run.id}`)}>
       <div className="tcard-body">
-        <span className="tcard-id mono">{shortId(run.id)}</span>
         {current?.agent ? <AgentIcon name={current.agent} /> : <span className="agent-ico neutral"><StatusIcon status={run.merged ? 'done' : run.status} size={13} /></span>}
         <div className="tcard-title">{firstLine(run.prompt)}</div>
         {showProject && project && (

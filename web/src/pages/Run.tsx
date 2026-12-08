@@ -7,7 +7,7 @@ import { AgentIcon, StatusIcon, agentLabel, runState, toneOf } from '../icons.ts
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { AgentRows, useRunningAgents, type Row } from './Agents.tsx';
-import { filterByRound, firstLine, roundOf, shortId } from '../util.ts';
+import { filterByRound, firstLine, roundOf, unfence } from '../util.ts';
 import type { StageDef, StageState, Task } from '../types.ts';
 
 interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
@@ -125,7 +125,7 @@ export function RunPage({ id }: { id: string }) {
           <SideColumn run={run} running={running} files={files} onOpen={setOpen} />
         </aside>
         <div className="convo">
-          <div className="bubble">{run.prompt}</div>
+          <div className="bubble">{unfence(run.prompt)}</div>
           <div className="meta-line">
             <span>Workflow <b>{run.workflow || `${run.requestedWorkflow}…`}</b></span>
             <span><GitBranch size={12} style={{ verticalAlign: -1 }} /> <span className="mono">{run.branch}</span></span>
@@ -208,7 +208,6 @@ function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional
   if (!run.stages.length) return null;
   return (
     <div className="hull-wrap">
-      <div className="hull-caption mono">{shortId(run.id)}</div>
       <ol className="hull" aria-label="Pipeline">
         {run.stages.map((st) => {
           const state: keyof typeof HULL_WORD =
@@ -223,7 +222,7 @@ function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional
                 {state === 'failed' && <X size={11} aria-hidden className="hull-glyph" />}
                 {st.id}
               </span>
-              <span className="hull-agent">{agentLabel(st.agent, st.id) ?? '—'}{state === 'awaiting' ? ' · inspection' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
+              <span className="hull-agent">{agentLabel(st.agent, st.id) ?? '\u00a0'}{state === 'awaiting' ? ' · inspection' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
               <span className="sr-only">{HULL_WORD[state]}</span>
             </li>
           );

@@ -11,6 +11,7 @@ import { AgentsPage } from './pages/Agents.tsx';
 import { LibraryPage } from './pages/Library.tsx';
 import { AddProjectDialog } from './pages/Dialogs.tsx';
 import { useNewChat } from './pages/Chat.tsx';
+import { firstLine } from './util.ts';
 import { Palette as CommandPalette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
 import { SettingsPage } from './pages/Settings.tsx';
@@ -172,7 +173,7 @@ function Sidebar({ section, id }: { section?: string; id?: string }) {
             {open && runs.map((r) => (
               <Link key={r.id} to={`/runs/${r.id}`} className={`side-item sub ${section === 'runs' && id === r.id ? 'active' : ''}`} title={r.prompt}>
                 <StatusIcon status={r.merged ? 'done' : r.status} size={14} />
-                <span className="label">{r.prompt.split('\n')[0]}</span>
+                <span className="label">{firstLine(r.prompt)}</span>
               </Link>
             ))}
           </div>

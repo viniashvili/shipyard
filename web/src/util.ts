@@ -8,9 +8,11 @@ export function upsert(list: Run[], run: Run) {
   return next;
 }
 
-export const firstLine = (s: string) => s.split('\n')[0];
+/** First meaningful line, skipping blank lines and code fences (``` / ~~~). */
+/** The text without a code fence wrapping the whole of it. */
+export const unfence = (s: string) => s.trim().replace(/^(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1\s*$/, '$2');
 
-export const shortId = (id: string) => `SY-${id.slice(0, 4).toUpperCase()}`;
+export const firstLine = (s: string) => s.split('\n').map((l) => l.trim()).find((l) => l && !/^(`{3,}|~{3,})\S*$/.test(l)) ?? '';
 
 /** Round of a stage id: 0 = the original run, N = "follow-up-N-*". */
 export const roundOf = (stageId: string) => {
