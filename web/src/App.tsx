@@ -9,7 +9,8 @@ import { ProjectPage } from './pages/Project.tsx';
 import { RunPage } from './pages/Run.tsx';
 import { AgentsPage } from './pages/Agents.tsx';
 import { LibraryPage } from './pages/Library.tsx';
-import { NewTaskDialog, AddProjectDialog } from './pages/Dialogs.tsx';
+import { AddProjectDialog } from './pages/Dialogs.tsx';
+import { useNewChat } from './pages/Chat.tsx';
 import { Palette as CommandPalette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
 import { SettingsPage } from './pages/Settings.tsx';
@@ -34,7 +35,7 @@ export function App() {
   const projects = useFetch<ProjectRow[]>('/projects');
   const runsQ = useFetch<Run[]>('/runs');
   const settings = useFetch<Settings>('/settings');
-  const [dialog, setDialog] = useState<null | { kind: 'task'; projectId?: string } | { kind: 'project' } | { kind: 'palette' }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'project' } | { kind: 'palette' }>(null);
   const [navOpen, setNavOpen] = useState(false);
 
   useLive((m) => {
@@ -82,7 +83,6 @@ export function App() {
     projects: projects.data ?? [],
     runs: runsQ.data ?? [],
     reloadProjects: projects.reload,
-    newTask: (projectId?: string) => setDialog({ kind: 'task', projectId }),
     addProject: () => setDialog({ kind: 'project' }),
     openPalette: () => setDialog({ kind: 'palette' }),
     toggleNav: () => setNavOpen((x) => !x),
@@ -119,7 +119,6 @@ export function App() {
         <div className="main" onClick={() => navOpen && setNavOpen(false)}>{page}</div>
       </div>
       <ToastHost />
-      {dialog?.kind === 'task' && <NewTaskDialog projectId={dialog.projectId} onClose={close} />}
       {dialog?.kind === 'project' && <AddProjectDialog onClose={close} />}
       {dialog?.kind === 'palette' && <CommandPalette onClose={close} />}
     </UiContext.Provider>
@@ -209,11 +208,11 @@ export function Topbar({ icon, title, sub, actions }: { icon?: ReactNode; title:
   );
 }
 
-export function NewTaskButton({ projectId }: { projectId?: string }) {
-  const ui = useUi();
+export function NewChatButton({ projectId }: { projectId?: string }) {
+  const newChat = useNewChat();
   return (
-    <button className="btn light" title="New task" aria-label="New task" onClick={() => (ui.projects.length ? ui.newTask(projectId) : ui.addProject())}>
-      <Plus size={15} /> Lay keel
+    <button className="btn light" title="New chat" aria-label="New chat" onClick={() => void newChat(projectId).catch((e) => toast({ text: (e as Error).message, kind: 'error' }))}>
+      <Plus size={15} /> New chat
     </button>
   );
 }

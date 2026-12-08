@@ -32,6 +32,23 @@ function upsertMessage(list: ChatMessage[], m: ChatMessage) {
 }
 const shorten = (s: string, n = 80) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
+/** Create an empty chat in a project (shared by the chat tab, "New chat" buttons and the palette). */
+export const createChat = (projectId: string) => api<ChatSummary>('POST', `/projects/${projectId}/chats`, {});
+
+/**
+ * "New chat" entry point: a fresh chat in `projectId`, else in the project with the latest run
+ * (falling back to the first project); with no projects it opens Add project.
+ */
+export function useNewChat() {
+  const ui = useUi();
+  return async (projectId?: string) => {
+    if (!ui.projects.length) { ui.addProject(); return; }
+    const id = projectId ?? ui.runs.find((r) => ui.projects.some((p) => p.id === r.projectId))?.projectId ?? ui.projects[0].id;
+    const c = await createChat(id);
+    navigate(`/projects/${id}/chat/${c.id}`);
+  };
+}
+
 // ---------------------------------------------------------------- tab (list + pane)
 export function ChatTab({ projectId, chatId }: { projectId: string; chatId?: string }) {
   const connected = useConnected();
@@ -68,7 +85,7 @@ export function ChatTab({ projectId, chatId }: { projectId: string; chatId?: str
   const open = (id: string) => { setDrawer(false); navigate(`/projects/${projectId}/chat/${id}`); };
 
   const create = async () => {
-    const c = await api<ChatSummary>('POST', `/projects/${projectId}/chats`, {});
+    const c = await createChat(projectId);
     setChats((l) => upsertChat(l ?? [], c));
     return c;
   };

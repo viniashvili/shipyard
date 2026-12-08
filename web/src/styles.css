@@ -225,7 +225,6 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-2); }
 .field > span { font-weight: 550; }
-.field.inline { flex-direction: row; align-items: center; gap: 8px; }
 .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: var(--text-2); }
 
 /* ---------------------------------------------------------------- layout helpers */
