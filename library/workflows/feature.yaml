@@ -6,7 +6,6 @@ stages:
     agent: product-manager
     produces: [spec.md]
     output: criteria
-    approval: true
   - id: design
     type: agent
     agent: designer

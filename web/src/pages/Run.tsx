@@ -587,12 +587,6 @@ function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[];
 
 // ---------------------------------------------------------------- follow-up box
 
-const SIZE_HINT: Record<'auto' | FollowUpSize, (workflow: string) => string> = {
-  auto: () => 'Picks small for fixes and tweaks, the full workflow for new features or design changes.',
-  small: () => 'Spec, one build step and verification. For fixes and contained tweaks.',
-  full: (wf) => `Runs the whole ${wf || 'workflow'} again for this message, approvals included.`,
-};
-
 const FOLLOW_UP_DISABLED: Record<string, string> = {
   running: 'Agents are working. You can send a follow-up when this run finishes.',
   queued: 'Agents are working. You can send a follow-up when this run finishes.',
@@ -602,7 +596,6 @@ const FOLLOW_UP_DISABLED: Record<string, string> = {
 
 function FollowUpBox({ run }: { run: Run }) {
   const [message, setMessage] = useState('');
-  const [size, setSize] = useState<'auto' | FollowUpSize>('auto');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
   const enabled = ['completed', 'failed', 'cancelled'].includes(run.status);
@@ -611,9 +604,8 @@ function FollowUpBox({ run }: { run: Run }) {
     setBusy(true);
     setErr(undefined);
     try {
-      await api('POST', `/runs/${run.id}/follow-up`, { message: message.trim(), size: size === 'auto' ? undefined : size });
+      await api('POST', `/runs/${run.id}/follow-up`, { message: message.trim() });
       setMessage('');
-      setSize('auto');
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -627,7 +619,7 @@ function FollowUpBox({ run }: { run: Run }) {
           rows={2}
           value={message}
           disabled={!enabled || busy}
-          placeholder="Send a follow-up on this branch…"
+          placeholder="Ask for a change or something more…"
           aria-label="Follow-up message"
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={(e) => {
@@ -641,17 +633,6 @@ function FollowUpBox({ run }: { run: Run }) {
           <SendHorizontal size={14} /> Send <span className="kbd">↵</span>
         </button>
       </div>
-      {enabled && (
-        <div className="row wrap small" role="radiogroup" aria-label="Follow-up size" style={{ gap: 6 }}>
-          {(['auto', 'small', 'full'] as const).map((v) => (
-            <button key={v} type="button" role="radio" aria-checked={size === v} className={`chip${size === v ? ' on' : ''}`} disabled={busy} onClick={() => setSize(v)}
-              title={SIZE_HINT[v](run.workflow)}>
-              {v === 'auto' ? 'Auto' : v === 'small' ? 'Small' : 'Full workflow'}
-            </button>
-          ))}
-          <span className="muted">{SIZE_HINT[size](run.workflow)}</span>
-        </div>
-      )}
       {err && <span className="action-error">{err}</span>}
       {!enabled && <p className="hint">{FOLLOW_UP_DISABLED[run.status]}</p>}
       {enabled && (run.status === 'failed' || run.status === 'cancelled') && (
