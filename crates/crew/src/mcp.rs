@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 
 use crate::api::AppState;
 use crate::chat::{MCP_TOOLS, ProposalKind, ProposalStatus};
-use crate::library::check_workflow_runnable;
+use crate::library::{check_workflow_runnable, load_project_workflows, project_library_empty};
 use crate::projects::get_project;
+use crate::system_agents::EMPTY_LIBRARY_MSG;
 use crate::types::{Run, RunStatus};
 
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
@@ -150,6 +151,28 @@ pub async fn handle(state: &AppState, chat_id: Option<&str>, req: Value) -> Opti
     })
 }
 
+/// Errors (as tool messages) when a proposal can't work: an empty library, or a named workflow that
+/// is unknown or can't run. `auto` and no workflow always pass once the library has something in it.
+fn check_library_usable(project: &crate::types::Project, workflow: Option<&str>) -> Result<(), String> {
+    if project_library_empty(project) {
+        return Err(EMPTY_LIBRARY_MSG.into());
+    }
+    match workflow.filter(|w| *w != "auto") {
+        Some(w) => check_workflow_runnable(project, w).map_err(|e| runnable_hint(project, e.to_string())),
+        None => Ok(()),
+    }
+}
+
+/// The check's error plus the project's runnable workflow names, so the assistant can correct itself.
+fn runnable_hint(project: &crate::types::Project, err: String) -> String {
+    let runnable: Vec<String> = load_project_workflows(project).0.keys().filter(|n| check_workflow_runnable(project, n).is_ok()).cloned().collect();
+    if runnable.is_empty() {
+        format!("{err}. Use \"auto\".")
+    } else {
+        format!("{err}. Pick one of: {}, or use \"auto\".", runnable.join(", "))
+    }
+}
+
 fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
@@ -197,13 +220,14 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
             let chat = chat_id.filter(|_| chat_project.is_some()).ok_or("this tool only works inside a chat (missing or unknown chat id)")?;
             let project = chat_project.clone().unwrap_or_default();
             let reason = str_arg(args, "reason").map(String::from);
+            let p = get_project(&project).map_err(|e| e.to_string())?;
+            if name == "propose_follow_up" {
+                check_library_usable(&p, None)?;
+            }
             let proposal = if name == "propose_run" {
                 let prompt = str_arg(args, "prompt").ok_or("prompt is required")?;
                 let workflow = str_arg(args, "workflow").map(String::from);
-                if let Some(w) = workflow.as_deref().filter(|w| *w != "auto") {
-                    let p = get_project(&project).map_err(|e| e.to_string())?;
-                    check_workflow_runnable(&p, w).map_err(|e| e.to_string())?;
-                }
+                check_library_usable(&p, workflow.as_deref())?;
                 state.chats.add_proposal(chat, ProposalKind::Run, prompt, workflow, None, reason).await
             } else {
                 let run_id = str_arg(args, "runId").ok_or("runId is required")?;
@@ -297,5 +321,48 @@ mod tests {
             let r = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } })).await.unwrap();
             assert_eq!(r["result"]["isError"], true, "{name}");
         }
+    }
+
+    fn scratch(tag: &str, config: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, crate::types::Project) {
+        let dir = std::env::temp_dir().join(format!("shipyard-mcp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        std::fs::create_dir_all(dir.join(".orchestrator/workflows")).unwrap();
+        std::fs::write(dir.join(".orchestrator/config.yaml"), config).unwrap();
+        for (f, body) in files {
+            std::fs::write(dir.join(".orchestrator").join(f), body).unwrap();
+        }
+        let p = crate::types::Project { id: tag.into(), name: tag.into(), path: dir.display().to_string(), added_at: String::new() };
+        (dir, p)
+    }
+
+    #[test]
+    fn empty_library_rejects_every_proposal() {
+        let (dir, p) = scratch("mcp-empty", "enabledAgents: []\nenabledWorkflows: []\n", &[]);
+        for w in [None, Some("auto"), Some("feature"), Some("nope")] {
+            assert_eq!(check_library_usable(&p, w), Err(EMPTY_LIBRARY_MSG.to_string()), "{w:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_or_not_runnable_workflow_lists_the_runnable_ones() {
+        let wf = "name: mine\nstages:\n  - id: a\n    type: agent\n    agent: zed\n";
+        let broken = "name: broken\nstages:\n  - id: a\n    type: agent\n    agent: ghost\n";
+        let files = [("agents/zed.md", "---\nname: zed\n---\nhi"), ("workflows/mine.yaml", wf), ("workflows/broken.yaml", broken)];
+        let (dir, p) = scratch("mcp-wf", "enabledAgents: []\nenabledWorkflows: [mine, broken]\n", &files);
+        assert_eq!(check_library_usable(&p, Some("mine")), Ok(()));
+        assert_eq!(check_library_usable(&p, Some("auto")), Ok(()));
+        assert_eq!(check_library_usable(&p, None), Ok(()));
+        let e = check_library_usable(&p, Some("missing")).unwrap_err();
+        assert_eq!(e, "unknown workflow \"missing\". Pick one of: mine, or use \"auto\".");
+        let e = check_library_usable(&p, Some("broken")).unwrap_err();
+        assert!(e.starts_with("workflow \"broken\" needs agent \"ghost\"") && e.ends_with("Pick one of: mine, or use \"auto\"."), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+
+        // agents but no workflows: a missing name is rejected without a list
+        let (dir, p) = scratch("mcp-agents-only", "enabledAgents: []\nenabledWorkflows: []\n", &[("agents/zed.md", "---\nname: zed\n---\nhi")]);
+        assert_eq!(check_library_usable(&p, Some("feature")).unwrap_err(), "workflow \"feature\" is not enabled for this project. Use \"auto\".");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

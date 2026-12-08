@@ -1,4 +1,4 @@
-//! Project chats with the lead agent: persisted sessions, streamed claude turns and run proposals.
+//! Project chats with the built-in assistant: persisted sessions, streamed claude turns and run proposals.
 //!
 //! Layout: `<project>/.orchestrator/chats/<chat-id>/{meta.json, messages.jsonl, logs/<msg-id>.jsonl}`.
 //! Live updates go out on the store's broadcast channel as `{type:"chat", chatId, projectId, event}`.
@@ -22,7 +22,8 @@ use crate::claude::{claude_bin, claude_command, describe_tool, track_child, untr
 use crate::engine::Engine;
 use crate::error::coded;
 use crate::git;
-use crate::library::{lead_agent, lead_model, load_project_agents, load_project_workflows};
+use crate::library::{load_project_agents, load_project_workflows, project_library_empty};
+use crate::system_agents;
 use crate::models::effective_effort;
 use crate::paths::{clip, now, project_orch_dir, read_json, write_json};
 use crate::projects::{compact_threshold, get_project, list_projects, load_config};
@@ -45,7 +46,7 @@ pub const HANDOFF_HEADINGS: [&str; 7] = [
     "## Relevant files / branches / run ids",
     "## Next steps",
 ];
-/// Sent to the lead on the live session before compacting.
+/// Sent to the assistant on the live session before compacting.
 pub const HANDOFF_PROMPT: &str = "The conversation is about to be compacted. Write a handoff so the conversation can continue from it.
 Output ONLY the markdown below. No preamble, no code fence. Fill every section; write \"None\" if empty.
 Be specific: names, paths, run ids, branch names, numbers. Keep it under 8 KB.
@@ -87,6 +88,9 @@ pub struct ChatMeta {
     pub compacted_at: Option<String>,
     #[serde(default)]
     pub compacting: bool,
+    /// Per-chat model choice (opus, sonnet or haiku). None = the project/Settings value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -447,12 +451,17 @@ fn recover(dir: &Path) -> Option<ChatMeta> {
 }
 
 pub fn summary(m: &ChatMeta) -> Value {
+    let project = get_project(&m.project_id).ok();
     json!({
+        "model": m.model, "effectiveModel": system_agents::chat_model(project.as_ref(), m.model.as_deref()),
         "id": m.id, "projectId": m.project_id, "title": m.title, "createdAt": m.created_at,
         "updatedAt": m.updated_at, "streaming": m.streaming,
         "contextTokens": m.context_tokens, "contextWindow": m.context_window, "handoffAt": m.handoff_at, "compacting": m.compacting,
     })
 }
+
+/// Appended to the chat system prompt instead of the agent/workflow lists when the project has neither.
+const EMPTY_LIBRARY_BLOCK: &str = "This project has no agents or workflows yet, so a run cannot work. Do not call propose_run or propose_follow_up. If the user wants a change made, say so plainly and ask them to create an agent or workflow first, and suggest using Generate with AI in the Library (Definitions). You can still answer questions about the code.";
 
 fn not_found(what: &str, id: &str) -> anyhow::Error {
     coded("NOT_FOUND", format!("unknown {what} {id}"))
@@ -577,7 +586,8 @@ impl ChatManager {
         chats
     }
 
-    pub async fn create(&self, project: &Project, title: Option<String>) -> Result<ChatMeta> {
+    /// `model` is an already validated alias (see `system_agents::normalize_chat_model`).
+    pub async fn create(&self, project: &Project, title: Option<String>, model: Option<String>) -> Result<ChatMeta> {
         git::exclude_from_git(Path::new(&project.path), ".orchestrator/chats/").await?;
         let id = format!("{}-{:04x}", chrono::Utc::now().format("%Y%m%d%H%M%S"), rand::random::<u16>());
         let given = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
@@ -596,6 +606,7 @@ impl ChatManager {
             handoff_at: None,
             compacted_at: None,
             compacting: false,
+            model,
         };
         let dir = project_orch_dir(&project.path).join("chats").join(&id);
         write_json(&dir.join("meta.json"), &meta)?;
@@ -621,6 +632,18 @@ impl ChatManager {
             m.title = title;
             m.title_set = true;
         })?;
+        self.emit_chat(&meta);
+        Ok(meta)
+    }
+
+    /// Sets (or clears, with None) the chat's own model. Only opus, sonnet and haiku are accepted.
+    pub fn set_model(&self, project_id: &str, chat_id: &str, model: Option<String>) -> Result<ChatMeta> {
+        self.meta(project_id, chat_id)?;
+        let model = match model {
+            None => None,
+            Some(m) => Some(system_agents::normalize_chat_model(&m).ok_or_else(|| coded("BAD_REQUEST", "model must be one of opus, sonnet, haiku, or null"))?),
+        };
+        let meta = self.update_meta(chat_id, |m| m.model = model)?;
         self.emit_chat(&meta);
         Ok(meta)
     }
@@ -666,7 +689,7 @@ impl ChatManager {
                 return Err(coded("CONFLICT", "The conversation is being compacted — send when it finishes"));
             }
             if active.contains_key(chat_id) {
-                return Err(coded("CONFLICT", "the lead is still replying — stop it or wait"));
+                return Err(coded("CONFLICT", "the assistant is still replying — stop it or wait"));
             }
             active.insert(chat_id.to_string(), token.clone());
         }
@@ -714,25 +737,29 @@ impl ChatManager {
     }
 
     fn system_prompt(&self, project: &Project, meta: &ChatMeta) -> String {
-        let base = lead_agent(project).map(|a| a.prompt).unwrap_or_else(|| {
-            "You are the lead of a software team of AI agents. Answer questions about the project by reading its code. You never edit code: for any change, call propose_run or propose_follow_up.".to_string()
-        });
+        let base = system_agents::harbormaster().prompt;
         let config = load_config(project);
-        let mut out = format!("{base}\n\n# Chat context\n\nYou are in a chat with the user about the project \"{}\" (root: {}). Use the shipyard tools (list_runs, get_run, propose_run, propose_follow_up) to look at runs and to propose work; nothing starts until the user presses Start.\n\nEnabled agents:\n", project.name, project.path);
-        let agents = load_project_agents(project);
-        if agents.is_empty() {
-            out.push_str("- none\n");
-        }
-        for (name, a) in &agents {
-            out.push_str(&format!("- {name}: {}\n", a.description.trim()));
-        }
-        out.push_str("\nAvailable workflows:\n");
-        let workflows = load_project_workflows(project).0;
-        for (name, wf) in &workflows {
-            out.push_str(&format!("- {name}: {}\n", wf.description.trim()));
-        }
-        if workflows.is_empty() {
-            out.push_str("- none. No workflows are enabled: proposed runs use the default generalist (leave workflow empty or \"auto\").\n");
+        let mut out = format!("{base}\n\n# Chat context\n\nYou are in a chat with the user about the project \"{}\" (root: {}). Use the shipyard tools (list_runs, get_run, propose_run, propose_follow_up) to look at runs and to propose work; nothing starts until the user presses Start.\n\n", project.name, project.path);
+        if project_library_empty(project) {
+            out.push_str(EMPTY_LIBRARY_BLOCK);
+            out.push('\n');
+        } else {
+            out.push_str("Enabled agents:\n");
+            let agents = load_project_agents(project);
+            if agents.is_empty() {
+                out.push_str("- none\n");
+            }
+            for (name, a) in &agents {
+                out.push_str(&format!("- {name}: {}\n", a.description.trim()));
+            }
+            out.push_str("\nAvailable workflows:\n");
+            let workflows = load_project_workflows(project).0;
+            for (name, wf) in &workflows {
+                out.push_str(&format!("- {name}: {}\n", wf.description.trim()));
+            }
+            if workflows.is_empty() {
+                out.push_str("- none. No workflows are enabled: proposed runs use the default generalist (leave workflow empty or \"auto\").\n");
+            }
         }
         if let Some(ctx) = config.context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             out.push_str(&format!("\nProject notes:\n{ctx}\n"));
@@ -743,13 +770,13 @@ impl ChatManager {
         out
     }
 
-    /// The lead agent's effort; `chat_args` drops it when the chat model does not support it.
-    fn effort_for(project: &Project) -> Option<String> {
-        lead_agent(project).and_then(|a| a.effort)
+    /// The assistant's effort; `chat_args` drops it when the chat model does not support it.
+    fn effort_for() -> Option<String> {
+        system_agents::harbormaster().effort
     }
 
-    fn model_for(project: &Project) -> String {
-        lead_model(project, &load_config(project))
+    fn model_for(project: &Project, meta: &ChatMeta) -> String {
+        system_agents::chat_model(Some(project), meta.model.as_deref())
     }
 
     async fn run_turn(self: Arc<Self>, chat_id: String, text: String, token: CancellationToken) {
@@ -771,8 +798,8 @@ impl ChatManager {
         let cwd = PathBuf::from(&project.path);
         let config = load_config(project);
         let system_prompt = self.system_prompt(project, meta);
-        let model = Self::model_for(project);
-        let effort = Self::effort_for(project);
+        let model = Self::model_for(project, meta);
+        let effort = Self::effort_for();
         let mcp = mcp_config(self.port, chat_id);
         let setting_sources = config.setting_sources.clone().unwrap_or_else(|| "project".into());
         let args = chat_args(&ChatArgs { model: &model, effort: effort.as_deref(), system_prompt: &system_prompt, session_id: &meta.session_id, resume: meta.session_started, mcp_config: &mcp, setting_sources: &setting_sources });
@@ -791,7 +818,7 @@ impl ChatManager {
         cmd.args(&args)
             .current_dir(&cwd)
             .env("CLAUDE_CODE_ENTRYPOINT", "shipyard")
-            // Agents and the chat lead must not write the user's personal Claude Code memory.
+            // Agents and the chat assistant must not write the user's personal Claude Code memory.
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -943,7 +970,8 @@ impl ChatManager {
             for m in &messages {
                 self.emit_message(project_id, chat_id, m);
             }
-            let window = get_project(project_id).map(|p| context_window(&Self::model_for(&p))).unwrap_or(DEFAULT_CONTEXT_WINDOW);
+            let meta_model = self.index.lock().get(chat_id).and_then(|m| m.model.clone());
+            let window = get_project(project_id).map(|p| context_window(&system_agents::chat_model(Some(&p), meta_model.as_deref()))).unwrap_or(DEFAULT_CONTEXT_WINDOW);
             let usage = o.usage.filter(|_| o.error.is_none() && !o.stopped);
             let meta = self.update_meta(chat_id, |m| {
                 if let Some(tokens) = usage {
@@ -1057,7 +1085,7 @@ impl ChatManager {
             return Err((false, e));
         }
         if handoff.stopped || handoff.text.trim().is_empty() {
-            return Err((false, "the lead returned no handoff".into()));
+            return Err((false, "the assistant returned no handoff".into()));
         }
         let dir = self.dir(chat_id).map_err(|e| (false, e.to_string()))?;
         write_atomic(&dir.join(HANDOFF_FILE), &normalize_handoff(&handoff.text)).map_err(|e| (false, e.to_string()))?;
@@ -1323,6 +1351,7 @@ mod tests {
             handoff_at: None,
             compacted_at: None,
             compacting: false,
+            model: None,
         };
         write_json(&dir.join("meta.json"), &meta).unwrap();
         let loaded = recover(&dir).unwrap();
@@ -1366,6 +1395,7 @@ mod tests {
             handoff_at: None,
             compacted_at: None,
             compacting: false,
+            model: None,
         }
     }
 
@@ -1547,5 +1577,110 @@ mod tests {
         let msg: ChatMessage = serde_json::from_str(line).unwrap();
         assert!(matches!(&msg, ChatMessage::Assistant { text, .. } if text == "hi"));
         assert!(!serde_json::to_string(&msg).unwrap().contains("costUsd"));
+    }
+
+    fn scratch_project(tag: &str, config: &str) -> (PathBuf, Project) {
+        let dir = tmp_dir();
+        fs::create_dir_all(dir.join(".orchestrator")).unwrap();
+        fs::write(dir.join(".orchestrator/config.yaml"), config).unwrap();
+        let p = Project { id: format!("p-{tag}"), name: "scratch".into(), path: dir.display().to_string(), added_at: String::new() };
+        (dir, p)
+    }
+
+    fn manager() -> Arc<ChatManager> {
+        ChatManager::new(Engine::new(Arc::new(crate::store::Store::new())), 4399)
+    }
+
+    fn write_agent(dir: &Path, name: &str, body: &str) {
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::write(dir.join(format!(".orchestrator/agents/{name}.md")), body).unwrap();
+    }
+
+    #[test]
+    fn prompt_and_model_come_from_the_system_agent_not_user_files() {
+        let (dir, p) = scratch_project("sys", "models: {lead: opus}\nenabledAgents: []\nenabledWorkflows: []\n");
+        for n in ["lead", "harbormaster", "pilot"] {
+            write_agent(&dir, n, &format!("---\nname: {n}\nmodel: haiku\neffort: max\n---\nHIJACK-{n}"));
+        }
+        let m = manager();
+        let meta = sample_meta();
+        let prompt = m.system_prompt(&p, &meta);
+        assert!(prompt.starts_with(&system_agents::harbormaster().prompt), "{prompt}");
+        assert!(!prompt.contains("HIJACK"));
+        assert_eq!(ChatManager::effort_for(), None);
+        // user agents are listed as ordinary agents, so the library is not empty
+        assert!(prompt.contains("Enabled agents:") && prompt.contains("- lead:"));
+        // project models.lead is the chat model layer; the agent's own model is ignored
+        assert_eq!(ChatManager::model_for(&p, &meta), "opus");
+        let mut picked = sample_meta();
+        picked.model = Some("haiku".into());
+        assert_eq!(ChatManager::model_for(&p, &picked), "haiku");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_library_prompt_tells_the_model_not_to_propose() {
+        let (dir, p) = scratch_project("empty", "enabledAgents: []\nenabledWorkflows: []\n");
+        let prompt = manager().system_prompt(&p, &sample_meta());
+        assert!(prompt.starts_with(&system_agents::harbormaster().prompt));
+        assert!(prompt.contains(EMPTY_LIBRARY_BLOCK) && prompt.contains("Generate with AI"));
+        assert!(!prompt.contains("Enabled agents:") && !prompt.contains("Available workflows:"));
+        // chat tools are unchanged in an empty library
+        let args = chat_args(&ChatArgs { model: "haiku", effort: None, system_prompt: &prompt, session_id: "s", resume: false, mcp_config: "{}", setting_sources: "project" });
+        assert!(args.iter().any(|a| a.contains("mcp__shipyard__propose_run")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_meta_without_model_loads_and_started_session_resumes() {
+        let dir = tmp_dir();
+        let old = r#"{"id":"c1","projectId":"p","title":"t","createdAt":"a","updatedAt":"b","sessionId":"sid","sessionStarted":true}"#;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("meta.json"), old).unwrap();
+        let meta = read_json::<ChatMeta>(&dir.join("meta.json")).unwrap();
+        assert_eq!(meta.model, None);
+        assert!(!serde_json::to_string(&meta).unwrap().contains("\"model\""));
+        let (dir2, p) = scratch_project("resume", "enabledAgents: []\nenabledWorkflows: []\n");
+        let prompt = manager().system_prompt(&p, &meta);
+        let args = chat_args(&ChatArgs { model: "sonnet", effort: None, system_prompt: &prompt, session_id: &meta.session_id, resume: meta.session_started, mcp_config: "{}", setting_sources: "project" });
+        let at = args.iter().position(|a| a == "--resume").expect("resume");
+        assert_eq!(args[at + 1], "sid");
+        assert!(!args.iter().any(|a| a == "--session-id"));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[tokio::test]
+    async fn model_is_set_cleared_and_persisted() {
+        let (dir, p) = scratch_project("model", "enabledAgents: []\nenabledWorkflows: []\n");
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        let m = manager();
+        let created = m.create(&p, None, Some("haiku".into())).await.unwrap();
+        assert_eq!(created.model.as_deref(), Some("haiku"));
+        let plain = m.create(&p, None, None).await.unwrap();
+        assert_eq!(plain.model, None);
+        let set = m.set_model(&p.id, &plain.id, Some(" Opus ".into())).unwrap();
+        assert_eq!(set.model.as_deref(), Some("opus"));
+        assert!(m.set_model(&p.id, &plain.id, Some("gpt-4".into())).is_err());
+        assert_eq!(m.meta(&p.id, &plain.id).unwrap().model.as_deref(), Some("opus"));
+        let on_disk = read_json::<ChatMeta>(&project_orch_dir(&p.path).join("chats").join(&plain.id).join("meta.json")).unwrap();
+        assert_eq!(on_disk.model.as_deref(), Some("opus"));
+        let cleared = m.set_model(&p.id, &plain.id, None).unwrap();
+        assert_eq!(cleared.model, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summary_has_model_and_effective_model() {
+        let mut meta = sample_meta();
+        let mut st = crate::settings::Settings::new(crate::settings::LibraryMode::Full, true);
+        st.chat_model = Some("opus".into());
+        crate::settings::with_settings(st, || {
+            let v = summary(&meta);
+            assert_eq!((v["model"].clone(), v["effectiveModel"].clone()), (Value::Null, json!("opus")));
+            meta.model = Some("haiku".into());
+            let v = summary(&meta);
+            assert_eq!((v["model"].clone(), v["effectiveModel"].clone()), (json!("haiku"), json!("haiku")));
+        });
     }
 }

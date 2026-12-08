@@ -15,6 +15,7 @@ use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir
 use crate::models::{is_effort_level, validate_effort};
 use crate::projects;
 use crate::settings::{self, LibraryMode};
+use crate::system_agents::is_system_agent;
 use crate::types::{AgentDef, Layer, OutputKind, Project, ProjectConfig, StageDef, StageType, WorkflowDef};
 
 const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
@@ -195,8 +196,6 @@ pub fn parse_workflow(raw: &str) -> Result<ParsedWorkflow> {
 
 /// Built-in workflows shown in the starter mode.
 pub const STARTER_WORKFLOWS: [&str; 3] = ["quick", "bugfix", "feature"];
-/// The lead is a system role (triage, chat): every mode keeps it visible.
-pub const LEAD: &str = "lead";
 
 /// Built-in names visible in `mode`: (agents, workflows), computed from the bundled files.
 /// Reads the built-in workflow files directly (not via `load_workflows`) so the filter can't recurse.
@@ -212,9 +211,9 @@ pub fn visible_builtins(mode: LibraryMode) -> (HashSet<String>, HashSet<String>)
                 .collect();
             (agents, parsed.map(|w| w.name).collect())
         }
-        LibraryMode::Empty => (HashSet::from([LEAD.to_string()]), HashSet::new()),
+        LibraryMode::Empty => (HashSet::new(), HashSet::new()),
         LibraryMode::Starter => {
-            let mut agents = HashSet::from([LEAD.to_string()]);
+            let mut agents = HashSet::new();
             let mut workflows = HashSet::new();
             for w in parsed.filter(|w| STARTER_WORKFLOWS.contains(&w.name.as_str())) {
                 agents.extend(w.stages.iter().flat_map(|s| [s.agent.clone(), s.fix_agent.clone()]).flatten());
@@ -375,11 +374,6 @@ pub fn delete_from_layer(kind: &str, layer: Layer, name: &str, project_path: Opt
     Ok(())
 }
 
-/// The project's lead agent: all layers, regardless of the enabled lists (the lead is a system role).
-pub fn lead_agent(project: &Project) -> Option<AgentDef> {
-    load_agents(Some(&project.path)).get("lead").cloned()
-}
-
 /// Model for `agent`: run override > project models[agent] > settings models[agent] > the agent's own model
 /// > settings defaultModel > sonnet.
 pub fn resolve_model(
@@ -397,13 +391,6 @@ pub fn resolve_model(
         .or(fallback)
         .unwrap_or("sonnet")
         .to_string()
-}
-
-/// Model for the lead: project `models.lead`, else settings `models.lead`, else the lead agent's model, else sonnet.
-pub fn lead_model(project: &Project, cfg: &ProjectConfig) -> String {
-    let agent_model = lead_agent(project).and_then(|a| a.model);
-    let s = settings::current();
-    resolve_model(None, cfg.models.as_ref(), &s.models, LEAD, agent_model.as_deref(), s.default_model.as_deref())
 }
 
 /// What each library mode enables, for the Settings page: {empty|starter|full: {agents, workflows}}, names sorted.
@@ -454,13 +441,19 @@ pub fn generalist_workflow() -> WorkflowDef {
     }
 }
 
+/// True when the project has no enabled agents and no enabled workflows (system agents don't count).
+pub fn project_library_empty(project: &Project) -> bool {
+    load_project_agents(project).is_empty() && load_project_workflows(project).0.is_empty()
+}
+
 /// First agent of the workflow (a stage's `agent`, then its `fixAgent`) that isn't in `agents`.
+/// System agents are always available.
 pub fn workflow_missing_agent(wf: &WorkflowDef, agents: &IndexMap<String, AgentDef>) -> Option<String> {
     wf.stages
         .iter()
         .flat_map(|s| [s.agent.as_ref(), s.fix_agent.as_ref()])
         .flatten()
-        .find(|a| !agents.contains_key(*a))
+        .find(|a| !is_system_agent(a) && !agents.contains_key(*a))
         .cloned()
 }
 
@@ -476,7 +469,7 @@ pub fn hidden_agent_warnings(wf: &WorkflowDef, project_path: Option<&str>, mode:
     let mut seen: Vec<&String> = vec![];
     let mut out = vec![];
     for a in wf.stages.iter().flat_map(|s| [s.agent.as_ref(), s.fix_agent.as_ref()]).flatten() {
-        if seen.contains(&a) {
+        if seen.contains(&a) || is_system_agent(a) {
             continue;
         }
         seen.push(a);
@@ -789,14 +782,12 @@ mod tests {
     }
 
     #[test]
-    fn fresh_config_resolves_to_nothing_but_lead_still_exists() {
+    fn fresh_config_resolves_to_nothing() {
         let (dir, p) = project_with_config("fresh", projects::DEFAULT_CONFIG_YAML);
         assert!(load_project_agents(&p).is_empty());
         assert!(load_project_workflows(&p).0.is_empty());
-        assert!(lead_agent(&p).is_some());
+        assert!(project_library_empty(&p));
         assert_eq!(fs::read_to_string(cfg_path(&dir)).unwrap(), projects::DEFAULT_CONFIG_YAML, "no migration write");
-        let cfg = projects::load_config(&p);
-        assert_eq!(lead_model(&p, &cfg), lead_agent(&p).unwrap().model.unwrap_or("sonnet".into()));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -816,32 +807,21 @@ mod tests {
     }
 
     #[test]
-    fn lead_model_falls_back_to_settings_models() {
-        let (dir, p) = project_with_config("leadsettings", "enabledAgents: []\nenabledWorkflows: []\n");
-        let mut s = settings::Settings::new(LibraryMode::Full, true);
-        s.models.insert("lead".into(), "haiku".into());
-        settings::with_settings(s, || assert_eq!(lead_model(&p, &projects::load_config(&p)), "haiku"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn mode_preview_lists_what_each_mode_enables() {
         let v = mode_preview();
-        assert_eq!(v["empty"]["agents"], serde_json::json!(["lead"]));
-        assert_eq!(v["empty"]["workflows"], serde_json::json!([]));
+        assert_eq!(v["empty"], serde_json::json!({"agents": [], "workflows": []}));
         assert_eq!(v["starter"]["workflows"], serde_json::json!(["bugfix", "feature", "quick"]));
-        assert!(v["starter"]["agents"].as_array().unwrap().iter().any(|a| a == "lead"));
+        for mode in ["empty", "starter", "full"] {
+            for list in ["agents", "workflows"] {
+                for n in v[mode][list].as_array().unwrap() {
+                    assert!(!["lead", "harbormaster", "pilot"].contains(&n.as_str().unwrap()), "{mode} {list} {n}");
+                }
+            }
+        }
         let b = builtin_library();
         let files = |d: &str, ext: &str| list_files(&b.join(d), &[ext]).len();
         assert_eq!(v["full"]["agents"].as_array().unwrap().len(), files("agents", ".md"));
         assert_eq!(v["full"]["workflows"].as_array().unwrap().len(), files("workflows", ".yaml") + files("workflows", ".yml"));
-    }
-
-    #[test]
-    fn lead_model_prefers_config() {
-        let (dir, p) = project_with_config("leadmodel", "models: {lead: haiku}\nenabledAgents: []\nenabledWorkflows: []\n");
-        assert_eq!(lead_model(&p, &projects::load_config(&p)), "haiku");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1042,7 +1022,7 @@ mod tests {
     }
 
     fn starter_agents() -> HashSet<String> {
-        let mut out = set(&[LEAD]);
+        let mut out = HashSet::new();
         for n in STARTER_WORKFLOWS {
             let raw = fs::read_to_string(builtin_library().join(format!("workflows/{n}.yaml"))).unwrap();
             let w = parse_workflow(&raw).unwrap();
@@ -1054,16 +1034,16 @@ mod tests {
     #[test]
     fn modes_filter_builtins() {
         let (full_a, full_w) = (load_agents_in(None, LibraryMode::Full), load_workflows_in(None, LibraryMode::Full).0);
-        assert_eq!(builtin_names(&full_a, |a| a.source).len(), 10);
+        assert_eq!(builtin_names(&full_a, |a| a.source).len(), 9);
         assert_eq!(builtin_names(&full_w, |w| w.source), set(&["quick", "bugfix", "feature"]));
 
         let (a, w) = (load_agents_in(None, LibraryMode::Starter), load_workflows_in(None, LibraryMode::Starter).0);
         assert_eq!(builtin_names(&w, |w| w.source), set(&STARTER_WORKFLOWS));
         assert_eq!(builtin_names(&a, |a| a.source), starter_agents());
-        assert!(starter_agents().len() < 10 && starter_agents().contains(LEAD));
+        assert!(starter_agents().len() < 9 && !starter_agents().is_empty());
 
         let (a, w) = (load_agents_in(None, LibraryMode::Empty), load_workflows_in(None, LibraryMode::Empty));
-        assert_eq!(builtin_names(&a, |a| a.source), set(&[LEAD]));
+        assert!(builtin_names(&a, |a| a.source).is_empty());
         assert!(builtin_names(&w.0, |w| w.source).is_empty());
         assert!(w.1.is_empty());
     }
@@ -1086,22 +1066,54 @@ mod tests {
     }
 
     #[test]
-    fn lead_is_available_in_every_mode_and_user_lead_overrides() {
-        let (dir, p) = project_with_config("lead", "enabledAgents: [lead]\nenabledWorkflows: []\n");
+    fn system_agents_never_listed_and_user_files_are_ordinary_agents() {
+        let (dir, p) = project_with_config("sysnames", "enabledAgents: []\nenabledWorkflows: []\n");
+        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
+            for loaded in [load_agents_in(Some(&p.path), mode), load_agents_in(None, mode)] {
+                for n in ["lead", "harbormaster", "pilot"] {
+                    assert!(!loaded.contains_key(n), "{mode:?} {n}");
+                }
+            }
+        }
+        assert!(builtin_names(&load_agents_in(None, LibraryMode::Empty), |a| a.source).is_empty());
+        assert!(builtin_names(&load_workflows_in(None, LibraryMode::Empty).0, |w| w.source).is_empty());
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        for n in ["lead", "harbormaster", "pilot"] {
+            fs::write(dir.join(format!(".orchestrator/agents/{n}.md")), format!("---\nname: {n}\n---\nmine")).unwrap();
+        }
+        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
+            let loaded = load_agents_in(Some(&p.path), mode);
+            for n in ["lead", "harbormaster", "pilot"] {
+                assert_eq!((loaded[n].source, loaded[n].prompt.as_str()), (Layer::Project, "mine"), "{mode:?} {n}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_agents_are_always_available_to_validation() {
+        let (dir, p) = project_with_config("sysval", "enabledAgents: []\nenabledWorkflows: [sys]\n");
+        fs::create_dir_all(dir.join(".orchestrator/workflows")).unwrap();
+        fs::write(
+            dir.join(".orchestrator/workflows/sys.yaml"),
+            "name: sys\nstages:\n  - id: a\n    type: agent\n    agent: pilot\n    fixAgent: harbormaster\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".orchestrator/workflows/gone.yaml"),
+            "name: gone\nstages:\n  - id: a\n    type: agent\n    agent: pilot\n    fixAgent: nobody\n",
+        )
+        .unwrap();
         for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
             settings::with_mode(mode, || {
-                assert!(lead_agent(&p).is_some(), "{mode:?}");
-                assert!(load_agents(Some(&p.path)).contains_key(LEAD));
-                assert!(load_agents(None).contains_key(LEAD));
-                assert!(load_project_agents(&p).contains_key(LEAD));
+                let w = load_workflows_in(Some(&p.path), mode).0["sys"].clone();
+                assert_eq!(workflow_missing_agent(&w, &IndexMap::new()), None, "{mode:?}");
+                assert!(hidden_agent_warnings(&w, Some(&p.path), mode).is_empty(), "{mode:?}");
+                assert!(check_workflow_runnable(&p, "sys").is_ok(), "{mode:?}");
+                let g = load_workflows_in(Some(&p.path), mode).0["gone"].clone();
+                assert_eq!(workflow_missing_agent(&g, &IndexMap::new()).as_deref(), Some("nobody"));
             });
         }
-        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
-        fs::write(dir.join(".orchestrator/agents/lead.md"), "---\nname: lead\n---\nmy lead").unwrap();
-        settings::with_mode(LibraryMode::Empty, || {
-            let lead = lead_agent(&p).unwrap();
-            assert_eq!((lead.source, lead.prompt.as_str()), (Layer::Project, "my lead"));
-        });
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -6,7 +6,7 @@ what the system must do; every requirement has an ID so nothing is silently drop
 ## Goal
 
 A local web platform where you define role-based AI agents (product manager, designer,
-architect, backend/frontend engineers, tester, …) and a lead agent, then hand it a
+architect, backend/frontend engineers, tester, …) then hand it a
 request in plain language. The platform routes that request through a fixed,
 inspectable pipeline of agents, runs independent work in parallel, verifies the result
 against explicit acceptance criteria, and leaves the code on a git branch for you to
@@ -47,7 +47,7 @@ review. It must work for **any** project on disk, not one hard-wired repo.
 - R2.1 An agent is a Markdown file with YAML frontmatter: `name`, `description`,
   `model`, `tools` (list), optional `maxBudgetUsd`. The body is its role prompt.
   (Same shape as Claude Code subagents.)
-- R2.2 Built-ins: lead, product-manager, designer, architect, backend-engineer,
+- R2.2 Built-ins: product-manager, designer, architect, backend-engineer,
   frontend-engineer, engineer (generalist), integrator, tester, reviewer.
 - R2.3 Agents can be created, edited and deleted from the UI.
 
@@ -60,10 +60,10 @@ review. It must work for **any** project on disk, not one hard-wired repo.
     runs and verification repeats, up to `maxIterations`.
 - R3.2 Stage options: `produces` (artifact files that must exist afterwards),
   `output` (structured output kind: `criteria`, `tasks`, `verdict`), `approval`
-  (pause for human approval), `optional` (lead may skip it).
+  (pause for human approval), `optional` (automatic triage may skip it).
 - R3.3 Built-in workflows: `feature` (full pipeline), `bugfix`, `quick`.
-- R3.4 Workflow `auto`: the lead agent picks the workflow and which optional stages
-  to skip. The lead can **never** skip a non-optional stage.
+- R3.4 Workflow `auto`: automatic triage picks the workflow and which optional stages
+  to skip. Triage can **never** skip a non-optional stage.
 
 ### R4 Nothing gets missed (traceability)
 - R4.1 The spec stage must emit numbered acceptance criteria (`AC-1…`) as structured output.
@@ -108,7 +108,7 @@ review. It must work for **any** project on disk, not one hard-wired repo.
 - C1.1 Each project has chats (newest first) with a title (from the first message) and timestamps,
   stored in `<project>/.orchestrator/chats/<id>/` (`meta.json`, `messages.jsonl`), git-excluded like runs.
   Chats can be created, renamed and deleted.
-- C1.2 A message runs the `lead` agent as a Claude Code session in the project root with read-only tools
+- C1.2 A message runs the built-in assistant (an internal system agent, not a library agent) as a Claude Code session in the project root with read-only tools
   (Read, Glob, Grep). Memory is kept by `--session-id` on the first message and `--resume` afterwards;
   never `--no-session-persistence`.
 - C1.3 The reply streams to the UI (`--include-partial-messages`) via WebSocket `{type:"chat", chatId, event}`;
@@ -117,13 +117,23 @@ review. It must work for **any** project on disk, not one hard-wired repo.
   A second send while streaming is rejected (409).
 - C1.5 Cost is tracked per message and per chat, like runs.
 
-### C2 Lead tools (MCP) and proposals
+### C2 Assistant tools (MCP) and proposals
 - C2.1 The server exposes `POST /mcp` (HTTP JSON-RPC, local requests only) that chat sessions get via
   `--mcp-config`. Exactly four tools: `list_runs`, `get_run`, `propose_run`, `propose_follow_up`.
 - C2.2 Proposals appear in the chat as cards (editable prompt, workflow, Start / Dismiss). Nothing starts
   and nothing costs money until Start. Config flag `chatAutoStart` (default false) starts them immediately.
-- C2.3 `library/agents/lead.md` covers both triage (structured output, no MCP) and chat: answer questions
-  from the code; propose a run or follow-up for any code change; one-sentence workflow reason.
+- C2.3 Two system agents are embedded in the app (`crates/crew/prompts/`, internal names `harbormaster` for
+  chat and `pilot` for triage). They are not library files: never listed, previewed, counted, edited, disabled,
+  filtered by library mode or overridden by a same-named user agent (which is just an ordinary agent).
+  Chat: answer questions from the code; propose a run or follow-up for any code change; one-sentence workflow
+  reason. Triage (structured output, no MCP): pick the workflow and the optional stages to skip.
+- C2.4 With no enabled agents and no workflows the assistant asks the user to create an agent or workflow first
+  (suggesting Generate with AI) and `propose_run` / `propose_follow_up` return an error and add no proposal.
+  A named workflow that is unknown or can't run is rejected the same way, with the list of runnable ones.
+- C2.5 Chat model: chat, triage and Generate / Edit with AI use one resolved model: per-chat choice (chat only)
+  > project `models.lead` > Settings `chatModel` (`opus|sonnet|haiku`) > Settings `models.lead` > `defaultModel`
+  > `sonnet`. The per-chat choice is stored in the chat's `meta.json` (`model`), set with
+  `PATCH /api/projects/{id}/chats/{chat} {model}` (null clears), and returned with `effectiveModel`.
 
 ### C3 Runs inside the chat
 - C3.1 A started proposal becomes a live run card: title, workflow, current stage, agents working with
