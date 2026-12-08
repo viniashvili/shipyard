@@ -188,6 +188,48 @@ pub struct Suite {
     pub secs: u64,
 }
 
+/// A test command worked out from the project's files, for projects without `testCommand`: npm scripts `typecheck`
+/// and `test` (not npm's placeholder), `cargo test`, `pytest`, at the root and in first-level folders.
+pub fn detect_test_command(project: &Path) -> Option<String> {
+    fn in_dir(dir: &Path) -> Vec<String> {
+        let mut cmds = vec![];
+        if let Ok(raw) = std::fs::read_to_string(dir.join("package.json"))
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            let scripts = v.get("scripts");
+            let has = |k: &str| scripts.and_then(|s| s.get(k)).and_then(|s| s.as_str()).is_some_and(|s| !s.contains("no test specified"));
+            if has("typecheck") {
+                cmds.push("npm run typecheck".to_string());
+            }
+            if has("test") {
+                cmds.push("npm test".to_string());
+            }
+        }
+        if dir.join("Cargo.toml").is_file() {
+            cmds.push("cargo test".to_string());
+        }
+        let pytest = dir.join("pytest.ini").is_file()
+            || std::fs::read_to_string(dir.join("pyproject.toml")).is_ok_and(|t| t.contains("pytest"));
+        if pytest {
+            cmds.push("pytest -q".to_string());
+        }
+        cmds
+    }
+    let mut all = in_dir(project);
+    if all.is_empty() {
+        let mut subs: Vec<PathBuf> = std::fs::read_dir(project).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        subs.sort();
+        for sub in subs {
+            let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+            if name.starts_with('.') || ["node_modules", "target", "dist"].contains(&name.as_str()) {
+                continue;
+            }
+            all.extend(in_dir(&sub).into_iter().map(|c| format!("(cd {name} && {c})")));
+        }
+    }
+    (!all.is_empty()).then(|| all.join(" && "))
+}
+
 /// Run the project's test command once, for all testers.
 pub async fn run_suite(command: &str, cwd: &Path, env: &[(String, String)], log: &Path, cancel: &CancellationToken) -> Option<Suite> {
     let started = Instant::now();
@@ -303,6 +345,22 @@ pub fn cli_bin() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_commands_are_detected_from_project_files() {
+        let d = std::env::temp_dir().join(format!("crew-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("frontend")).unwrap();
+        std::fs::create_dir_all(d.join("backend")).unwrap();
+        assert_eq!(detect_test_command(&d), None);
+        std::fs::write(d.join("frontend/package.json"), r#"{"scripts":{"typecheck":"tsc","test":"node --test"}}"#).unwrap();
+        std::fs::write(d.join("backend/pyproject.toml"), "[tool.pytest.ini_options]\n").unwrap();
+        assert_eq!(detect_test_command(&d).as_deref(), Some("(cd backend && pytest -q) && (cd frontend && npm run typecheck) && (cd frontend && npm test)"));
+        std::fs::write(d.join("package.json"), r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#).unwrap();
+        std::fs::write(d.join("Cargo.toml"), "[package]").unwrap();
+        assert_eq!(detect_test_command(&d).as_deref(), Some("cargo test"), "root wins; npm's placeholder test is ignored");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn finds_every_linux_browser_on_path() {
         for (i, name) in LINUX_BROWSERS.iter().enumerate() {

@@ -648,7 +648,11 @@ impl Engine {
 
     fn context(&self, run_id: &str, run: SharedRun, token: CancellationToken) -> Result<Ctx> {
         let project = get_project(&run.lock().project_id).map_err(|e| StopRun(e.to_string()))?;
-        let config = load_config(&project);
+        let mut config = load_config(&project);
+        // No testCommand set (an empty one means "none"): use one detected from the project's files.
+        if config.test_command.is_none() {
+            config.test_command = checks::detect_test_command(Path::new(&project.path));
+        }
         let slots = Arc::new(Semaphore::new(config.max_parallel_agents.unwrap_or(3).max(1) as usize));
         // The generalist is the fallback and needs no enabling. System agents are never in this map.
         let mut agents = load_project_agents(&project);
