@@ -36,7 +36,7 @@ You need **git** and the **[Claude Code](https://docs.anthropic.com/en/docs/clau
 
 ### macOS app
 
-1. Download `Shipyard_<version>_aarch64.dmg` from [Releases](https://github.com/viniashvili/agents-orchestrator/releases/latest) and drag **Shipyard** to Applications.
+1. Download `Shipyard_<version>_aarch64.dmg` from [Releases](https://github.com/viniashvili/shipyard/releases/latest) and drag **Shipyard** to Applications.
 2. On first launch, **right-click → Open**. The app is signed ad hoc, not notarized.
 
 The app bundles the server, the UI and the CLI. Apple silicon, macOS 11 or later.
@@ -48,7 +48,7 @@ From the app: **Shipyard menu → Install Command Line Tool…** links `shipyard
 Or build it from source (Rust and Node 20+):
 
 ```bash
-git clone https://github.com/viniashvili/agents-orchestrator.git && cd agents-orchestrator
+git clone https://github.com/viniashvili/shipyard.git && cd shipyard
 npm install && npm run build
 cargo install --path crates/shipyard-cli
 ```
