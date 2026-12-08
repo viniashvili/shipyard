@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FileCode2, Library as LibraryIcon, Pencil, Plus, Trash2, Workflow } from 'lucide-react';
 import { api, setEnabled, useFetch, type AgentDef, type DefKind, type Library, type WorkflowDef } from '../api.ts';
 import { Action, Badge, DryDock, ErrorNote, Modal, toast } from '../components.tsx';
@@ -6,17 +6,16 @@ import { AgentIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { modelLabel } from '../models.ts';
 import { navigate } from '../api.ts';
-import { AgentForm, WarnIcon, WorkflowForm, workflowAgents } from './Library.tsx';
+import { WarnIcon, workflowAgents } from './Library.tsx';
 import { EditDialog } from './EditDialog.tsx';
 import { LibraryPickerDialog } from './LibraryPicker.tsx';
-import { GenerateStart } from './GenerateStart.tsx';
+import { CreateChat } from './CreateChat.tsx';
 import { ClampedText, StageTrack } from './StageTrack.tsx';
-import type { GenerateResult } from '../types.ts';
 
 type Def = AgentDef | WorkflowDef;
 
 const SOURCE_LABEL: Record<string, string> = { project: 'Project', global: 'Your library', builtin: 'Built-in' };
-type Mode = { t: 'view' } | { t: 'new'; phase: 'start' | 'form'; generated?: GenerateResult };
+type Mode = { t: 'view' } | { t: 'new' };
 
 /** A project's enabled agents or workflows: empty state, list + detail, add from library, create, remove with undo. */
 export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: string }) {
@@ -102,7 +101,7 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
       {lib.data && <span className="muted">{items.length} in this project</span>}
       <span className="spacer" />
       <button className="btn" disabled={!lib.data} onClick={() => setPicker(true)}><LibraryIcon size={14} /> Add from library</button>
-      <button className="btn light" disabled={!lib.data} onClick={() => select('', { t: 'new', phase: 'start' })}><Plus size={14} /> Create new</button>
+      <button className="btn light" disabled={!lib.data} onClick={() => select('', { t: 'new' })}><Plus size={14} /> Create new</button>
     </div>
   );
 
@@ -126,34 +125,17 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
         )}
         <div className="row wrap" style={{ justifyContent: 'center' }}>
           <button className="btn light" onClick={() => setPicker(true)}><LibraryIcon size={14} /> Add from library</button>
-          <button className="btn" onClick={() => select('', { t: 'new', phase: 'start' })}><Plus size={14} /> Create new</button>
+          <button className="btn" onClick={() => select('', { t: 'new' })}><Plus size={14} /> Create new</button>
         </div>
       </div>
     );
   } else {
     const showDetail = selected !== null || mode.t !== 'view';
-    const existing = items.map((i) => i.name);
     const back = (
       <button className="btn ghost small back-btn" onClick={() => select(null)}><ArrowLeft size={13} /> Back to list</button>
     );
     let detail;
-    if (mode.t === 'new') {
-      const cancel = () => { setMode({ t: 'view' }); if (mode.t === 'new') setSelected(wide() ? items[0]?.name ?? null : null); };
-      const props = {
-        projectId, onCancel: cancel, onDirty: (d: boolean) => { dirty.current = d; },
-      };
-      const gen = mode.t === 'new' ? mode.generated : undefined;
-      detail = mode.t === 'new' && mode.phase === 'start' ? (
-        <GenerateStart key="gen-start" kind={noun} projectId={projectId} onCancel={cancel}
-          onGenerated={(g) => setMode({ t: 'new', phase: 'form', generated: g })} onManual={() => setMode({ t: 'new', phase: 'form' })} />
-      ) : kind === 'agents' ? (
-        <AgentForm key={`new-${mode.phase}`} generated={gen?.kind === 'agent' ? gen.agent : undefined} {...props} existingNames={existing}
-          onSaved={(n) => formDone(n, 'Created')} />
-      ) : (
-        <WorkflowForm key={`new-${mode.phase}`} generated={gen?.kind === 'workflow' ? gen : undefined} {...props} existingNames={existing} agentNames={agentNames} onAddAgent={addAgent}
-          onSaved={(n) => formDone(n, 'Created')} />
-      );
-    } else if (current) {
+    if (current) {
       const missing = kind === 'workflows' ? missingFor(current as WorkflowDef) : [];
       detail = (
         <div className="def-view">
@@ -230,8 +212,12 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
   const usedWf = removing && kind === 'agents' ? usedBy(removing.name) : [];
   return (
     <div className="stack">
-      {header}
-      {body}
+      {mode.t === 'new' ? (
+        <CreateChat kind={noun} projectId={projectId} existingNames={items.map((i) => i.name)} agentNames={agentNames} onAddAgent={addAgent}
+          onOpen={(n) => { const d = (kind === 'agents' ? lib.data?.agents : lib.data?.workflows)?.find((x) => x.name === n); if (d) setEditing({ def: d, customize: false }); }}
+          onDone={() => reload()}
+          onBack={() => { setMode({ t: 'view' }); setSelected(wide() ? items[0]?.name ?? null : null); }} />
+      ) : <>{header}{body}</>}
       {editing && (
         <EditDialog
           kind={noun}

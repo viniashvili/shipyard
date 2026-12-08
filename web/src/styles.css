@@ -962,8 +962,6 @@ html.linux-app .topbar-logo { display: flex; align-items: center; flex: none; ma
 .gen-box textarea { width: 100%; }
 /* Inside the edit dialog: the same plain section as the manual form's groups. */
 .gen-box.plain { border-color: var(--line); background: none; padding: 12px 14px; }
-.or-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); }
-.or-divider::before, .or-divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 
 /* Edit with AI: old vs new preview */
 .diff { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; padding: 6px 0; }
@@ -1097,3 +1095,24 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .native-menu button { text-align: left; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; cursor: default; }
 .native-menu button:hover:not(:disabled), .native-menu button:focus-visible { background: var(--accent, #3b82f6); color: #fff; outline: none; }
 .native-menu button:disabled { opacity: 0.4; }
+
+/* New agent / workflow: a chat. Centered composer when empty; once you send, it docks at the bottom. */
+.scroll:has(.create-chat) { display: flex; flex-direction: column; overflow: hidden; }
+.scroll:has(.create-chat) > .page { flex: 1; min-height: 0; }
+.stack:has(> .create-chat) { flex: 1; min-height: 0; }
+.create-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.create-head { display: flex; }
+.create-hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; width: 100%; max-width: 720px; margin: 0 auto; padding-bottom: 10vh; }
+.create-hero h2 { margin: 0; font-size: 22px; }
+.create-hero .hint { margin: 0 0 8px; }
+.create-hero .chat-composer-card { width: 100%; text-align: left; }
+.create-chat .chat-composer { padding-bottom: 0; }
+.create-chat .chat-thread-inner { max-width: 920px; }
+.create-chat .bubble { align-self: flex-end; }
+.built-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-left: 3px solid var(--green); }
+.built-title { display: flex; flex-direction: column; gap: 1px; }
+.built-title b { font-size: 15px; }
+.built-verb { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--green); }
+.built-desc { margin: 0; }
+.built-more summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.built-more pre { margin-top: 8px; max-height: 320px; overflow: auto; white-space: pre-wrap; }

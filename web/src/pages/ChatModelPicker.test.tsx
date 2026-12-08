@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChatTab } from './Chat.tsx';
-import { GenerateStart } from './GenerateStart.tsx';
+import { CreateChat } from './CreateChat.tsx';
 import { AgentIcon, agentLabel } from '../icons.tsx';
 import { UiContext, type Ui } from '../ui.tsx';
 
@@ -59,12 +59,11 @@ describe('chat composer', () => {
 });
 
 describe('generate model', () => {
-  it('has no model picker: it names the Chat model and sends no model', async () => {
-    render(<UiContext.Provider value={ui}><GenerateStart kind="agent" projectId="p" onGenerated={() => {}} onManual={() => {}} onCancel={() => {}} /></UiContext.Provider>);
+  it('has no model picker and sends no model', async () => {
+    render(<UiContext.Provider value={ui}><CreateChat kind="agent" projectId="p" existingNames={[]} onOpen={() => {}} onDone={() => {}} onBack={() => {}} /></UiContext.Provider>);
     expect(screen.queryByRole('combobox', { name: 'Model' })).toBeNull();
-    expect(screen.getByText(/Uses Haiku 4\.5, your Chat model in Settings/)).toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a reviewer' } });
-    fireEvent.click(screen.getByRole('button', { name: /Generate/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Build/ }));
     await waitFor(() => expect(calls.some((c) => c.key === 'POST /api/library/generate')).toBe(true));
     const body = calls.find((c) => c.key === 'POST /api/library/generate')!.body;
     expect('model' in body).toBe(false);
