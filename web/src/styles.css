@@ -528,6 +528,21 @@ button.task-row:hover { background: var(--tint-xs); }
 .simple-details { align-self: flex-start; }
 .lib-intro { margin: 0 0 14px; }
 .split.lib > .card { background: color-mix(in srgb, var(--card) 55%, transparent); border-color: var(--line); backdrop-filter: blur(12px); }
+.def-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.def-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 14px; min-height: 150px; text-align: left; cursor: pointer;
+  font: inherit; color: var(--text); border-radius: 12px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 55%, transparent); backdrop-filter: blur(12px);
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+.def-card:hover { border-color: var(--line-2); background: color-mix(in srgb, var(--card-hover) 70%, transparent); transform: translateY(-1px); }
+.def-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.def-card-top { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 11.5px; color: var(--text-3); }
+.def-card-name { font-size: 14px; font-weight: 600; }
+.def-card-desc { color: var(--text-2); font-size: 12.5px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.def-card-meta { margin-top: auto; padding-top: 6px; font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.def-card.new { align-items: center; justify-content: center; flex-direction: row; gap: 8px; color: var(--text-2); border-style: dashed; }
+@media (prefers-reduced-motion: reduce) { .def-card { transition: none; } .def-card:hover { transform: none; } }
 .team-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }
