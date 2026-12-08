@@ -656,35 +656,10 @@ pub fn generalist_workflow() -> WorkflowDef {
     }
 }
 
-/// Built-in workflow behind a skill's "Set up": one step by the generalist, held for the user's approval.
-/// Exists only in code and is never picked by triage.
-pub const SKILL_SETUP: &str = "skill-setup";
-
-pub fn skill_setup_workflow() -> WorkflowDef {
-    let raw = format!(
-        "name: {SKILL_SETUP}\nstages:\n  - id: setup\n    type: agent\n    agent: {GENERALIST}\n    produces: [setup.md]\n    approval: true\n    \
-         instructions: \"Do the setup described in the request. When the reviewer sends feedback, it usually answers your open questions: \
-         update the files with the answers, remove the questions that are answered, and update setup.md.\"\n"
-    );
-    let w = parse_workflow(&raw).expect("static workflow");
-    WorkflowDef {
-        name: w.name,
-        description: "Prepare an installed skill for this project, for your approval.".into(),
-        stages: w.stages,
-        source: Layer::Builtin,
-        path: String::new(),
-        overrides: vec![],
-        raw,
-    }
-}
-
-/// Workflows that exist only in code: the generalist and skill setup.
+/// Workflows that exist only in code: the generalist.
 pub fn add_code_workflows(workflows: &mut IndexMap<String, WorkflowDef>) {
     if !workflows.contains_key(GENERALIST) {
         workflows.insert(GENERALIST.into(), generalist_workflow());
-    }
-    if !workflows.contains_key(SKILL_SETUP) {
-        workflows.insert(SKILL_SETUP.into(), skill_setup_workflow());
     }
 }
 
@@ -731,7 +706,7 @@ pub fn hidden_agent_warnings(wf: &WorkflowDef, project_path: Option<&str>, mode:
 pub fn check_workflow_runnable(project: &Project, name: &str) -> Result<()> {
     let (all, _) = load_workflows(Some(&project.path));
     let Some(wf) = all.get(name) else {
-        if name == GENERALIST || name == SKILL_SETUP {
+        if name == GENERALIST {
             return Ok(());
         }
         bail!("unknown workflow \"{name}\"");
@@ -1214,15 +1189,6 @@ mod tests {
         let w = parse_workflow_in("name: feature\nstages:\n  - include: feature\n", Layer::Project, Some(&path)).unwrap();
         assert_eq!(w.stages.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), builtin);
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn code_workflows_are_valid() {
-        let w = skill_setup_workflow();
-        assert!(w.stages[0].instructions.as_deref().is_some_and(|i| i.contains("open questions: update")));
-        let mut m = IndexMap::new();
-        add_code_workflows(&mut m);
-        assert_eq!(m.keys().collect::<Vec<_>>(), [GENERALIST, SKILL_SETUP]);
     }
 
     #[test]

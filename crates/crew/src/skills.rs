@@ -242,7 +242,7 @@ fn skill_paths(project: &Path, name: &str) -> Vec<String> {
     paths
 }
 
-/// A run works on a copy of the last commit, so a skill must be committed, as it is now, to reach the agents.
+/// Agents work on a copy of the last commit, so a skill must be committed, as it is now, to reach them.
 /// With `commit`, commit just its files; otherwise refuse with code NOT_COMMITTED.
 pub async fn ensure_committed(project: &Path, name: &str, commit: bool) -> Result<()> {
     if name.is_empty() || name.contains('/') || name.contains("..") || !skills_dir(project).join(name).join("SKILL.md").is_file() {
@@ -256,27 +256,10 @@ pub async fn ensure_committed(project: &Path, name: &str, commit: bool) -> Resul
         return Ok(());
     }
     if !commit {
-        return Err(coded("NOT_COMMITTED", format!("{name} isn't committed, so a run can't see it")));
+        return Err(coded("NOT_COMMITTED", format!("{name} isn't committed, so agents can't see it")));
     }
     git::commit_paths(project, &paths, &format!("Add skill {name}")).await?;
     Ok(())
-}
-
-/// The request for a skill-setup run.
-pub fn setup_request(name: &str) -> String {
-    format!(
-        "Set up the skill `{name}` for this project.\nIt is installed in `.claude/skills/{name}`.\n\n\
-         1. Read its SKILL.md and the reference files it points to. Find what it needs before its other commands work well: \
-         a setup or init step, project context files it reads (for example PRODUCT.md or DESIGN.md), or config files.\n\
-         2. Do that setup yourself. Nobody is available to answer questions during this step, so work out everything you can \
-         from the code, README, docs, styles and existing notes. Where the skill would normally ask the project's owner something \
-         you can't tell from the project (who the users are, the brand, what to avoid), write your best draft and put an \
-         \"Open questions\" section at the top of that file.\n\
-         3. Create or update only the files the setup needs. Don't change application code, tests or the skill itself. \
-         If the skill needs no setup, change nothing and say so.\n\
-         4. Write setup.md in the artifacts directory: the files you created or changed and why, then the open questions, \
-         numbered, so the owner can answer them by number."
-    )
 }
 
 fn previews_root() -> PathBuf {
@@ -596,14 +579,12 @@ mod tests {
     }
 
     #[test]
-    fn setup_hint_and_request() {
+    fn setup_hint() {
         assert!(has_setup("Run /impeccable init once per project; it writes PRODUCT.md"));
         assert!(has_setup("Start with `/acme init` in a new repo."));
         assert!(has_setup("Before first use, create BRAND.md."));
         assert!(!has_setup("Animate things with springs."));
         assert!(!has_setup("Set the initial value; Init the spring setup with stiffness 300. Onboarding flows animate in."), "animation wording isn't setup");
-        let r = setup_request("impeccable");
-        assert!(r.contains(".claude/skills/impeccable") && r.contains("Open questions") && r.contains("setup.md"));
     }
 
     #[tokio::test]

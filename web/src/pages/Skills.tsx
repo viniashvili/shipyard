@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
-import { BookOpen, ChevronRight, Download, FileCode2, Plus, Trash2, Wand2 } from 'lucide-react';
-import { ApiError, api, navigate, useFetch, type Library, type Run } from '../api.ts';
+import { useEffect, useRef, useState } from 'react';
+import { BookOpen, Check, ChevronRight, Download, FileCode2, Loader2, Plus, Trash2, Wand2 } from 'lucide-react';
+import { ApiError, api, useFetch, type Library } from '../api.ts';
 import { Action, DryDock, ErrorNote, Modal, toast } from '../components.tsx';
 
 interface Skill { name: string; description: string; linked: boolean; scripts: string[]; setup: boolean }
@@ -10,28 +10,20 @@ interface Change { names: string[]; committed: boolean }
 
 const COMMIT_HINT = 'Runs work on a copy of your last commit, so a skill that isn\'t committed won\'t reach the agents.';
 
-/** Start a setup run for an installed skill and open it. A skill that isn't committed is committed first, after asking. */
-async function setUp(projectId: string, name: string) {
-  const start = (commitSkill: boolean) => api<Run>('POST', `/projects/${projectId}/skills/${name}/setup`, { commitSkill });
-  let run: Run;
-  try {
-    run = await start(false);
-  } catch (e) {
-    if (!(e instanceof ApiError && e.code === 'NOT_COMMITTED')) throw e;
-    if (!window.confirm(`${name} isn't committed, so a run can't see it. Commit just the skill's files and continue?`)) return;
-    run = await start(true);
-  }
-  navigate(`/runs/${run.id}`);
-}
+interface Question { id: string; question: string; help: string; suggestion: string; options: string[] }
+interface Plan { setupId: string; needsSetup: boolean; summary: string; files: { path: string; purpose: string }[]; questions: Question[] }
+interface ChangedFile { path: string; status: string; diff: string }
 
-const SETUP_TIP = 'An agent prepares what this skill needs in the project (e.g. context files) from your code, lists what it can\'t know as questions, and waits for your approval.';
+const SETUP_TIP = 'Prepare what this skill needs in the project (for example context files): a few questions, then review and save.';
 
 /** Claude Code skills installed in the project (.claude/skills): list, add from a repo or folder, remove. */
 export function SkillsPage({ projectId }: { projectId: string }) {
-  const data = useFetch<{ skills: Skill[]; personal: Skill[] }>(`/projects/${projectId}/skills`);
+  const data = useFetch<{ skills: Skill[]; personal: Skill[]; setUp: string[] }>(`/projects/${projectId}/skills`);
   const lib = useFetch<Library>(`/library?project=${projectId}`);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Skill>();
+  const [settingUp, setSettingUp] = useState<string>();
+  const done = new Set(data.data?.setUp ?? []);
   const skills = data.data?.skills ?? [];
   // Agents that can't call skills: they need the Skill tool.
   const blind = (lib.data?.agents ?? []).filter((a) => !a.tools.includes('Skill'));
@@ -86,11 +78,14 @@ export function SkillsPage({ projectId }: { projectId: string }) {
                   <b className="skill-name">{s.name}</b>
                   {s.linked && <span className="track-tag" title="Installed as a link, e.g. by npx skills">linked</span>}
                   {s.scripts.length > 0 && <span className="track-tag approval" title={s.scripts.join('\n')}>{s.scripts.length} script{s.scripts.length > 1 ? 's' : ''}</span>}
+                  {done.has(s.name) && <span className="track-tag new" title="Set up in this project"><Check size={10} /> set up</span>}
                 </div>
                 <div className="skill-desc" title={s.description}>{s.description || <span className="muted">No description.</span>}</div>
               </div>
               <div className="toolbar">
-                <Action small kind={s.setup ? 'secondary' : 'ghost'} onRun={() => setUp(projectId, s.name)}><span title={SETUP_TIP} className="row" style={{ gap: 6 }}><Wand2 size={13} /> Set up</span></Action>
+                <button className={`tool-btn${s.setup && !done.has(s.name) ? ' hot' : ''}`} title={SETUP_TIP} onClick={() => setSettingUp(s.name)}>
+                  <Wand2 size={13} /> {done.has(s.name) ? 'Set up again' : 'Set up'}
+                </button>
                 <span className="divider" aria-hidden />
                 <button className="tool-btn icon danger" data-tip="Remove" aria-label={`Remove ${s.name}`} onClick={() => setRemoving(s)}><Trash2 size={14} /></button>
               </div>
@@ -99,7 +94,9 @@ export function SkillsPage({ projectId }: { projectId: string }) {
         </ul>
       )}
 
-      {adding && <AddSkill projectId={projectId} personal={data.data?.personal ?? []} onClose={() => setAdding(false)} onDone={() => { setAdding(false); reload(); }} />}
+      {adding && <AddSkill projectId={projectId} personal={data.data?.personal ?? []} onClose={() => setAdding(false)} onDone={() => { setAdding(false); reload(); }}
+        onSetUp={(n) => { setAdding(false); reload(); setSettingUp(n); }} />}
+      {settingUp && <SetupDialog projectId={projectId} skill={settingUp} onClose={() => { setSettingUp(undefined); reload(); }} />}
       {removing && <RemoveSkill projectId={projectId} skill={removing} onClose={() => setRemoving(undefined)} onDone={() => { setRemoving(undefined); reload(); }} />}
     </div>
   );
@@ -133,7 +130,7 @@ function RemoveSkill({ projectId, skill, onClose, onDone }: { projectId: string;
   );
 }
 
-function AddSkill({ projectId, personal, onClose, onDone }: { projectId: string; personal: Skill[]; onClose: () => void; onDone: () => void }) {
+function AddSkill({ projectId, personal, onClose, onDone, onSetUp }: { projectId: string; personal: Skill[]; onClose: () => void; onDone: () => void; onSetUp: (name: string) => void }) {
   const [source, setSource] = useState('');
   const [preview, setPreview] = useState<Preview>();
   const [chosen, setChosen] = useState<string[]>([]);
@@ -182,7 +179,7 @@ function AddSkill({ projectId, personal, onClose, onDone }: { projectId: string;
           <span className="spacer" />
           <button className="btn" onClick={onDone}>Later</button>
           {done.names.map((n) => (
-            <Action key={n} kind="primary" onRun={async () => { await setUp(projectId, n); onDone(); }}><Wand2 size={14} /> Set up {n}</Action>
+            <button key={n} className="btn light" onClick={() => onSetUp(n)}><Wand2 size={14} /> Set up {n}</button>
           ))}
         </>
       }>
@@ -190,10 +187,8 @@ function AddSkill({ projectId, personal, onClose, onDone }: { projectId: string;
           {done.names.join(', ')} {done.names.length === 1 ? 'has' : 'have'} a setup step: {done.names.length === 1 ? 'it works' : 'they work'} best once the project has the context files {done.names.length === 1 ? 'it reads' : 'they read'}.
         </p>
         <p className="hint" style={{ margin: 0 }}>
-          Set up starts a short run: an agent prepares those files from your code, lists what it can't know as questions, and waits for your
-          approval. Answer the questions with <b>Send back</b>; launching the run commits the files. You can also do this later from the Skills tab.
+          Set up reads your project, asks a few questions with suggested answers, then shows the files for you to save. You can also do it later from the Skills tab.
         </p>
-        {!done.committed && <p className="note info" style={{ margin: 0 }}>The skill isn't committed yet; Set up will ask to commit it first.</p>}
       </Modal>
     );
   }
@@ -283,6 +278,188 @@ function AddSkill({ projectId, personal, onClose, onDone }: { projectId: string;
             <input type="checkbox" checked={commit} onChange={(e) => setCommit(e.target.checked)} /> Commit to the project (only the skill's files)
           </label>
           {!commit && <p className="note info" style={{ margin: 0 }}>{COMMIT_HINT}</p>}
+        </div>
+      )}
+      <ErrorNote error={err} />
+    </Modal>
+  );
+}
+
+type Phase = 'reading' | 'commit' | 'questions' | 'none' | 'writing' | 'review' | 'saving';
+
+/** Setting up a skill: the agent reads the project, you answer a few questions (prefilled), review the files, save. */
+function SetupDialog({ projectId, skill, onClose }: { projectId: string; skill: string; onClose: () => void }) {
+  const [phase, setPhase] = useState<Phase>('reading');
+  const [plan, setPlan] = useState<Plan>();
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [review, setReview] = useState<{ summary: string; files: ChangedFile[] }>();
+  const [open, setOpen] = useState<string>();
+  const [err, setErr] = useState<string>();
+  const [since, setSince] = useState(Date.now());
+  const [, tick] = useState(0);
+  const abort = useRef<AbortController | null>(null);
+  const sid = useRef<string | undefined>(undefined);
+  const busy = phase === 'reading' || phase === 'writing' || phase === 'saving';
+
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => tick((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [busy]);
+
+  const call = async <T,>(method: string, path: string, body?: unknown) => {
+    const ctl = new AbortController();
+    abort.current = ctl;
+    return api<T>(method, path, body, ctl.signal);
+  };
+
+  const begin = async (commitSkill: boolean) => {
+    setPhase('reading'); setErr(undefined); setSince(Date.now());
+    try {
+      const p = await call<Plan>('POST', `/projects/${projectId}/skills/${skill}/setup`, { commitSkill });
+      sid.current = p.setupId;
+      setPlan(p);
+      setAnswers(Object.fromEntries(p.questions.map((q) => [q.id, q.suggestion])));
+      setPhase(p.needsSetup ? 'questions' : 'none');
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      if (e instanceof ApiError && e.code === 'NOT_COMMITTED') { setPhase('commit'); return; }
+      setErr((e as Error).message); setPhase('none');
+    }
+  };
+  useEffect(() => { begin(false); return () => abort.current?.abort(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const write = async () => {
+    if (!sid.current) return;
+    setPhase('writing'); setErr(undefined); setSince(Date.now());
+    try {
+      const r = await call<{ summary: string; files: ChangedFile[] }>('POST', `/skill-setups/${sid.current}/write`, { answers });
+      setReview(r);
+      setOpen(r.files[0]?.path);
+      setPhase('review');
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      setErr((e as Error).message); setPhase('questions');
+    }
+  };
+
+  const save = async (overwrite = false) => {
+    if (!sid.current) return;
+    setPhase('saving'); setErr(undefined);
+    try {
+      const r = await api<{ paths: string[]; committed: boolean }>('POST', `/skill-setups/${sid.current}/save`, { overwrite });
+      sid.current = undefined;
+      toast({ text: `Set up ${skill}: ${r.committed ? 'committed' : 'saved'} ${r.paths.join(', ')}` });
+      onClose();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'CONFLICT' && window.confirm(`${e.message}. Replace them?`)) { await save(true); return; }
+      setErr((e as Error).message); setPhase('review');
+    }
+  };
+
+  const close = () => {
+    abort.current?.abort();
+    if (sid.current) api('DELETE', `/skill-setups/${sid.current}`).catch(() => {});
+    onClose();
+  };
+
+  const secs = Math.round((Date.now() - since) / 1000);
+  const files = plan?.files.map((f) => f.path).join(', ');
+  const footer = phase === 'questions' ? (
+    <>
+      <span className="hint">Suggested answers come from your project; change only what's wrong.</span>
+      <span className="spacer" />
+      <button className="btn" onClick={close}>Cancel</button>
+      <button className="btn light" onClick={write}>Write {plan?.files.length === 1 ? 'the file' : 'the files'} <ChevronRight size={14} /></button>
+    </>
+  ) : phase === 'review' ? (
+    <>
+      <button className="btn ghost" onClick={() => setPhase('questions')}>Back to answers</button>
+      <span className="spacer" />
+      <button className="btn" onClick={close}>Cancel</button>
+      <button className="btn light" onClick={() => save()}><Check size={14} /> Save to project</button>
+    </>
+  ) : phase === 'commit' ? (
+    <>
+      <span className="spacer" />
+      <button className="btn" onClick={close}>Cancel</button>
+      <button className="btn light" onClick={() => begin(true)}>Commit it and continue</button>
+    </>
+  ) : phase === 'none' ? (
+    <><span className="spacer" /><button className="btn light" onClick={close}>Close</button></>
+  ) : (
+    <><span className="spacer" /><button className="btn" onClick={close}>Cancel</button></>
+  );
+
+  return (
+    <Modal wide title={`Set up ${skill}`} onClose={close} footer={footer}>
+      <ol className="setup-steps" aria-label="Steps">
+        {(['Read the project', 'Your answers', 'Review and save'] as const).map((label, i) => {
+          const at = phase === 'reading' || phase === 'commit' ? 0 : phase === 'questions' || phase === 'writing' || phase === 'none' ? 1 : 2;
+          return <li key={label} className={i < at ? 'done' : i === at ? 'now' : ''}>{i < at ? <Check size={12} /> : <span>{i + 1}</span>}{label}</li>;
+        })}
+      </ol>
+
+      {phase === 'reading' && (
+        <p className="say row" role="status" style={{ gap: 8, margin: 0 }}><Loader2 size={15} className="spin" /> Reading {skill} and your project… {secs}s <span className="muted">(usually about a minute)</span></p>
+      )}
+      {phase === 'commit' && (
+        <p className="say" style={{ margin: 0 }}>{skill} isn't committed, so the agent can't see it. Commit just the skill's files and continue?</p>
+      )}
+      {phase === 'none' && !err && (
+        <p className="say" style={{ margin: 0 }}><b>{skill}</b> doesn't need any setup in this project. {plan?.summary}</p>
+      )}
+      {(phase === 'questions' || phase === 'writing') && plan && (
+        <div className="stack">
+          <p className="say" style={{ margin: 0 }}>{plan.summary}</p>
+          {plan.questions.length === 0 && <p className="hint" style={{ margin: 0 }}>No questions: everything could be worked out from the project.</p>}
+          <fieldset className="setup-form" disabled={phase === 'writing'}>
+            {plan.questions.map((q) => (
+              <div key={q.id} className="field">
+                <label htmlFor={`sq-${q.id}`}><span>{q.question}</span></label>
+                {q.help && <small className="hint">{q.help}</small>}
+                {q.options.length > 0 ? (
+                  <div className="chips" role="radiogroup" aria-label={q.question}>
+                    {[...new Set([...q.options, ...(q.options.includes(answers[q.id]) ? [] : [answers[q.id]])])].filter(Boolean).map((o) => (
+                      <button key={o} type="button" role="radio" aria-checked={answers[q.id] === o} className={`chip${answers[q.id] === o ? ' on' : ''}`}
+                        onClick={() => setAnswers({ ...answers, [q.id]: o })}>{o}</button>
+                    ))}
+                  </div>
+                ) : (
+                  <textarea id={`sq-${q.id}`} rows={Math.min(4, Math.max(1, Math.ceil((answers[q.id] ?? '').length / 90)))} value={answers[q.id] ?? ''}
+                    onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })} />
+                )}
+              </div>
+            ))}
+          </fieldset>
+          {phase === 'writing' && <p className="say row" role="status" style={{ gap: 8, margin: 0 }}><Loader2 size={15} className="spin" /> Writing {files}… {secs}s</p>}
+        </div>
+      )}
+      {(phase === 'review' || phase === 'saving') && review && (
+        <div className="stack">
+          <p className="say" style={{ margin: 0 }}>{review.summary}</p>
+          <ul className="found-list">
+            {review.files.map((f) => (
+              <li key={f.path} className="on">
+                <div className="found-head">
+                  <span className={`track-tag ${f.status === 'A' ? 'new' : 'changed'}`}>{f.status === 'A' ? 'new' : f.status === 'D' ? 'deleted' : 'changed'}</span>
+                  <b className="skill-name" style={{ flex: 1 }}>{f.path}</b>
+                  <button className="tool-btn" aria-expanded={open === f.path} onClick={() => setOpen(open === f.path ? undefined : f.path)}>
+                    {open === f.path ? 'Hide' : 'Show'} <ChevronRight size={13} className={open === f.path ? 'rot' : ''} />
+                  </button>
+                </div>
+                {open === f.path && (
+                  <pre className="code-block found-md diff-pre">
+                    {f.diff.split('\n').filter((l) => !/^(diff --git|index |--- |\+\+\+ |new file mode)/.test(l)).map((l, i) => (
+                      <span key={i} className={l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : l.startsWith('@@') ? 'hunk' : ''}>{l}{'\n'}</span>
+                    ))}
+                  </pre>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="hint" style={{ margin: 0 }}>Saving copies {review.files.length === 1 ? 'this file' : 'these files'} into your project and commits just {review.files.length === 1 ? 'it' : 'them'}.</p>
+          {phase === 'saving' && <p className="say row" role="status" style={{ gap: 8, margin: 0 }}><Loader2 size={15} className="spin" /> Saving…</p>}
         </div>
       )}
       <ErrorNote error={err} />

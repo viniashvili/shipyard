@@ -20,6 +20,7 @@ pub mod projects;
 pub mod schemas;
 pub mod server;
 pub mod settings;
+pub mod skill_setup;
 pub mod skills;
 pub mod store;
 pub mod system_agents;

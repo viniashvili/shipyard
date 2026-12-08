@@ -26,6 +26,7 @@ use crate::library::{self, AgentInput, DefKind};
 use crate::paths::web_dist;
 use crate::projects;
 use crate::settings;
+use crate::skill_setup;
 use crate::skills;
 use crate::system_agents;
 use crate::types::{FollowUpSize, Layer, Project};
@@ -126,6 +127,9 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/skills/install", post(install_skills))
         .route("/projects/{id}/skills/{name}", delete(remove_skill))
         .route("/projects/{id}/skills/{name}/setup", post(setup_skill))
+        .route("/skill-setups/{sid}/write", post(write_setup))
+        .route("/skill-setups/{sid}/save", post(save_setup))
+        .route("/skill-setups/{sid}", delete(discard_setup))
         .route("/projects/{id}/agents/{name}/allow-skills", post(allow_skills))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/reset", post(reset_settings))
@@ -270,7 +274,8 @@ async fn set_enabled(id: &str, kind: &str, names: &[String], enabled: bool) -> A
 
 async fn list_skills(UrlPath(id): UrlPath<String>) -> ApiResult {
     let project = projects::get_project(&id)?;
-    Ok(Json(json!({ "skills": skills::list(Path::new(&project.path)), "personal": skills::personal() })))
+    let root = Path::new(&project.path);
+    Ok(Json(json!({ "skills": skills::list(root), "personal": skills::personal(), "setUp": skill_setup::set_up(root).await })))
 }
 
 #[derive(Deserialize)]
@@ -320,13 +325,44 @@ struct SetupBody {
     commit_skill: bool,
 }
 
-/// Start a run in which an agent prepares the skill for this project, held for the user's approval.
-async fn setup_skill(State(s): State<AppState>, UrlPath((id, name)): UrlPath<(String, String)>, body: Option<Json<SetupBody>>) -> ApiResult {
+/// Step 1 of setting up a skill: the plan and the questions for the owner (an agent reads the project; ~1 min).
+async fn setup_skill(UrlPath((id, name)): UrlPath<(String, String)>, body: Option<Json<SetupBody>>) -> ApiResult {
     let b = body.map(|b| b.0).unwrap_or_default();
     let project = projects::get_project(&id)?;
-    skills::ensure_committed(Path::new(&project.path), &name, b.commit_skill).await?;
-    // Unrelated uncommitted work doesn't matter here: the run only needs the committed skill and code.
-    to_json(s.engine.create_run(&id, &skills::setup_request(&name), Some(library::SKILL_SETUP.into()), None, Some("ignore")).await?)
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // A client disconnect (the dialog closed) drops this future, which stops the agent.
+    let _stop = cancel.clone().drop_guard();
+    to_json(skill_setup::start(&project, &name, b.commit_skill, cancel).await?)
+}
+
+#[derive(Deserialize, Default)]
+struct AnswersBody {
+    #[serde(default)]
+    answers: indexmap::IndexMap<String, String>,
+}
+
+/// Step 2: write the files with the owner's answers; returns the changes for review.
+async fn write_setup(UrlPath(sid): UrlPath<String>, Json(b): Json<AnswersBody>) -> ApiResult {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _stop = cancel.clone().drop_guard();
+    to_json(skill_setup::write(&sid, &b.answers, cancel).await?)
+}
+
+#[derive(Deserialize, Default)]
+struct SaveBody {
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Step 3: copy the files into the project and commit them.
+async fn save_setup(UrlPath(sid): UrlPath<String>, body: Option<Json<SaveBody>>) -> ApiResult {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    to_json(skill_setup::save(&sid, b.overwrite).await?)
+}
+
+async fn discard_setup(UrlPath(sid): UrlPath<String>) -> ApiResult {
+    skill_setup::discard(&sid).await?;
+    ok()
 }
 
 /// Give an agent the `Skill` tool: edits the project's own definition, or makes a project copy of a library one.

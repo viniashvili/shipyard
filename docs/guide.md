@@ -240,18 +240,19 @@ tool (the built-in frontend-engineer, designer and tester do; add it to others i
 - **Remove** deletes the skill; for skills installed by `npx skills` it also removes the folder the link points to and
   the skill's `skills-lock.json` entry, and commits that.
 - The tab lists agents without the `Skill` tool, with a button to allow each (a library agent gets a project copy).
-- **Set up** (on every skill, highlighted when its SKILL.md mentions a setup step or context files it reads, and
-  offered right after installing such a skill) starts a short run with the built-in `skill-setup` workflow: the default
-  generalist reads the skill and prepares what it needs in the project, e.g. Impeccable's PRODUCT.md and DESIGN.md,
-  from the code and docs. What it can't know, such as audience or brand, goes into an "Open questions" section and a
-  numbered list in `setup.md`. The run waits for your approval: answer the questions with **Send back** (the agent
-  revises), then approve and **Launch** to commit the files. A skill that isn't committed is committed first, after
-  asking, since the run can only see committed files.
+- **Set up** (on every skill; highlighted when its SKILL.md names a setup step or context files, and offered right
+  after installing such a skill) opens a dialog with three steps. An agent reads the skill and the project in a scratch
+  checkout (read-only, about a minute) and returns the files the skill needs, e.g. Impeccable's PRODUCT.md and
+  DESIGN.md, plus the few questions only you can answer, each prefilled with a suggestion from your project. You change
+  only what's wrong; the agent writes the files; you review the changes and **Save**, which copies them into the project
+  and commits just them ("Set up skill <name>"). Set-up skills are tagged in the list. Nothing touches the project
+  before Save, and closing the dialog stops the agent.
 
 API: `GET /projects/{id}/skills`, `POST /projects/{id}/skills/preview {source}`,
 `POST /projects/{id}/skills/install {previewId, names, replace?, commit?}`, `DELETE /projects/{id}/skills/{name}?commit=true`,
-`POST /projects/{id}/skills/{name}/setup {commitSkill?}` (starts the setup run; `NOT_COMMITTED` if the skill isn't
-committed and `commitSkill` isn't set), `POST /projects/{id}/agents/{name}/allow-skills`.
+`POST /projects/{id}/skills/{name}/setup {commitSkill?}` (the plan and questions; `NOT_COMMITTED` if the skill isn't
+committed and `commitSkill` isn't set), `POST /skill-setups/{sid}/write {answers}`, `POST /skill-setups/{sid}/save {overwrite?}`,
+`DELETE /skill-setups/{sid}`, `POST /projects/{id}/agents/{name}/allow-skills`.
 
 **Per-project settings** live in `<project>/.orchestrator/config.yaml`: project notes every agent
 sees, test command, default workflow, per-agent model overrides, run budget (USD), max parallel
