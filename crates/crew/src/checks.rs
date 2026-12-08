@@ -225,15 +225,32 @@ pub async fn start_preview(command: &str, cwd: &Path, env: &[(String, String)], 
     }
 }
 
+const LINUX_BROWSERS: [&str; 9] = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "brave", "brave-browser", "chrome"];
+
+/// First existing browser: directories of `path` in order, then the `fixed` locations.
+fn find_browser(path: Option<&std::ffi::OsStr>, fixed: &[PathBuf]) -> Option<PathBuf> {
+    let on_path = path.into_iter().flat_map(std::env::split_paths).flat_map(|d| LINUX_BROWSERS.iter().map(move |n| d.join(n)));
+    on_path.chain(fixed.iter().cloned()).find(|p| p.is_file())
+}
+
+fn linux_fixed_browser_paths() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = LINUX_BROWSERS.iter().map(|n| PathBuf::from("/usr/bin").join(n)).collect();
+    v.extend(["/snap/bin/chromium", "/opt/google/chrome/chrome", "/opt/microsoft/msedge/microsoft-edge", "/opt/brave.com/brave/brave"].map(PathBuf::from));
+    v
+}
+
 fn chrome_path() -> Option<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let mac = ["Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"];
-    let apps = [PathBuf::from("/Applications"), home.join("Applications")];
-    if let Some(p) = mac.iter().flat_map(|m| apps.iter().map(move |a| a.join(m))).find(|p| p.exists()) {
-        return Some(p);
+    let mac = cfg!(target_os = "macos");
+    if mac {
+        let home = dirs::home_dir().unwrap_or_default();
+        let apps_in = ["Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"];
+        let apps = [PathBuf::from("/Applications"), home.join("Applications")];
+        if let Some(p) = apps_in.iter().flat_map(|m| apps.iter().map(move |a| a.join(m))).find(|p| p.exists()) {
+            return Some(p);
+        }
     }
-    let path = std::env::var_os("PATH")?;
-    ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].iter().flat_map(|n| std::env::split_paths(&path).map(move |d| d.join(n))).find(|p| p.exists())
+    let fixed = if mac { Vec::new() } else { linux_fixed_browser_paths() };
+    find_browser(std::env::var_os("PATH").as_deref(), &fixed)
 }
 
 /// Start a headless Chrome with a DevTools port, for `shipyard browser`.
@@ -242,6 +259,9 @@ pub async fn start_browser(log: &Path) -> Result<(Proc, u16), String> {
     let port = free_port().ok_or("no free port")?;
     let profile = crate::paths::orch_home().join("tmp").join(format!("chrome-{port}"));
     let mut cmd = Command::new(chrome);
+    if cfg!(target_os = "linux") && unsafe { libc::geteuid() } == 0 {
+        cmd.arg("--no-sandbox");
+    }
     cmd.args([
         "--headless=new",
         &format!("--remote-debugging-port={port}"),
@@ -283,6 +303,31 @@ pub fn cli_bin() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_every_linux_browser_on_path() {
+        for (i, name) in LINUX_BROWSERS.iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("shipyard-browser-{}-{i}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), "").unwrap();
+            assert_eq!(super::find_browser(Some(dir.as_os_str()), &[]), Some(dir.join(name)), "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn browser_none_or_fixed_fallback() {
+        let dir = std::env::temp_dir().join(format!("shipyard-browser-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(super::find_browser(Some(dir.as_os_str()), &[]), None);
+        assert_eq!(super::find_browser(None, &[]), None);
+        let fixed = dir.join("fixed-chrome");
+        std::fs::write(&fixed, "").unwrap();
+        assert_eq!(super::find_browser(Some(dir.as_os_str()), &[dir.join("missing"), fixed.clone()]), Some(fixed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn items(spec: &[(&str, Kind)]) -> Vec<(String, Kind)> {

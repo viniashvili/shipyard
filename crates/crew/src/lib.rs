@@ -15,6 +15,7 @@ pub mod library;
 pub mod mcp;
 pub mod models;
 pub mod paths;
+pub mod platform;
 pub mod projects;
 pub mod schemas;
 pub mod server;
