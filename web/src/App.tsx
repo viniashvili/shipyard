@@ -16,7 +16,6 @@ import { Palette as CommandPalette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
 import { SettingsPage } from './pages/Settings.tsx';
 import { Welcome } from './pages/Welcome.tsx';
-import { Logo } from './Logo.tsx';
 import { applyAppearance, normalizeAppearance } from './appearance.ts';
 
 const LAST_PATH_KEY = 'shipyard.lastPath';
@@ -135,10 +134,6 @@ function Sidebar({ section, id }: { section?: string; id?: string }) {
   return (
     <aside className="sidebar">
       <div className="drag-strip" data-tauri-drag-region />
-      <Link to="/" className="brand">
-        <Logo />
-        Shipyard
-      </Link>
       <button className="side-search" onClick={ui.openPalette}>
         <Search size={15} /> Search <span className="kbd">⌘K</span>
       </button>
