@@ -205,6 +205,7 @@ export function Topbar({ icon, title, sub, actions }: { icon?: ReactNode; title:
         {sub && <span className="sub" data-tauri-drag-region>{sub}</span>}
       </div>
       <div className="topbar-actions">{actions}</div>
+      <Link to="/" className="topbar-logo" aria-label="Shipyard"><Logo /></Link>
     </header>
   );
 }

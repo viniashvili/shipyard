@@ -637,12 +637,13 @@ html.desktop .window {
   background: rgba(16, 16, 19, 0.6);
   backdrop-filter: none; -webkit-backdrop-filter: none;
 }
-html.desktop .sidebar { background: rgba(0, 0, 0, 0.22); padding-top: 50px; }
+html.desktop .sidebar { background: rgba(0, 0, 0, 0.22); padding-top: 34px; }
+/* Desktop: the brand moves from the sidebar to the far right of the top bar, as just the logo. */
+html.desktop .sidebar .brand { display: none; }
+.topbar-logo { display: none; }
+html.desktop .topbar-logo { display: flex; align-items: center; flex: none; margin-left: 6px; -webkit-app-region: no-drag; }
 @media (min-width: 761px) {
   html.desktop .sidebar { position: relative; }
-  /* Desktop: just the logo, in the sidebar's top-right corner, centered on the traffic lights (center 13.75pt). */
-  html.desktop .sidebar .brand { position: absolute; top: 1px; right: 14px; height: 28px; padding: 0; }
-  html.desktop .sidebar .brand-name { display: none; }
 }
 /* The title area and sidebar top drag the window; controls inside stay clickable. */
 html.desktop .topbar, html.desktop .sidebar { -webkit-app-region: drag; }
