@@ -95,3 +95,7 @@ npm run install:mac    # rebuild and install into /Applications
 
 > [!WARNING]
 > Agents with `Bash` can run any command as you, inside their worktree. The server binds to `127.0.0.1` with no auth. For untrusted code, run Shipyard in a VM or container.
+
+## License
+
+[MIT](LICENSE)
