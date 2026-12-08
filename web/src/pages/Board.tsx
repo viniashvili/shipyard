@@ -9,10 +9,10 @@ import { NewChatButton, Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
 
 const COLUMNS = [
-  { id: 'working', label: 'On the slipway', color: 'var(--run)' },
-  { id: 'needs', label: 'Awaiting inspection', color: 'var(--red)' },
-  { id: 'ready', label: 'Ready to launch', color: 'var(--green)' },
-  { id: 'done', label: 'Launched', color: 'var(--violet)' },
+  { id: 'working', label: 'Working', color: 'var(--run)' },
+  { id: 'needs', label: 'Needs you', color: 'var(--red)' },
+  { id: 'ready', label: 'Ready to merge', color: 'var(--green)' },
+  { id: 'done', label: 'Merged', color: 'var(--violet)' },
 ] as const;
 
 export function BoardPage() {
@@ -34,7 +34,7 @@ export function DockBanner({ projectId }: { projectId?: string }) {
   return (
     <div className="dock-banner">
       <DryDock size="sm" />
-      <span>Nothing on the slipway yet.</span>
+      <span>No tasks yet.</span>
       <NewChatButton projectId={projectId} />
     </div>
   );
@@ -45,7 +45,7 @@ function Welcome() {
   return (
     <div className="empty">
       <DryDock />
-      <h2>The dry dock is empty</h2>
+      <h2>No projects yet</h2>
       <p className="muted">Add a project folder to lay your first keel.</p>
       <button className="btn light" onClick={ui.addProject}>Add project</button>
       <p className="hint">or run <code>shipyard init</code> inside the folder</p>
@@ -72,7 +72,7 @@ export function Kanban({ runs, showProject }: { runs: Run[]; showProject?: boole
           </div>
           <div className="col-body">
             {grouped[c.id].map((r) => <RunCard key={r.id} run={r} showProject={showProject} />)}
-            {!grouped[c.id].length && <div className="col-empty">{c.id === 'needs' ? 'No inspections pending.' : 'Empty'}</div>}
+            {!grouped[c.id].length && <div className="col-empty">{c.id === 'needs' ? 'Nothing needs you.' : 'Empty'}</div>}
           </div>
         </section>
       ))}

@@ -177,17 +177,17 @@ export function RunPage({ id }: { id: string }) {
             <div className="block">
               <div className="block-head">
                 <StatusIcon status="done" size={18} />
-                <span className="title">{run.merged ? `Launched into ${run.baseBranch}` : 'Ready to launch'}</span>
+                <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
               </div>
               <div className="block-body say">
                 {run.criteria.length > 0 && (() => {
                   const unverified = run.criteria.filter((c) => c.reviewed === 'auto').map((c) => c.id);
                   return unverified.length
-                    ? <>{run.criteria.length - unverified.length} of {run.criteria.length} criteria verified; <b>not verified: {unverified.join(', ')}</b> — check those before launching. </>
+                    ? <>{run.criteria.length - unverified.length} of {run.criteria.length} criteria verified; <b>not verified: {unverified.join(', ')}</b> — check those before merging. </>
                     : <>All {run.criteria.length} acceptance criteria verified. </>;
                 })()}
                 The work is on <span className="mono">{run.branch}</span>
-                {run.merged ? '.' : ' — see the changed files below and launch when you\'re happy.'}
+                {run.merged ? '.' : ' — check the changed files below and merge when you\'re happy.'}
               </div>
             </div>
           )}
@@ -220,7 +220,7 @@ export function RunPage({ id }: { id: string }) {
 
 // ---------------------------------------------------------------- pipeline
 
-const HULL_WORD = { done: 'Done', running: 'Running', awaiting: 'Inspection', pending: 'Waiting', failed: 'Failed', skipped: 'Skipped' } as const;
+const HULL_WORD = { done: 'Done', running: 'Running', awaiting: 'Needs you', pending: 'Waiting', failed: 'Failed', skipped: 'Skipped' } as const;
 
 function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional?: boolean } | undefined }) {
   if (!run.stages.length) return null;
@@ -240,7 +240,7 @@ function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional
                 {state === 'failed' && <X size={11} aria-hidden className="hull-glyph" />}
                 {st.id}
               </span>
-              <span className="hull-agent">{agentLabel(st.agent, st.id) ?? '\u00a0'}{state === 'awaiting' ? ' · inspection' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
+              <span className="hull-agent">{agentLabel(st.agent, st.id) ?? '\u00a0'}{state === 'awaiting' ? ' · needs you' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
               <span className="sr-only">{HULL_WORD[state]}</span>
             </li>
           );
@@ -283,7 +283,7 @@ function StageBlock({ run, st, def, files, events, onOpen }: {
           )}
           <span className={`row c-${toneOf(st.status)}`} style={{ gap: 6, fontWeight: 550 }}>
             <StatusIcon status={st.status} size={14} />
-            {awaiting ? <span className="badge tone-warn">Inspection</span> : title(st.status)}
+            {awaiting ? <span className="badge tone-warn">Needs you</span> : title(st.status)}
           </span>
         </span>
       </div>
@@ -355,9 +355,9 @@ function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }
 
   return (
     <div className="stack">
-      <div className="gate-head"><span className="badge tone-warn">Inspection</span></div>
+      <div className="gate-head"><span className="badge tone-warn">Needs you</span></div>
       <p className="say" style={{ margin: 0 }}>
-        Held for inspection. Approve to continue, or tell the {agentLabel(st.agent, st.id) ?? 'agent'} what to change and it will redo this step.
+        Check this before the team continues. Approve, or tell the {agentLabel(st.agent, st.id) ?? 'agent'} what to change and it will redo this step.
       </p>
       {doc && <div className="doc-preview"><div className="doc-name">{file}</div><Markdown source={doc} /></div>}
       {plan && <TaskList tasks={run.tasks} />}
@@ -705,7 +705,7 @@ function LaunchButton({ run, projectPath }: { run: Run; projectPath?: string }) 
   return (
     <>
       <Action kind="primary" confirm={`Merge ${run.branch} into ${run.baseBranch} in ${where}?`} onRun={() => merge()}>
-        <Rocket size={14} /> <span title={`Merge into ${run.baseBranch}`}>Launch</span>
+        <Rocket size={14} /> <span title={`Merge into ${run.baseBranch}`}>Accept & merge</span>
       </Action>
       {dirty && (
         <Modal title="Your project has uncommitted changes" onClose={() => setDirty(undefined)}
@@ -713,12 +713,12 @@ function LaunchButton({ run, projectPath }: { run: Run; projectPath?: string }) 
             <>
               <span className="spacer" />
               <button className="btn ghost" onClick={() => setDirty(undefined)}>Cancel</button>
-              <Action onRun={() => merge('stash')}>Set aside, launch, restore</Action>
-              <Action kind="primary" onRun={() => merge('commit')}>Commit them, then launch</Action>
+              <Action onRun={() => merge('stash')}>Set aside, merge, restore</Action>
+              <Action kind="primary" onRun={() => merge('commit')}>Commit them, then merge</Action>
             </>
           }>
           <p className="say" style={{ margin: 0 }}>
-            Launching merges this run into <b>{run.baseBranch}</b> in {where}. Git won't merge on top of unsaved work, so decide what
+            Merging puts this task's changes into <b>{run.baseBranch}</b> in {where}. Git won't merge on top of unsaved work, so decide what
             happens to it first.
           </p>
           <pre className="pre-wrap">{dirty.replace(/^.*?uncommitted changes: /, '')}</pre>
@@ -733,7 +733,7 @@ function LaunchButton({ run, projectPath }: { run: Run; projectPath?: string }) 
         </Modal>
       )}
       {note && (
-        <Modal title="Launched" onClose={() => setNote(undefined)} footer={<><span className="spacer" /><button className="btn light" onClick={() => setNote(undefined)}>OK</button></>}>
+        <Modal title="Merged" onClose={() => setNote(undefined)} footer={<><span className="spacer" /><button className="btn light" onClick={() => setNote(undefined)}>OK</button></>}>
           <p className="say" style={{ margin: 0 }}>{note}</p>
         </Modal>
       )}

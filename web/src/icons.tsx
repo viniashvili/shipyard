@@ -59,8 +59,8 @@ export function runState(run: Run): { column: 'working' | 'needs' | 'ready' | 'd
       return { column: 'needs', tone: 'amber', label: 'Interrupted' };
     case 'completed':
       return run.merged
-        ? { column: 'done', tone: 'violet', label: 'Launched' }
-        : { column: 'ready', tone: 'green', label: 'Ready to launch' };
+        ? { column: 'done', tone: 'violet', label: 'Merged' }
+        : { column: 'ready', tone: 'green', label: 'Ready to merge' };
     case 'cancelled':
       return { column: 'done', tone: 'muted', label: 'Cancelled' };
   }
