@@ -1,14 +1,15 @@
 import { resolved } from '../types.ts';
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, SkipForward, Split, Square, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, SkipForward, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
 import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState, toneOf } from '../icons.tsx';
+import { TaskList } from './TaskList.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { AgentRows, useRunningAgents, type Row } from './Agents.tsx';
 import { filterByRound, firstLine, roundOf, unfence } from '../util.ts';
-import type { FollowUpSize, StageDef, StageState, Task } from '../types.ts';
+import type { FollowUpSize, StageDef, StageState } from '../types.ts';
 
 interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
 interface RunDiff { stat: string; patch: string; files?: ChangedFile[] }
@@ -76,7 +77,7 @@ export function RunPage({ id }: { id: string }) {
         {stages.filter((s) => s.status !== 'pending' && s.status !== 'skipped').map((st) => (
           <div key={st.id} className="stack" style={{ gap: 18 }}>
             {st.type === 'fanout' ? (
-              <Workers run={scoped} st={st} />
+              <TaskList tasks={scoped.tasks} expandable />
             ) : (
               <StageBlock run={scoped} st={st} def={defOf(st.id)} files={files} events={events.data ?? []} onOpen={setOpen} />
             )}
@@ -359,49 +360,8 @@ function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }
         Held for inspection. Approve to continue, or tell the {agentLabel(st.agent, st.id) ?? 'agent'} what to change and it will redo this step.
       </p>
       {doc && <div className="doc-preview"><div className="doc-name">{file}</div><Markdown source={doc} /></div>}
-      {plan && (
-        <div className="block">
-          <div className="block-head"><Split size={15} className="muted" /><span className="title">Proposed tasks</span><span className="aside">{run.tasks.length}</span></div>
-          {run.tasks.map((t) => (
-            <div key={t.id} className="block-row" style={{ cursor: 'default' }}>
-              <AgentIcon name={t.agent} />
-              <div className="name">{t.title}</div>
-              <span className="who">{t.agent}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      {plan && <TaskList tasks={run.tasks} />}
       <ApprovalControls run={run} />
-    </div>
-  );
-}
-
-const TASK_LABEL: Record<Task['status'], string> = {
-  pending: 'Waiting', blocked: 'Waiting', running: 'Working', merging: 'Working', done: 'Done', failed: 'Failed',
-};
-
-function Workers({ run, st }: { run: Run; st: StageState }) {
-  const [openTask, setOpenTask] = useState<string>();
-  return (
-    <div className={`block ${st.status === 'failed' ? 'bad' : ''}`}>
-      <div className="block-head">
-        <Split size={16} className="muted" />
-        <span className="title">Started {run.tasks.length} worker{run.tasks.length === 1 ? '' : 's'}</span>
-      </div>
-      {run.tasks.map((t) => (
-        <div key={t.id} className="block-row" onClick={() => setOpenTask(openTask === t.id ? undefined : t.id)}>
-          <AgentIcon name={t.agent} size="lg" />
-          <div className="name">{t.title}</div>
-          <span className={`state c-${toneOf(t.status)}`}><StatusIcon status={t.status} size={14} />{TASK_LABEL[t.status]}</span>
-          {openTask === t.id && (
-            <div className="block-detail stack" onClick={(e) => e.stopPropagation()}>
-              <Markdown source={t.description} />
-              {t.summary && <><h3>Result</h3><Markdown source={t.summary} /></>}
-              {t.error && <div className="note bad">{t.error}</div>}
-            </div>
-          )}
-        </div>
-      ))}
     </div>
   );
 }
