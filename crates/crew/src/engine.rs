@@ -679,6 +679,7 @@ impl Engine {
             self.info(run_id, "Recreated this run's project copy from its branch.");
         }
         self.set_aside_leftovers(&ctx, &worktree).await?;
+        link_dependencies(Path::new(&ctx.project.path), &worktree).await;
         self.triage(&ctx).await?;
         let wf_name = ctx.run.lock().workflow.clone();
         let wf = ctx.workflows.get(&wf_name).cloned().ok_or_else(|| StopRun(format!("workflow \"{wf_name}\" no longer exists")))?;
@@ -1152,6 +1153,7 @@ impl Engine {
             git::remove_worktree(&repo, &wt).await;
             git::delete_branch(&repo, &branch).await;
             git::add_worktree(&repo, &wt, &branch, &git::head_commit(&run_worktree).await?).await?;
+            link_dependencies(&repo, &wt).await;
             self.update(&ctx.run, |r| task_mut(r, &task.id).branch = Some(branch.clone()));
 
             let mut section = vec![format!("# Your task: {} — {}", task.id, task.title), task.description.clone()];
@@ -1962,6 +1964,49 @@ fn sync_stages(r: &mut Run, wf: &WorkflowDef) {
         })
         .collect();
     r.stages.extend(previous.into_iter().filter(|s| follow_up_of(&s.id).is_some()));
+}
+
+/// Folders (relative to `project`) with a package.json and an installed node_modules, a few levels deep.
+fn node_module_dirs(project: &Path) -> Vec<PathBuf> {
+    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", ".orchestrator", ".next"];
+    let mut out = vec![];
+    let mut stack = vec![(PathBuf::new(), 0usize)];
+    while let Some((rel, depth)) = stack.pop() {
+        let dir = project.join(&rel);
+        if dir.join("package.json").is_file() && dir.join("node_modules").is_dir() {
+            out.push(rel.clone());
+        }
+        if depth >= 3 {
+            continue;
+        }
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.file_type().is_ok_and(|t| t.is_dir()) && !SKIP.contains(&name.as_str()) && !name.starts_with('.') {
+                stack.push((rel.join(&name), depth + 1));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A run's worktree is a fresh checkout without installed packages, so builds and tests there fail (e.g. tsc can't
+/// find @types/node). Link each node_modules the project has installed into the worktree, and keep the links out of
+/// git (`node_modules/` in a .gitignore matches folders, not links).
+async fn link_dependencies(project: &Path, worktree: &Path) {
+    let dirs = node_module_dirs(project);
+    if dirs.is_empty() {
+        return;
+    }
+    let _ = git::exclude_from_git(project, "node_modules").await;
+    for rel in dirs {
+        let at = worktree.join(&rel).join("node_modules");
+        if !worktree.join(&rel).join("package.json").is_file() || fs::symlink_metadata(&at).is_ok() {
+            continue;
+        }
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(project.join(&rel).join("node_modules"), &at);
+    }
 }
 
 /// The run's work hasn't been through a verify stage: none in its plan, or all of them skipped.
@@ -2990,6 +3035,33 @@ mod tests {
         r.follow_ups[0].stage_ids = fu.iter().map(|d| d.id.clone()).collect();
         let plan: Vec<String> = full_plan(&wf, &r.follow_ups).into_iter().map(|d| d.id).collect();
         assert_eq!(plan[wf.stages.len()..], ["follow-up-1-spec", "follow-up-1-plan", "follow-up-1-build", "follow-up-1-verify"]);
+    }
+
+    #[tokio::test]
+    async fn worktrees_get_the_projects_installed_packages_linked_and_ignored() {
+        let base = std::env::temp_dir().join(format!("crew-deps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (project, wt) = (base.join("project"), base.join("wt"));
+        for d in [&project, &wt] {
+            fs::create_dir_all(d.join("web")).unwrap();
+            fs::write(d.join("package.json"), "{}").unwrap();
+            fs::write(d.join("web/package.json"), "{}").unwrap();
+        }
+        fs::create_dir_all(project.join("node_modules/@types/node")).unwrap();
+        fs::create_dir_all(project.join("web/node_modules/react")).unwrap();
+        fs::create_dir_all(project.join("docs/node_modules")).unwrap(); // no package.json: not a package
+        git::git(&project, &["init", "-q"], false).await.unwrap();
+        assert_eq!(node_module_dirs(&project), [PathBuf::new(), PathBuf::from("web")]);
+
+        link_dependencies(&project, &wt).await;
+        assert!(wt.join("node_modules/@types/node").is_dir(), "linked to the project's install");
+        assert!(wt.join("web/node_modules/react").is_dir());
+        assert!(fs::symlink_metadata(wt.join("node_modules")).unwrap().file_type().is_symlink());
+        let exclude = fs::read_to_string(project.join(".git/info/exclude")).unwrap();
+        assert!(exclude.lines().any(|l| l == "node_modules"), "links stay out of commits");
+        // An existing node_modules in the worktree is left alone.
+        link_dependencies(&project, &wt).await;
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
