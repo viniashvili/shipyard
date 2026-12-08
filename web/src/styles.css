@@ -550,10 +550,10 @@ button.task-row:hover { background: var(--tint-xs); }
 .dialog.soft .dialog-head { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 15px; border-bottom-color: transparent; padding-bottom: 6px; }
 .dialog.soft .dialog-body { gap: 16px; }
 .dialog.soft .edit-how { border-bottom: none; padding-bottom: 0; }
-.dialog.soft .group { border: none; padding: 0; gap: 10px; }
-.dialog.soft .group > legend { display: none; }
-.dialog.soft .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
-.dialog.soft input, .dialog.soft select, .dialog.soft textarea { background: var(--tint-xs); border-color: var(--line); }
+:is(.dialog.soft, .create-form) .group { border: none; padding: 0; gap: 10px; }
+:is(.dialog.soft, .create-form) .group > legend { display: none; }
+:is(.dialog.soft, .create-form) .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
+:is(.dialog.soft, .create-form) :is(input, select, textarea) { background: var(--tint-xs); border-color: var(--line); }
 .dialog.soft .gen-box.plain { border: none; padding: 0; }
 /* Fixed size: fields on top, the last section (prompt or YAML) fills the rest, Save/Cancel always at the bottom. */
 .dialog.soft { height: min(86vh, 820px); display: flex; flex-direction: column; }
@@ -1101,7 +1101,6 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .scroll:has(.create-chat) > .page { flex: 1; min-height: 0; }
 .stack:has(> .create-chat) { flex: 1; min-height: 0; }
 .create-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.create-head { display: flex; }
 .create-hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; width: 100%; max-width: 720px; margin: 0 auto; padding-bottom: 10vh; }
 .create-hero h2 { margin: 0; font-size: 22px; }
 .create-hero .hint { margin: 0 0 8px; }
@@ -1116,3 +1115,15 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .built-desc { margin: 0; }
 .built-more summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 .built-more pre { margin-top: 8px; max-height: 320px; overflow: auto; white-space: pre-wrap; }
+.create-how { border-bottom: none; padding-bottom: 0; justify-content: center; }
+.create-how .seg button.active { background: var(--tint-hover); box-shadow: none; }
+.create-back { margin-top: 6px; color: var(--text-2); }
+.create-finish { display: flex; justify-content: center; padding: 4px 0 8px; }
+.create-manual { flex: 1; min-height: 0; overflow: auto; }
+.create-col { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; padding: 7vh 0 24px; }
+.create-title { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.create-title h2 { margin: 0; font-size: 22px; }
+.create-title .hint { margin: 0; }
+.create-form { padding: 18px 20px 0; }
+.create-form .form-foot { position: static; background: none; padding: 12px 0 16px; }
+.create-form textarea { min-height: 240px; }

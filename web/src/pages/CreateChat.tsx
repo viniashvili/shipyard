@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, Check, Pencil, Sparkles, Workflow } from 'lucide-react';
 import { api, ApiError } from '../api.ts';
 import type { GenerateResult, GeneratedAgent } from '../types.ts';
-import { Modal } from '../components.tsx';
+import { RadioSeg } from '../components.tsx';
 import { AgentIcon, StatusIcon } from '../icons.tsx';
 import { modelLabel } from '../models.ts';
 import { AgentForm, WorkflowForm } from './Library.tsx';
@@ -35,7 +35,7 @@ export function CreateChat({ kind, projectId, existingNames, agentNames, onAddAg
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  const [manual, setManual] = useState(false);
+  const [how, setHow] = useState<'ai' | 'manual'>('ai');
   /** The definition this conversation built; later messages revise it. */
   const name = useRef<string | undefined>(undefined);
   const taken = useRef(new Set(existingNames));
@@ -136,7 +136,6 @@ export function CreateChat({ kind, projectId, existingNames, agentNames, onAddAg
           send();
         }} />
       <div className="row chat-composer-foot">
-        {empty && <button type="button" className="btn ghost small" onClick={() => setManual(true)}><Pencil size={13} /> Create manually</button>}
         <span className="spacer" />
         {busy
           ? <button type="button" className="btn" onClick={() => abort.current?.abort()}>Stop</button>
@@ -145,17 +144,52 @@ export function CreateChat({ kind, projectId, existingNames, agentNames, onAddAg
     </div>
   );
 
+  const plural = kind === 'agent' ? 'agents' : 'workflows';
+  const backBtn = (
+    <button type="button" className="btn ghost create-back" onClick={onBack}><ArrowLeft size={14} /> Back to {plural}</button>
+  );
+  const switcher = (
+    <div className="edit-how create-how">
+      <RadioSeg<'ai' | 'manual'>
+        label={`How to create the ${noun}`}
+        value={how}
+        onChange={setHow}
+        items={[
+          { id: 'ai', label: 'With AI', icon: <Sparkles size={13} aria-hidden className="ai" /> },
+          { id: 'manual', label: 'Manual', icon: <Pencil size={13} aria-hidden /> },
+        ]}
+      />
+    </div>
+  );
+
   return (
     <div className="create-chat">
-      <div className="create-head">
-        <button type="button" className="btn ghost small" onClick={onBack}><ArrowLeft size={13} /> {empty ? 'Back' : 'Done'}</button>
-      </div>
-      {empty ? (
+      {how === 'manual' ? (
+        <div className="create-manual">
+          <div className="create-col">
+            <div className="create-title">
+              <Pencil size={24} className="muted" aria-hidden />
+              <h2>New {noun}</h2>
+              {switcher}
+              <p className="hint">Fill in the fields yourself. You can switch to AI any time.</p>
+            </div>
+            <div className="card create-form">
+              {kind === 'agent'
+                ? <AgentForm bare projectId={projectId} existingNames={existingNames} onCancel={onBack}
+                    onSaved={(n) => { onDone(n); onBack(); }} />
+                : <WorkflowForm bare projectId={projectId} existingNames={existingNames} agentNames={agentNames} onAddAgent={onAddAgent}
+                    onCancel={onBack} onSaved={(n) => { onDone(n); onBack(); }} />}
+            </div>
+          </div>
+        </div>
+      ) : empty ? (
         <div className="create-hero">
           <Sparkles size={26} className="ai" aria-hidden />
           <h2>New {noun}</h2>
+          {switcher}
           <p className="hint">Describe it and the AI builds and saves it. Keep talking to change it.</p>
           {composer}
+          {backBtn}
         </div>
       ) : (
         <>
@@ -165,20 +199,14 @@ export function CreateChat({ kind, projectId, existingNames, agentNames, onAddAg
                 : m.t === 'status' ? <div key={i} className="say row muted"><StatusIcon status="running" size={14} /> {m.text}</div>
                 : m.t === 'error' ? <div key={i} className="note bad">{m.text}</div>
                 : <BuiltCard key={i} built={m.built} onOpen={() => onOpen(m.built.name)} />)}
+              {!busy && <div className="create-finish">{name.current
+                ? <button type="button" className="btn light" onClick={onBack}><Check size={14} /> Done, back to {plural}</button>
+                : backBtn}</div>}
               <div ref={end} />
             </div>
           </div>
           <div className="chat-composer">{composer}</div>
         </>
-      )}
-      {manual && (
-        <Modal wide className="soft" title={`New ${noun}`} onClose={() => setManual(false)}>
-          {kind === 'agent'
-            ? <AgentForm bare projectId={projectId} existingNames={existingNames} onCancel={() => setManual(false)}
-                onSaved={(n) => { setManual(false); onDone(n); onBack(); }} />
-            : <WorkflowForm bare projectId={projectId} existingNames={existingNames} agentNames={agentNames} onAddAgent={onAddAgent}
-                onCancel={() => setManual(false)} onSaved={(n) => { setManual(false); onDone(n); onBack(); }} />}
-        </Modal>
       )}
     </div>
   );
