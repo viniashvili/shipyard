@@ -13,7 +13,7 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
   current: AgentDef | WorkflowDef;
   /** A library definition: saving creates the project's own copy. */
   customize: boolean;
-  projectId: string;
+  projectId?: string;
   existingNames: string[];
   agentNames?: string[];
   onAddAgent?: (name: string) => Promise<unknown>;

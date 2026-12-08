@@ -317,7 +317,7 @@ function ConfirmModal({ title, confirmLabel, onCancel, onConfirm, error, childre
   );
 }
 
-function AgentSummary({ agent }: { agent: AgentDef }) {
+export function AgentSummary({ agent }: { agent: AgentDef }) {
   return (
     <>
       <div className="row wrap hint">
@@ -332,7 +332,7 @@ function AgentSummary({ agent }: { agent: AgentDef }) {
   );
 }
 
-function WorkflowSummary({ workflow }: { workflow: WorkflowDef }) {
+export function WorkflowSummary({ workflow }: { workflow: WorkflowDef }) {
   return (
     <>
       <StageTrack stages={workflow.stages} label="Pipeline" />

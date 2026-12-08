@@ -526,6 +526,8 @@ button.task-row:hover { background: var(--tint-xs); }
 .ac-box[open] > summary::before { content: '▾ '; }
 .ac-box[open] > summary { margin-bottom: 10px; }
 .simple-details { align-self: flex-start; }
+.lib-intro { margin: 0 0 14px; }
+.split.lib > .card { background: color-mix(in srgb, var(--card) 55%, transparent); border-color: var(--line); backdrop-filter: blur(12px); }
 .team-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }
