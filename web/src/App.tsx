@@ -31,6 +31,13 @@ export function landingTarget(landing: Settings['landingPage'], projects: Projec
   return null;
 }
 
+/** Status changes worth telling the user about. */
+const STATUS_NOTICE: Partial<Record<Run['status'], string>> = {
+  awaiting_approval: 'Needs you',
+  completed: 'Ready to merge',
+  failed: 'Stopped with a problem',
+};
+
 export function App() {
   const path = usePath();
   const projects = useFetch<ProjectRow[]>('/projects');
@@ -39,9 +46,25 @@ export function App() {
   const [dialog, setDialog] = useState<null | { kind: 'project' } | { kind: 'palette' }>(null);
   const [navOpen, setNavOpen] = useState(false);
 
+  // Tell the user when a task needs them or is done, wherever they are in the app.
+  const lastStatus = useRef(new Map<string, string>());
   useLive((m) => {
-    if (m.type === 'run') runsQ.setData((prev) => upsert(prev ?? [], m.run));
+    if (m.type !== 'run') return;
+    runsQ.setData((prev) => upsert(prev ?? [], m.run));
+    const before = lastStatus.current.get(m.run.id);
+    lastStatus.current.set(m.run.id, m.run.status);
+    const notice = before && before !== m.run.status ? STATUS_NOTICE[m.run.status] : undefined;
+    const here = window.location.pathname === `/runs/${m.run.id}`;
+    if (notice && !here) {
+      const title = m.run.prompt.split('\n')[0].slice(0, 60);
+      toast({ text: `${notice}: ${title}`, kind: m.run.status === 'failed' ? 'error' : 'info', action: { label: 'Open', run: () => navigate(`/runs/${m.run.id}`) } });
+    }
   }, []);
+  useEffect(() => {
+    for (const r of runsQ.data ?? []) if (!lastStatus.current.has(r.id)) lastStatus.current.set(r.id, r.status);
+    const waiting = (runsQ.data ?? []).filter((r) => r.status === 'awaiting_approval').length;
+    document.title = waiting ? `(${waiting}) Shipyard` : 'Shipyard';
+  }, [runsQ.data]);
 
   // Runs deleted elsewhere disappear on the next navigation.
   useEffect(() => {
