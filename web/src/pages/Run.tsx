@@ -138,12 +138,8 @@ export function RunPage({ id }: { id: string }) {
       />
       <div className="scroll">
         {!details ? (
-          <div className="run-layout">
-            <aside className="agents-side" aria-label="Agents and artifacts">
-              <SideColumn run={run} running={running} files={files} onOpen={setOpen} />
-            </aside>
-            <Timeline key={run.id} run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} criteriaStage={criteriaAfter} onDetails={() => setDetails(true)} />
-          </div>
+          <Timeline key={run.id} run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} criteriaStage={criteriaAfter}
+            onOpen={setOpen} onDetails={() => setDetails(true)} />
         ) : (
         <div className="run-layout">
         <aside className="agents-side" aria-label="Agents and artifacts">
@@ -235,9 +231,9 @@ export function RunPage({ id }: { id: string }) {
 
 /** The run page by default: the prompt, then each agent call in order (live while it runs, its output once done),
  *  acceptance criteria folded in, one card for what needs you, and the reply box. */
-function Timeline({ run, current, defOf, files, events, criteriaStage, onDetails }: {
+function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen, onDetails }: {
   run: Run; current?: StageState; defOf: (sid: string) => StageDef | undefined; files: string[]; events: LogEvent[];
-  criteriaStage?: string; onDetails: () => void;
+  criteriaStage?: string; onOpen: (f: string) => void; onDetails: () => void;
 }) {
   const invs = run.invocations;
   const firstOfFollowUp = new Map<number, string>();
@@ -252,19 +248,22 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onDetails
   const produced = current ? (defOf(current.id)?.produces ?? []).filter((f) => files.includes(f)) : [];
   const checks = run.criteria.length;
   const passed = run.criteria.filter((c) => c.status === 'pass').length;
-  // Calls already finished when the page opens start folded; ones running then, or started later, stay open.
-  const foldedAtLoad = useRef<Set<string> | null>(null);
-  if (foldedAtLoad.current === null) foldedAtLoad.current = new Set(invs.filter((i) => i.status !== 'running').map((i) => i.id));
+  // Calls are open; click one to fold it.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const isOpen = (id: string) => toggled[id] ?? !foldedAtLoad.current!.has(id);
+  const isOpen = (id: string) => toggled[id] ?? true;
   const followUpBubble = (n: number) => {
     const f = run.followUps?.find((x) => x.n === n);
     return f ? <div className="bubble">{f.message}</div> : null;
   };
 
   return (
-    <div className="convo timeline">
+    <div className="timeline">
       <div className="bubble prompt">{unfence(run.prompt)}</div>
+      {files.length > 0 && (
+        <div className="chips run-files" aria-label="Files the agents wrote">
+          {files.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} />{f}</button>)}
+        </div>
+      )}
       {invs.map((inv) => {
         const n = followUpOf(inv.stageId);
         return (
