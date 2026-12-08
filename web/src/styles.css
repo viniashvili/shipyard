@@ -857,3 +857,14 @@ html[data-reduced-motion='true'] *, html[data-reduced-motion='true'] *::before, 
   animation-duration: 0.001ms !important; animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important; scroll-behavior: auto !important;
 }
+
+/* ---------------------------------------------------------------- native app (Tauri only; html.native-app) */
+html.native-app, html.native-app body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+html.native-app :is(.sidebar, .topbar, button, [role="tab"], .tabs, .seg, .badge) { -webkit-user-select: none; user-select: none; cursor: default; }
+html.native-app :is(.chat-thread, .chat-thread *, .log, .log *, .diff, .diff *, input, textarea, [contenteditable]) { -webkit-user-select: text; user-select: text; }
+html.native-app :is(input, textarea, [contenteditable]) { cursor: text; }
+html.native-app :is(img, a) { -webkit-user-drag: none; }
+.native-menu { position: fixed; z-index: 10000; min-width: 160px; padding: 4px; display: flex; flex-direction: column; background: var(--sunken, #222); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); -webkit-user-select: none; user-select: none; }
+.native-menu button { text-align: left; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; cursor: default; }
+.native-menu button:hover:not(:disabled), .native-menu button:focus-visible { background: var(--accent, #3b82f6); color: #fff; outline: none; }
+.native-menu button:disabled { opacity: 0.4; }
