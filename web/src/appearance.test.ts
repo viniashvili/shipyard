@@ -14,7 +14,7 @@ describe('appearance', () => {
     expect(attr('data-reduced-motion')).toBe('true');
     applyAppearance({ theme: 'dark' });
     expect(attr('data-theme')).toBe('dark');
-    expect(attr('data-accent')).toBe('blue');
+    expect(attr('data-accent')).toBe('silver');
     expect(attr('data-reduced-motion')).toBe('false');
   });
 
@@ -40,7 +40,25 @@ describe('appearance', () => {
     expect(normalizeAppearance({ theme: 'neon', accent: 'pink', density: 1, fontSize: null, reducedMotion: 'yes' })).toEqual(DEFAULT_APPEARANCE);
     expect(normalizeAppearance(undefined)).toEqual(DEFAULT_APPEARANCE);
     applyAppearance({ accent: 'pink' as never });
-    expect(attr('data-accent')).toBe('blue');
+    expect(attr('data-accent')).toBe('silver');
+  });
+
+  it('defaults to graphite/silver and accepts them', () => {
+    expect(DEFAULT_APPEARANCE).toMatchObject({ theme: 'graphite', accent: 'silver' });
+    for (const x of [{}, null, { theme: 'purple', accent: 'pink' }]) expect(normalizeAppearance(x)).toEqual(DEFAULT_APPEARANCE);
+    expect(normalizeAppearance({ theme: 'graphite', accent: 'silver' })).toMatchObject({ theme: 'graphite', accent: 'silver' });
+    for (const theme of ['light', 'dark', 'system'] as const) expect(normalizeAppearance({ theme }).theme).toBe(theme);
+    expect(normalizeAppearance({ accent: 'blue' }).accent).toBe('blue');
+  });
+
+  it('graphite is applied directly with no system listener', () => {
+    applyAppearance({ theme: 'system' });
+    expect(systemListenerCount()).toBe(1);
+    applyAppearance({ theme: 'graphite' });
+    expect(attr('data-theme')).toBe('graphite');
+    expect(systemListenerCount()).toBe(0);
+    setSystemDark(true);
+    expect(attr('data-theme')).toBe('graphite');
   });
 
   it('round-trips through the cache', () => {
@@ -58,7 +76,8 @@ describe('appearance', () => {
   it('ignores invalid cached JSON and missing browser APIs', () => {
     localStorage.setItem(APPEARANCE_CACHE_KEY, '{nope');
     expect(() => applyCachedAppearance()).not.toThrow();
-    expect(attr('data-accent')).toBe('blue');
+    expect(attr('data-theme')).toBe('graphite');
+    expect(attr('data-accent')).toBe('silver');
     const mm = window.matchMedia;
     // @ts-expect-error simulate a missing matchMedia
     window.matchMedia = undefined;

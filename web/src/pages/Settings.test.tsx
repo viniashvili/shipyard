@@ -161,6 +161,18 @@ describe('SettingsPage', () => {
     expect(await screen.findByText(/Couldn't save appearance/)).toBeInTheDocument();
   });
 
+  it('lists Graphite (default) first and applies graphite and silver', async () => {
+    routes['PUT /api/settings'] = () => ({ status: 200, json: base });
+    mount(base, 'general');
+    const themes = screen.getByRole('radiogroup', { name: /Theme/ });
+    expect(Array.from(themes.querySelectorAll('[role=radio]')).map((r) => r.textContent?.trim())).toEqual(['Graphite (default)', 'Light', 'Dark', 'System']);
+    expect(themes.querySelector('.theme-chip')).not.toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: /Graphite/ }));
+    expect(html.getAttribute('data-theme')).toBe('graphite');
+    fireEvent.click(screen.getByRole('radio', { name: 'Silver' }));
+    expect(html.getAttribute('data-accent')).toBe('silver');
+  });
+
   it('keeps the page usable when connections fail', async () => {
     routes['GET /api/connections'] = () => ({ status: 500, json: { error: 'boom' } });
     mount(base, 'connections');

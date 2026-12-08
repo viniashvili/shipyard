@@ -46,9 +46,10 @@ impl FromStr for LibraryMode {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
+    #[default]
+    Graphite,
     Light,
     Dark,
-    #[default]
     System,
 }
 
@@ -56,6 +57,7 @@ pub enum Theme {
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
     #[default]
+    Silver,
     Blue,
     Violet,
     Green,
@@ -100,7 +102,7 @@ fn yes() -> bool {
     true
 }
 
-pub const ACCENTS: [&str; 5] = ["blue", "violet", "green", "orange", "rose"];
+pub const ACCENTS: [&str; 6] = ["silver", "blue", "violet", "green", "orange", "rose"];
 /// Optional workflow stages a user may skip by default.
 pub const SKIPPABLE_STAGES: [&str; 2] = ["design", "review"];
 
@@ -258,10 +260,10 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         out.skip_stages = stages;
     }
     if let Some(v) = obj.get("theme") {
-        out.theme = en(v, "theme must be one of light, dark, system")?;
+        out.theme = en(v, "theme must be one of graphite, light, dark, system")?;
     }
     if let Some(v) = obj.get("accent") {
-        out.accent = en(v, "accent must be one of blue, violet, green, orange, rose")?;
+        out.accent = en(v, "accent must be one of silver, blue, violet, green, orange, rose")?;
     }
     if let Some(v) = obj.get("density") {
         out.density = en(v, "density must be one of comfortable, compact")?;
@@ -414,7 +416,7 @@ mod tests {
         assert_eq!(
             json,
             json!({"libraryMode": "starter", "onboardingCompleted": false, "defaultWorkflow": "auto", "models": {}, "skipStages": [],
-                   "theme": "system", "accent": "blue", "density": "comfortable", "fontSize": "medium", "reducedMotion": false,
+                   "theme": "graphite", "accent": "silver", "density": "comfortable", "fontSize": "medium", "reducedMotion": false,
                    "defaultModel": null, "maxParallelRuns": 6, "confirmDestructive": true, "landingPage": "runs"})
         );
         let _ = fs::remove_dir_all(&h);
@@ -594,6 +596,8 @@ mod tests {
         assert_eq!(apply_patch(f.clone(), &json!({"skipStages": ["design", "review"]})).unwrap().skip_stages, ["design", "review"]);
         assert_eq!(apply_patch(f.clone(), &json!({"theme": "dark"})).unwrap().theme, Theme::Dark);
         assert_eq!(apply_patch(f.clone(), &json!({"accent": "rose"})).unwrap().accent, Accent::Rose);
+        assert_eq!(apply_patch(f.clone(), &json!({"theme": "graphite"})).unwrap().theme, Theme::Graphite);
+        assert_eq!(apply_patch(f.clone(), &json!({"accent": "silver"})).unwrap().accent, Accent::Silver);
         assert_eq!(apply_patch(f.clone(), &json!({"density": "compact"})).unwrap().density, Density::Compact);
         assert_eq!(apply_patch(f.clone(), &json!({"fontSize": "large"})).unwrap().font_size, FontSize::Large);
         assert!(apply_patch(f.clone(), &json!({"reducedMotion": true})).unwrap().reduced_motion);
@@ -640,6 +644,26 @@ mod tests {
             assert_eq!(fs::read(settings_file(&h)).unwrap(), before, "{b}");
         }
         assert_eq!(update_in(&h, &json!({"bogus": 1})).unwrap_err().to_string(), NOTHING);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn graphite_and_silver_are_defaults_round_trip_and_errors_name_them() {
+        let h = home("graphite");
+        let d = FRESH();
+        assert_eq!((d.theme, d.accent), (Theme::Graphite, Accent::Silver));
+        fs::write(settings_file(&h), r#"{"libraryMode":"starter","onboardingCompleted":true}"#).unwrap();
+        let s = resolve_in(&h);
+        assert_eq!((s.theme, s.accent), (Theme::Graphite, Accent::Silver));
+        update_in(&h, &json!({"theme": "dark", "accent": "rose"})).unwrap();
+        let s = update_in(&h, &json!({"theme": "graphite", "accent": "silver"})).unwrap();
+        assert_eq!(resolve_in(&h), s);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!((v["theme"].as_str(), v["accent"].as_str()), (Some("graphite"), Some("silver")));
+        let t = update_in(&h, &json!({"theme": "purple"})).unwrap_err().to_string();
+        assert!(t.contains("graphite"), "{t}");
+        let a = update_in(&h, &json!({"accent": "pink"})).unwrap_err().to_string();
+        assert!(a.contains("silver"), "{a}");
         let _ = fs::remove_dir_all(&h);
     }
 
