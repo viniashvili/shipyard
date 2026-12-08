@@ -43,11 +43,11 @@ The app bundles the server, the UI and the CLI. Apple silicon, macOS 11 or later
 
 ### Linux app
 
-Ubuntu 22.04/24.04 and Arch-based distros (including Omarchy) are supported.
+New and still experimental: Ubuntu 22.04/24.04 and Arch-based distros (including Omarchy). Packages are on [Releases](https://github.com/viniashvili/shipyard/releases/latest).
 
 - **Ubuntu / Debian:** `sudo apt install ./Shipyard_<version>_amd64.deb`
 - **AppImage:** `chmod +x Shipyard_<version>_amd64.AppImage && ./Shipyard_<version>_amd64.AppImage`
-- **Arch / Omarchy:** `git clone https://github.com/viniashvili/shipyard.git && cd shipyard/packaging/arch && makepkg -si`
+- **Arch / Omarchy:** `sudo pacman -U shipyard-desktop-<version>-1-x86_64.pkg.tar.zst`, or build it: `git clone https://github.com/viniashvili/shipyard.git && cd shipyard/packaging/arch && makepkg -si`
 - **From a checkout, any of the above:** `sh scripts/install-app-linux.sh` picks the right package type for your distro.
 
 Build prerequisites (plus Rust and Node 20+):
