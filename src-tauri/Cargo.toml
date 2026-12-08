@@ -12,5 +12,10 @@ tauri-build = { version = "2", features = [] }
 crew.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
-tauri = { version = "2", features = ["macos-private-api"] }
+# Renamed so tauri-build does not compare this entry with the cfg-merged config: it
+# cannot read target tables per-OS, and macOSPrivateApi lives in tauri.macos.conf.json.
+tauri_rt = { package = "tauri", version = "2" }
 tauri-plugin-dialog = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri_rt = { package = "tauri", version = "2", features = ["macos-private-api"] }

@@ -1,6 +1,8 @@
 //! Shipyard desktop app: runs the orchestrator server in-process and shows the UI
 //! in a native window (translucent on macOS, a standard decorated window on Linux).
 
+extern crate tauri_rt as tauri;
+
 use std::sync::Arc;
 
 use crew::api::DesktopHooks;
