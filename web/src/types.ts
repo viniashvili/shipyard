@@ -57,8 +57,8 @@ export interface WorkflowDef {
 }
 
 export type LibraryMode = 'starter' | 'full' | 'empty';
-export type Theme = 'light' | 'dark' | 'system';
-export type Accent = 'blue' | 'violet' | 'green' | 'orange' | 'rose';
+export type Theme = 'graphite' | 'light' | 'dark' | 'system';
+export type Accent = 'silver' | 'blue' | 'violet' | 'green' | 'orange' | 'rose';
 export type Density = 'comfortable' | 'compact';
 export type FontSize = 'small' | 'medium' | 'large';
 export type SkippableStage = 'design' | 'review';
