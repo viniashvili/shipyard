@@ -7,3 +7,4 @@ target/
 src-tauri/gen/
 release/
 src-tauri/binaries/
+.orchestrator/chats/

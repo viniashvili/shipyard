@@ -41,5 +41,5 @@ maxParallelAgents: 3
 
 # Which Claude Code settings agents load: "project" keeps your personal plugins/hooks out.
 settingSources: project
-enabledAgents: ["architect", "backend-engineer", "designer", "engineer", "frontend-engineer", "integrator", "lead", "product-manager", "reviewer", "tester"]
+enabledAgents: ["architect", "backend-engineer", "designer", "engineer", "frontend-engineer", "integrator", "product-manager", "reviewer", "tester"]
 enabledWorkflows: ["bugfix", "feature", "quick"]
