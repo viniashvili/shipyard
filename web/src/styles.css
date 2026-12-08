@@ -644,9 +644,8 @@ html.desktop .window {
 html.desktop .sidebar { background: rgba(0, 0, 0, 0.22); padding-top: 50px; }
 @media (min-width: 761px) {
   html.desktop .sidebar { position: relative; }
-  html.desktop .brand { position: absolute; top: 14px; left: 88px; padding: 0; font-size: 13px; }
+  html.desktop .sidebar .brand { position: absolute; top: 0; left: 84px; height: 44px; box-sizing: border-box; padding: 0; line-height: 1; font-size: 13px; }
 }
-html.desktop .brand .logo { display: none; }
 /* The title area and sidebar top drag the window; controls inside stay clickable. */
 html.desktop .topbar, html.desktop .sidebar { -webkit-app-region: drag; }
 html.desktop .topbar :is(button, a, select, input, .seg, .badge, .action),
