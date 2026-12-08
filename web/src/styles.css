@@ -553,7 +553,14 @@ button.task-row:hover { background: var(--tint-xs); }
 .dialog.soft .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
 .dialog.soft input, .dialog.soft select, .dialog.soft textarea { background: var(--tint-xs); border-color: var(--line); }
 .dialog.soft .gen-box.plain { border: none; padding: 0; }
-.dialog.soft .form-foot { position: static; border-top: 1px solid var(--line); padding-top: 12px; background: none; }
+/* Fixed size: fields on top, the last section (prompt or YAML) fills the rest, Save/Cancel always at the bottom. */
+.dialog.soft { height: min(86vh, 820px); display: flex; flex-direction: column; }
+.dialog.soft .dialog-body { flex: 1; min-height: 0; max-height: none; overflow: auto; }
+.dialog.soft .dialog-body > form, .dialog.soft .dialog-body > .stack { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dialog.soft .dialog-body > form > .group:last-of-type, .dialog.soft .dialog-body > .stack > .group:last-of-type { flex: 1; min-height: 0; }
+.dialog.soft .group:last-of-type > .field:last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dialog.soft .group:last-of-type > .field:last-child textarea { flex: 1; min-height: 120px; resize: none; }
+.dialog.soft .form-foot { position: sticky; bottom: -16px; margin: 0 0 -16px; padding: 12px 0 16px; border-top: 1px solid var(--line); background: var(--card); z-index: 3; }
 .tools-toggle { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; background: none; border: none; padding: 2px 0; font: inherit; font-size: 13px; font-weight: 560; color: var(--text); cursor: pointer; }
 .tools-toggle svg { color: var(--text-3); transition: transform 0.15s ease; }
 .tools-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
