@@ -299,7 +299,17 @@ export function ApprovalControls({ run }: { run: Run }) {
     <div className="stack">
       <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="What should change? (only needed to send it back)" />
       <div className="row">
-        <Action kind="primary" onRun={() => api('POST', `/runs/${run.id}/approve`)}>Approve & continue</Action>
+        <Action kind="primary" onRun={async () => {
+          // Approving ignores the box: don't let written feedback be thrown away silently.
+          if (feedback.trim()) {
+            if (window.confirm('Approve ignores what you wrote in the box. Send it back to the agent instead?')) {
+              await api('POST', `/runs/${run.id}/reject`, { feedback });
+              setFeedback('');
+            }
+            return;
+          }
+          await api('POST', `/runs/${run.id}/approve`);
+        }}>Approve & continue</Action>
         <Action disabled={!feedback.trim()} onRun={() => api('POST', `/runs/${run.id}/reject`, { feedback })}>Send back</Action>
       </div>
     </div>
