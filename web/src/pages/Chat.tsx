@@ -582,14 +582,7 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
           <span>{isRun ? 'Prompt' : 'Message'}</span>
           <textarea rows={4} aria-label={isRun ? 'Prompt' : 'Message'} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
         </label>
-        {isRun ? (
-          <label className="field">
-            <span>Workflow</span>
-            <select value={workflow} onChange={(e) => setWorkflow(e.target.value)}>
-              {options.map((w) => <option key={w} value={w}>{w === 'auto' ? 'auto — let the assistant decide' : w}</option>)}
-            </select>
-          </label>
-        ) : p.targetRunId && (
+        {!isRun && p.targetRunId && (
           <div className="meta-line">Continues run <Link to={`/runs/${p.targetRunId}`} className="c-blue">{p.targetRunId}</Link> on its branch</div>
         )}
         {isRun && (

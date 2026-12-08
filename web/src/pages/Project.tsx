@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { api, navigate, useFetch } from '../api.ts';
-import { Action, ErrorNote, RadioSeg, Tabs } from '../components.tsx';
+import { Action, ErrorNote, Tabs } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { NewChatButton, Topbar } from '../App.tsx';
 import { DockBanner, Kanban } from './Board.tsx';
@@ -18,8 +18,8 @@ const SECTIONS: { id: Section; label: string }[] = [{ id: 'agents', label: 'Agen
 
 const SECTION_HINT: Record<Section, string> = {
   agents: 'Who is on the team: each agent\'s role, instructions, tools and model.',
-  workflows: 'In which order the team works, and where it stops for you. The defaults are fine to start.',
-  skills: 'Extra know-how agents can use, like design guidelines.',
+  workflows: 'Optional. Shipyard picks a workflow for each task by itself; add one here only if you want a fixed order of steps.',
+  skills: 'Optional. Extra know-how agents can load, like design guidelines.',
 };
 
 export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
@@ -67,9 +67,16 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
         {current === 'team' && section && (
           <div className="page">
             <div className="team-switch">
-              <RadioSeg<Section> label="Team" value={section} items={SECTIONS} onChange={(v) => navigate(`/projects/${id}/${v}`)} />
-              <span className="hint">{SECTION_HINT[section]}</span>
+              {section === 'agents'
+                ? <span className="hint">{SECTION_HINT.agents} Shipyard picks how they work together for each task.</span>
+                : <button className="btn ghost small" onClick={() => navigate(`/projects/${id}/agents`)}>← Agents</button>}
+              <span className="spacer" />
+              <span className="hint">Advanced:</span>
+              {SECTIONS.filter((x) => x.id !== 'agents').map((x) => (
+                <button key={x.id} className={`btn ghost small${section === x.id ? ' on' : ''}`} onClick={() => navigate(`/projects/${id}/${x.id}`)}>{x.label}</button>
+              ))}
             </div>
+            {section !== 'agents' && <p className="hint" style={{ marginTop: 0 }}>{SECTION_HINT[section]}</p>}
             {section === 'agents' && <ProjectDefs kind="agents" projectId={id} />}
             {section === 'workflows' && <ProjectDefs kind="workflows" projectId={id} />}
             {section === 'skills' && <SkillsPage key={id} projectId={id} />}

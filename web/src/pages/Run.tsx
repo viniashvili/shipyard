@@ -28,6 +28,9 @@ export function RunPage({ id }: { id: string }) {
   const lib = useFetch<Library>(run ? `/library?project=${run.projectId}` : null, [run?.projectId]);
   const artifacts = useFetch<{ name: string; size: number }[]>(`/runs/${id}/artifacts`, [run?.updatedAt]);
   const [open, setOpen] = useState<string>();
+  // The simple view is the default; details (pipeline, every step, criteria, agents, logs) are one click away.
+  const [details, setDetailsState] = useState(() => { try { return localStorage.getItem('shipyard.runDetails') === '1'; } catch { return false; } });
+  const setDetails = (v: boolean) => { setDetailsState(v); try { localStorage.setItem('shipyard.runDetails', v ? '1' : '0'); } catch { /* storage unavailable */ } };
   const [, tick] = useState(0);
   const running = useRunningAgents().filter((r) => r.run.id === id);
 
@@ -134,6 +137,9 @@ export function RunPage({ id }: { id: string }) {
         }
       />
       <div className="scroll">
+        {!details ? (
+          <SimpleRun run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} onDetails={() => setDetails(true)} />
+        ) : (
         <div className="run-layout">
         <aside className="agents-side" aria-label="Agents and artifacts">
           <SideColumn run={run} running={running} files={files} onOpen={setOpen} />
@@ -210,11 +216,82 @@ export function RunPage({ id }: { id: string }) {
           <FollowUpBox run={run} />
 
           <Details run={run} events={events.data ?? []} />
+          <button className="btn ghost small" onClick={() => setDetails(false)}>Hide details</button>
         </div>
         </div>
+        )}
       </div>
       {open && <ArtifactModal runId={id} name={open} version={run.updatedAt} onClose={() => setOpen(undefined)} />}
     </>
+  );
+}
+
+// ---------------------------------------------------------------- simple view
+
+/** The run page by default: the request, one card for what is happening or what needs you, the result, and the reply box. */
+function SimpleRun({ run, current, defOf, files, events, onDetails }: {
+  run: Run; current?: StageState; defOf: (sid: string) => StageDef | undefined; files: string[]; events: LogEvent[]; onDetails: () => void;
+}) {
+  const done = run.stages.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  const total = run.stages.length;
+  const checks = run.criteria.length;
+  const passed = run.criteria.filter((c) => c.status === 'pass').length;
+  const waitingVerify = current?.status === 'awaiting_approval' && current.type === 'verify';
+  const produced = current ? (defOf(current.id)?.produces ?? []).filter((f) => files.includes(f)) : [];
+  let card;
+  if (run.status === 'awaiting_approval' && current) {
+    card = (
+      <div className="block needs">
+        <div className="block-head"><StatusIcon status="awaiting_approval" size={18} /><span className="title">Needs you</span></div>
+        <div className="block-body stack">{waitingVerify ? <ReviewGate run={run} /> : <Approval run={run} st={current} file={produced[0]} />}</div>
+      </div>
+    );
+  } else if (run.status === 'running' || run.status === 'queued') {
+    card = (
+      <div className="block">
+        <div className="block-head">
+          <StatusIcon status="running" size={18} />
+          <span className="title">Working{current ? ` · ${title(current.id)}` : ''}</span>
+          {total > 0 && <span className="aside">step {Math.min(done + 1, total)} of {total}</span>}
+        </div>
+        <div className="block-body">
+          <p className="say" style={{ margin: 0 }}>{run.activity ? run.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Starting…'}</p>
+          <p className="hint" style={{ marginBottom: 0 }}>You'll get a notice when it needs you or is done. You can leave this page.</p>
+        </div>
+      </div>
+    );
+  } else if (run.status === 'completed') {
+    card = (
+      <div className="block">
+        <div className="block-head">
+          <StatusIcon status="done" size={18} />
+          <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
+          {checks > 0 && <span className="aside">{passed} of {checks} checks passed</span>}
+        </div>
+        <div className="block-body say">
+          {run.merged ? 'Done. Ask for more below if you need it.' : <>Look at the changes below, then <b>Accept & merge</b> at the top. Not right? Say what to change below.</>}
+        </div>
+      </div>
+    );
+  } else {
+    card = (
+      <div className="block bad">
+        <div className="block-head"><StatusIcon status="failed" size={18} /><span className="title">{run.status === 'cancelled' ? 'Stopped' : 'Stopped with a problem'}</span></div>
+        <div className="block-body">
+          {run.error && <p className="say" style={{ margin: 0 }}>{run.error.split('\n')[0]}</p>}
+          <p className="hint" style={{ marginBottom: 0 }}>Press <b>Resume</b> at the top to continue, or say below how to continue.</p>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="simple-run">
+      <div className="bubble">{unfence(run.prompt)}</div>
+      {card}
+      {run.status === 'completed' && !run.merged && <Details run={run} events={events} />}
+      <FollowUpBox run={run} />
+      <button className="btn ghost small simple-details" onClick={onDetails}>Show details (steps, checks, agents, logs)</button>
+    </div>
   );
 }
 

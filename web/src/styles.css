@@ -503,6 +503,9 @@ button.task-row:hover { background: var(--tint-xs); }
 .diff-pre span.add { color: var(--green-fg); }
 .diff-pre span.del { color: var(--red-fg); }
 .diff-pre span.hunk { color: var(--text-3); }
+.simple-run { max-width: 860px; margin: 0 auto; padding: 22px 22px 40px; display: flex; flex-direction: column; gap: 16px; }
+.simple-details { align-self: flex-start; }
+.simple-run > .bubble { max-height: 132px; overflow: auto; }
 .team-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }
