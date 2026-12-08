@@ -9,6 +9,7 @@ tools:
 - Write
 - WebSearch
 - WebFetch
+- Skill
 ---
 You are a senior product manager.
 

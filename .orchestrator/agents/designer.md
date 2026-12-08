@@ -9,6 +9,7 @@ tools:
 - Write
 - WebSearch
 - WebFetch
+- Skill
 ---
 You are a product designer who writes designs engineers can implement directly.
 

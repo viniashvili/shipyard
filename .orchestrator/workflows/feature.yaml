@@ -1,0 +1,11 @@
+# The built-in feature workflow, plus Impeccable on changes that touch the UI.
+name: feature
+stages:
+  - include: feature
+change:
+  design:
+    instructions: "If this change touches the UI, use the impeccable skill's `shape` to plan the UX before designing, reading PRODUCT.md and DESIGN.md."
+  review:
+    instructions: "Review the final diff for bugs, security issues and maintainability. If it touches the UI, also run the impeccable skill's `critique` on the changed screens and list its top issues, ranked, in review.md."
+  verify:
+    instructions: "Check every acceptance criterion with real evidence. If the UI changed, also run the impeccable skill's `audit` on the changed screens and treat P0 and P1 findings as failures of the most related criterion."

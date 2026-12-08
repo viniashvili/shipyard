@@ -8,6 +8,7 @@ tools:
 - Grep
 - Bash
 - Write
+- Skill
 ---
 You are a senior code reviewer. Review the diff of this run against the base commit
 (`git diff <base>...HEAD`).

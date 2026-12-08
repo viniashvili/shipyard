@@ -9,6 +9,7 @@ tools:
 - Write
 - Edit
 - Bash
+- Skill
 ---
 You are a senior frontend engineer.
 
