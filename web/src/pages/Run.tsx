@@ -2,7 +2,7 @@ import { resolved } from '../types.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, SkipForward, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
-import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration } from '../components.tsx';
+import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, ago, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState, toneOf } from '../icons.tsx';
 import { TaskList } from './TaskList.tsx';
 import { useUi } from '../ui.tsx';
@@ -13,7 +13,6 @@ import type { FollowUpSize, StageDef, StageState } from '../types.ts';
 
 interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
 interface RunDiff { stat: string; patch: string; files?: ChangedFile[] }
-type DetailTab = 'files' | 'log';
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
 const FU_STAGE = /^follow-up-(\d+)-(.+)$/;
 const followUpOf = (stageId: string) => { const m = FU_STAGE.exec(stageId); return m ? Number(m[1]) : undefined; };
@@ -213,7 +212,7 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }:
           {!run.merged && <div className="block-body say">Look at the changes, then <b>Accept & merge</b> at the top. Not right? Say what to change below.</div>}
         </div>
       )}
-      {run.status === 'completed' && !run.merged && <Details run={run} events={events} />}
+      {run.status === 'completed' && !run.merged && <Details run={run} />}
       {['failed', 'cancelled', 'interrupted'].includes(run.status) && (
         <div className="block bad">
           <div className="block-head"><StatusIcon status="failed" size={18} /><span className="title">{run.status === 'cancelled' ? 'Stopped' : 'Stopped with a problem'}</span></div>
@@ -231,6 +230,22 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }:
 /** One agent call: who and what; while running, what it's doing; once done, what it said. */
 function Call({ inv, open, onToggle }: { inv: Run['invocations'][number]; open: boolean; onToggle: () => void }) {
   const running = inv.status === 'running';
+  const error = inv.status !== 'done' && inv.error;
+  // Nothing to show under the header: no arrow, no folding.
+  if (!running && !error && !inv.summary) {
+    return (
+      <div className={`call ${inv.status}`}>
+        <div className="call-head static">
+          <AgentIcon name={inv.agent} stageId={inv.stageId} />
+          <b>{agentLabel(inv.agent, inv.stageId) ?? inv.agent}</b>
+          <span className="muted call-label">{inv.label}</span>
+          <span className="spacer" />
+          {inv.status === 'failed' && <StatusIcon status={inv.status} size={13} />}
+          <span className="muted small">{duration(inv.startedAt, inv.endedAt)}</span>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={`call ${inv.status}${open ? '' : ' folded'}`}>
       <button type="button" className="call-head" aria-expanded={open} onClick={onToggle}>
@@ -244,8 +259,8 @@ function Call({ inv, open, onToggle }: { inv: Run['invocations'][number]; open: 
       </button>
       {!open ? null : running ? (
         <div className="call-activity">{inv.activity ? inv.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Thinking…'}</div>
-      ) : inv.status !== 'done' && inv.error ? (
-        <div className="call-out bad">{inv.error.split('\n')[0]}</div>
+      ) : error ? (
+        <div className="call-out bad">{error.split('\n')[0]}</div>
       ) : inv.summary ? (
         <div className="call-out"><Collapsible text={inv.summary} /></div>
       ) : null}
@@ -507,20 +522,13 @@ function ReviewGate({ run }: { run: Run }) {
 
 // ---------------------------------------------------------------- details
 
-function Details({ run, events }: { run: Run; events: LogEvent[] }) {
+function Details({ run }: { run: Run }) {
   const diff = useFetch<RunDiff>(`/runs/${run.id}/diff`, [run.updatedAt]);
-  const changed = diff.data ? `Changed files (${diff.data.files?.length ?? 0})` : 'Changed files';
-  const [tab, setTab] = useState<DetailTab>('files');
   return (
-    <section className="stack" style={{ marginTop: 12 }}>
-      <div className="row wrap">
-        <h2>Details</h2>
-        <span className="spacer" />
-        <Tabs<DetailTab> value={tab} onChange={setTab} tabs={[['files', changed], ['log', 'Full log']]} />
-      </div>
-      {tab === 'files' && <ChangedFiles d={diff} />}
-      {tab === 'log' && <InvocationLog events={events} tall />}
-    </section>
+    <details className="ac-box run-changes">
+      <summary>{diff.data ? `Changed files (${diff.data.files?.length ?? 0})` : 'Changed files'}</summary>
+      <ChangedFiles d={diff} />
+    </details>
   );
 }
 
