@@ -138,3 +138,20 @@ pub fn triage(workflows: &[String], optional_stages: &[String]) -> Value {
         "required": ["workflow", "skipStages", "reasoning"]
     })
 }
+
+/// Reading a follow-up: which unfinished stages to skip, whether it asks for new work, and (when `ask_size`)
+/// whether that work is small or needs the full workflow.
+pub fn follow_up_route(unfinished: &[String], ask_size: bool) -> Value {
+    let skip_items = if unfinished.is_empty() { json!({ "type": "string", "enum": [""] }) } else { json!({ "type": "string", "enum": unfinished }) };
+    let mut props = json!({
+        "skipStages": { "type": "array", "items": skip_items, "maxItems": unfinished.len() },
+        "newWork": { "type": "boolean" },
+        "reasoning": { "type": "string" }
+    });
+    let mut required = vec!["skipStages", "newWork", "reasoning"];
+    if ask_size {
+        props["size"] = json!({ "type": "string", "enum": ["small", "full"] });
+        required.push("size");
+    }
+    json!({ "type": "object", "properties": props, "required": required })
+}

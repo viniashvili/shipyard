@@ -18,7 +18,8 @@ use crate::settings::{self, LibraryMode};
 use crate::system_agents::is_system_agent;
 use crate::types::{AgentDef, Layer, OutputKind, Project, ProjectConfig, StageDef, StageType, WorkflowDef};
 
-const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
+/// Tools of an agent file without a `tools` list, and of the generalist. `Skill` = the project's installed Claude Code skills.
+const DEFAULT_TOOLS: [&str; 7] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill"];
 
 fn layer_dirs(project_path: Option<&str>) -> Vec<(Layer, PathBuf)> {
     let mut dirs = vec![(Layer::Builtin, builtin_library()), (Layer::Global, global_library())];
@@ -150,28 +151,193 @@ pub struct ParsedWorkflow {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Fully resolved: included workflows expanded and the edits applied.
     pub stages: Vec<StageDef>,
+    /// Workflows this one includes directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<String>,
+    /// A building block for other workflows: never run on its own, and the whole-workflow checks
+    /// (verify needs criteria, fan-out needs tasks) apply to the workflow that includes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+}
+
+/// A workflow file as written. `stages` may contain `- include: <workflow>` (optionally `as: <prefix>` to
+/// prefix the included stage ids) in place of stages. `remove` (stage ids), `change` (fields to override,
+/// by stage id) and `add` (new stages placed `before` or `after` one) then edit the expanded list, in that order.
+#[derive(Deserialize, Debug)]
+struct WorkflowFile {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    stages: Vec<Value>,
+    #[serde(default)]
+    partial: bool,
+    #[serde(default)]
+    add: Vec<StageInsert>,
+    #[serde(default)]
+    change: IndexMap<String, serde_yaml::Mapping>,
+    #[serde(default)]
+    remove: Vec<String>,
+    /// Old spelling, refused with a pointer to `include`.
+    #[serde(default)]
+    extends: Option<Value>,
+}
+
+#[derive(Deserialize, Debug)]
+struct StageInsert {
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+    stage: StageDef,
 }
 
 fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+fn read_file(raw: &str) -> Result<WorkflowFile> {
+    serde_yaml::from_str(raw).map_err(|e| anyhow!("{e}"))
+}
+
+/// Whether a workflow is a partial building block (from its file; false when it doesn't parse).
+pub fn is_partial(wf: &WorkflowDef) -> bool {
+    read_file(&wf.raw).is_ok_and(|f| f.partial)
+}
+
+/// A definition of a workflow: its name and its position among that name's definitions, lowest layer first.
+type Pos = (String, usize);
+
+/// Every definition of each workflow name, lowest layer first, for resolving includes.
+#[derive(Default)]
+struct Defs(IndexMap<String, Vec<(Layer, PathBuf, String)>>);
+
+impl Defs {
+    /// The workflow `name` as seen from the definition at `from`: for its own name, the definition just below
+    /// it (so a project `feature` can include the built-in one); otherwise the top definition.
+    fn get(&self, name: &str, from: Option<&Pos>) -> Option<(&str, Pos)> {
+        let defs = self.0.get(name)?;
+        let idx = match from {
+            Some((n, i)) if n == name => i.checked_sub(1)?,
+            _ => defs.len().checked_sub(1)?,
+        };
+        Some((defs[idx].2.as_str(), (name.to_string(), idx)))
+    }
+}
+
+/// How deep includes may nest.
+const MAX_INCLUDE_DEPTH: usize = 6;
+
+/// A workflow that includes nothing. Use `parse_workflow_in` for files that may include others.
 pub fn parse_workflow(raw: &str) -> Result<ParsedWorkflow> {
-    let w: ParsedWorkflow = serde_yaml::from_str(raw).map_err(|e| anyhow!("{e}"))?;
-    if !valid_id(&w.name) {
+    resolve(raw, &Defs::default(), None, &mut vec![])
+}
+
+/// Expand includes (recursively, against `defs`), apply the edits and validate. `pos` is where `raw` itself
+/// sits in `defs`, None for a file not in it yet; `stack` holds the includes being expanded, for cycles.
+fn resolve(raw: &str, defs: &Defs, pos: Option<&Pos>, stack: &mut Vec<Pos>) -> Result<ParsedWorkflow> {
+    let f = read_file(raw)?;
+    if !valid_id(&f.name) {
         bail!("name must be lowercase letters, digits, dashes");
     }
-    if w.stages.is_empty() {
+    if f.extends.is_some() {
+        bail!("`extends` is now `include`: write `stages: [{{ include: <workflow> }}]` and keep `add`/`change`/`remove` as they are");
+    }
+    let own = pos.cloned().unwrap_or_else(|| (f.name.clone(), defs.0.get(&f.name).map_or(0, Vec::len)));
+    let mut stages: Vec<StageDef> = vec![];
+    let mut includes = vec![];
+    let mut inherited_description = None;
+    for (i, item) in f.stages.iter().enumerate() {
+        let Some(target) = item.get("include") else {
+            stages.push(serde_yaml::from_value(item.clone()).map_err(|e| anyhow!("stage {}: {e}", i + 1))?);
+            continue;
+        };
+        let name = target.as_str().ok_or_else(|| anyhow!("stage {}: `include` takes a workflow name", i + 1))?;
+        let prefix = match item.get("as") {
+            None => None,
+            Some(Value::String(p)) if valid_id(p) => Some(p.clone()),
+            Some(_) => bail!("include \"{name}\": `as` must be lowercase letters, digits, dashes"),
+        };
+        let (sub_raw, sub_pos) = defs.get(name, Some(&own)).ok_or_else(|| {
+            if name == f.name { anyhow!("includes \"{name}\", but there is no lower-level \"{name}\" to include") } else { anyhow!("includes \"{name}\", but there is no workflow \"{name}\"") }
+        })?;
+        if sub_pos == own || stack.contains(&sub_pos) {
+            let chain: Vec<&str> = stack.iter().map(|(n, _)| n.as_str()).chain([f.name.as_str(), name]).collect();
+            bail!("includes form a loop: {}", chain.join(" → "));
+        }
+        if stack.len() >= MAX_INCLUDE_DEPTH {
+            bail!("includes nest more than {MAX_INCLUDE_DEPTH} levels deep");
+        }
+        stack.push(own.clone());
+        let sub = resolve(sub_raw, defs, Some(&sub_pos), stack).map_err(|e| anyhow!("in included \"{name}\": {e}"));
+        stack.pop();
+        let sub = sub?;
+        inherited_description.get_or_insert(sub.description);
+        stages.extend(sub.stages.into_iter().map(|mut s| {
+            if let Some(p) = &prefix {
+                s.id = format!("{p}-{}", s.id);
+            }
+            s
+        }));
+        includes.push(name.to_string());
+    }
+    let stages = edit_stages(stages, &f)?;
+    validate_stages(&stages, f.partial)?;
+    // A workflow that is just one include plus edits reads as that workflow unless it says otherwise.
+    let description = f.description.clone().or(if includes.len() == 1 { inherited_description } else { None }).unwrap_or_default();
+    Ok(ParsedWorkflow { name: f.name, description, stages, includes, partial: f.partial })
+}
+
+/// The expanded stages with the file's `remove`, `change` and `add` applied, in that order.
+fn edit_stages(mut stages: Vec<StageDef>, f: &WorkflowFile) -> Result<Vec<StageDef>> {
+    let find = |stages: &[StageDef], id: &str| stages.iter().position(|s| s.id == id);
+    let list = |stages: &[StageDef]| stages.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ");
+    for id in &f.remove {
+        let pos = find(&stages, id).ok_or_else(|| anyhow!("remove: there is no stage \"{id}\" (stages: {})", list(&stages)))?;
+        stages.remove(pos);
+    }
+    for (id, patch) in &f.change {
+        let pos = find(&stages, id).ok_or_else(|| anyhow!("change: there is no stage \"{id}\" (stages: {})", list(&stages)))?;
+        if patch.contains_key("id") {
+            bail!("change: can't rename stage \"{id}\"; remove it and add a new one instead");
+        }
+        let mut merged = match serde_yaml::to_value(&stages[pos])? {
+            Value::Mapping(m) => m,
+            _ => unreachable!("a stage serializes to a mapping"),
+        };
+        for (k, v) in patch {
+            merged.insert(k.clone(), v.clone());
+        }
+        stages[pos] = serde_yaml::from_value(Value::Mapping(merged)).map_err(|e| anyhow!("change \"{id}\": {e}"))?;
+    }
+    for ins in &f.add {
+        let id = &ins.stage.id;
+        let (anchor, after) = match (&ins.before, &ins.after) {
+            (Some(b), None) => (b, false),
+            (None, Some(a)) => (a, true),
+            _ => bail!("add \"{id}\": give exactly one of `before` or `after`"),
+        };
+        let pos = find(&stages, anchor)
+            .ok_or_else(|| anyhow!("add \"{id}\": there is no stage \"{anchor}\" to put it {} (stages: {})", if after { "after" } else { "before" }, list(&stages)))?;
+        stages.insert(if after { pos + 1 } else { pos }, ins.stage.clone());
+    }
+    Ok(stages)
+}
+
+/// Checks on a stage list. `partial` skips the whole-workflow ones, which the including workflow gets.
+fn validate_stages(stages: &[StageDef], partial: bool) -> Result<()> {
+    if stages.is_empty() {
         bail!("a workflow needs at least one stage");
     }
     let mut ids = HashSet::new();
-    for s in &w.stages {
+    for s in stages {
         if !valid_id(&s.id) {
             bail!("stage id \"{}\" must be lowercase letters, digits, dashes", s.id);
         }
         if !ids.insert(s.id.as_str()) {
-            bail!("duplicate stage id \"{}\"", s.id);
+            bail!("duplicate stage id \"{}\" (two included workflows share it? include one of them with `as: <prefix>`)", s.id);
         }
         if matches!(s.kind, StageType::Agent | StageType::Verify) && s.agent.is_none() {
             bail!("stage \"{}\" needs an agent", s.id);
@@ -183,15 +349,40 @@ pub fn parse_workflow(raw: &str) -> Result<ParsedWorkflow> {
             bail!("stage \"{}\": maxIterations must be 1–10", s.id);
         }
     }
-    let has_tasks = w.stages.iter().any(|s| s.output == Some(OutputKind::Tasks));
-    if w.stages.iter().any(|s| s.kind == StageType::Fanout) && !has_tasks {
+    if partial {
+        return Ok(());
+    }
+    let has_tasks = stages.iter().any(|s| s.output == Some(OutputKind::Tasks));
+    if stages.iter().any(|s| s.kind == StageType::Fanout) && !has_tasks {
         bail!("a fanout stage needs an earlier stage with `output: tasks`");
     }
-    if let Some(v) = w.stages.iter().position(|s| s.kind == StageType::Verify)
-        && !w.stages[..v].iter().any(|s| s.output == Some(OutputKind::Criteria)) {
+    if let Some(v) = stages.iter().position(|s| s.kind == StageType::Verify)
+        && !stages[..v].iter().any(|s| s.output == Some(OutputKind::Criteria)) {
             bail!("a verify stage needs an earlier stage with `output: criteria`");
         }
-    Ok(w)
+    Ok(())
+}
+
+/// Parse a workflow about to be saved in `layer`, resolving includes against the library as `project_path`
+/// sees it: an include of its own name is the definition in the layers below `layer`, any other the top one.
+pub fn parse_workflow_in(raw: &str, layer: Layer, project_path: Option<&str>) -> Result<ParsedWorkflow> {
+    let name = read_file(raw).map(|f| f.name).unwrap_or_default();
+    let defs = workflow_defs(project_path, settings::library_mode(), &mut vec![]);
+    let below = defs.0.get(&name).map_or(0, |d| d.iter().take_while(|(l, _, _)| layer_rank(*l) < layer_rank(layer)).count());
+    let mut defs = defs;
+    // The file being saved replaces this layer's definition (and hides any above it while checking).
+    if let Some(d) = defs.0.get_mut(&name) {
+        d.truncate(below);
+    }
+    resolve(raw, &defs, Some(&(name, below)), &mut vec![])
+}
+
+fn layer_rank(l: Layer) -> u8 {
+    match l {
+        Layer::Builtin => 0,
+        Layer::Global => 1,
+        Layer::Project => 2,
+    }
 }
 
 /// Built-in workflows shown in the starter mode.
@@ -266,37 +457,59 @@ pub fn load_workflows(project_path: Option<&str>) -> (IndexMap<String, WorkflowD
 
 /// Like `load_agents_in`, for workflows. Parse errors of hidden built-in files are not reported.
 pub fn load_workflows_in(project_path: Option<&str>, mode: LibraryMode) -> (IndexMap<String, WorkflowDef>, Vec<WorkflowLoadError>) {
+    load_workflows_resolved(project_path, mode)
+}
+
+/// Every workflow file, grouped by name, lowest layer first. Files that don't parse go to `errors`.
+fn workflow_defs(project_path: Option<&str>, mode: LibraryMode, errors: &mut Vec<WorkflowLoadError>) -> Defs {
     let visible = (mode != LibraryMode::Full).then(|| visible_builtins(mode).1);
-    let mut workflows: IndexMap<String, WorkflowDef> = IndexMap::new();
-    let mut errors = vec![];
+    let mut defs = Defs::default();
     for (layer, dir) in layer_dirs(project_path) {
         for file in list_files(&dir.join("workflows"), &[".yaml", ".yml"]) {
             let Ok(raw) = fs::read_to_string(&file) else { continue };
-            match parse_workflow(&raw) {
-                Ok(w) => {
-                    if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&w.name)) {
+            match read_file(&raw) {
+                Ok(f) => {
+                    if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&f.name)) {
                         continue;
                     }
-                    let overrides = workflows.get(&w.name).map(|p| {
+                    defs.0.entry(f.name).or_default().push((layer, file, raw));
+                }
+                Err(_) if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&stem(&file))) => {}
+                Err(e) => errors.push(WorkflowLoadError { path: file.display().to_string(), source: layer, error: e.to_string() }),
+            }
+        }
+    }
+    defs
+}
+
+/// Each name's top definition that resolves (a broken one falls back to the one below, with an error).
+fn load_workflows_resolved(project_path: Option<&str>, mode: LibraryMode) -> (IndexMap<String, WorkflowDef>, Vec<WorkflowLoadError>) {
+    let mut errors = vec![];
+    let defs = workflow_defs(project_path, mode, &mut errors);
+    let mut workflows: IndexMap<String, WorkflowDef> = IndexMap::new();
+    for (name, list) in &defs.0 {
+        for (i, (layer, file, raw)) in list.iter().enumerate() {
+            match resolve(raw, &defs, Some(&(name.clone(), i)), &mut vec![]) {
+                Ok(w) => {
+                    let overrides = workflows.get(name).map(|p| {
                         let mut o = p.overrides.clone();
                         o.push(p.source);
                         o
                     });
                     workflows.insert(
-                        w.name.clone(),
+                        name.clone(),
                         WorkflowDef {
                             name: w.name,
                             description: w.description,
                             stages: w.stages,
-                            source: layer,
+                            source: *layer,
                             path: file.display().to_string(),
                             overrides: overrides.unwrap_or_default(),
-                            raw,
+                            raw: raw.clone(),
                         },
                     );
                 }
-                Err(_) if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&stem(&file))) => {}
-                Err(e) => errors.push(WorkflowLoadError { path: file.display().to_string(), source: layer, error: e.to_string() }),
+                Err(e) => errors.push(WorkflowLoadError { path: file.display().to_string(), source: *layer, error: e.to_string() }),
             }
         }
     }
@@ -350,7 +563,7 @@ pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) 
 }
 
 pub fn save_workflow(layer: Layer, raw: &str, project_path: Option<&str>) -> Result<PathBuf> {
-    let w = parse_workflow(raw)?; // readable error on invalid input
+    let w = parse_workflow_in(raw, layer, project_path)?; // readable error on invalid input
     let file = target_dir(layer, "workflows", project_path)?.join(format!("{}.yaml", w.name));
     fs::write(&file, if raw.ends_with('\n') { raw.to_string() } else { format!("{raw}\n") })?;
     Ok(file)
@@ -419,7 +632,9 @@ pub fn generalist_agent(model: String) -> AgentDef {
         prompt: "You are a generalist software engineer working in the project's git worktree. Read the request, \
 explore the code to learn its conventions, then implement the request end to end: make the change, add or update \
 tests, run the project's checks, and fix what fails. Keep changes focused on the request and follow the style of the \
-surrounding code. When you are done, commit your work with a clear message and summarize what changed and what you ran."
+surrounding code. Nobody else checks your work, so check it yourself: run the tests and the build, and try the change \
+the way a user would when you can. End with a short report: what changed, each command you ran with its result, and \
+anything you could not check."
             .into(),
         source: Layer::Builtin,
         path: String::new(),
@@ -491,6 +706,9 @@ pub fn check_workflow_runnable(project: &Project, name: &str) -> Result<()> {
     };
     if !load_project_workflows(project).0.contains_key(name) {
         bail!("workflow \"{name}\" is not enabled for this project");
+    }
+    if is_partial(wf) {
+        bail!("workflow \"{name}\" is a partial building block: include it in a workflow and run that");
     }
     if let Some(a) = workflow_missing_agent(wf, &load_project_agents(project)) {
         bail!("workflow \"{name}\" needs agent \"{a}\", which is not enabled for this project");
@@ -751,7 +969,7 @@ mod tests {
 
     fn wf(src: &str) -> WorkflowDef {
         let w = parse_workflow(src).unwrap();
-        WorkflowDef { name: w.name, description: String::new(), stages: w.stages, source: Layer::Builtin, path: String::new(), overrides: vec![], raw: src.into() }
+        WorkflowDef { name: w.name, description: w.description, stages: w.stages, source: Layer::Builtin, path: String::new(), overrides: vec![], raw: src.into() }
     }
 
     fn lib_hash() -> String {
@@ -822,6 +1040,155 @@ mod tests {
         let files = |d: &str, ext: &str| list_files(&b.join(d), &[ext]).len();
         assert_eq!(v["full"]["agents"].as_array().unwrap().len(), files("agents", ".md"));
         assert_eq!(v["full"]["workflows"].as_array().unwrap().len(), files("workflows", ".yaml") + files("workflows", ".yml"));
+    }
+
+    const BASE: &str = "name: base\ndescription: Base pipeline\nstages:\n  - { id: spec, type: agent, agent: product-manager, output: criteria }\n  - { id: design, type: agent, agent: designer, optional: true }\n  - { id: build, type: agent, agent: engineer }\n  - { id: review, type: agent, agent: reviewer, optional: true }\n  - { id: verify, type: verify, agent: tester }\n";
+    const DESIGN_PHASE: &str = "name: design-phase\npartial: true\nstages:\n  - { id: brainstorm, type: agent, agent: brainstormer, produces: [brainstorm.md] }\n  - { id: design, type: agent, agent: designer, approval: true }\n";
+    const CHECKS: &str = "name: checks\npartial: true\nstages:\n  - { id: review, type: agent, agent: reviewer }\n  - { id: verify, type: verify, agent: tester }\n";
+
+    /// Definitions as if each workflow were in the built-in layer.
+    fn defs(raws: &[&str]) -> Defs {
+        let mut d = Defs::default();
+        for raw in raws {
+            let name = read_file(raw).unwrap().name;
+            d.0.entry(name.clone()).or_default().push((Layer::Builtin, PathBuf::from(format!("{name}.yaml")), raw.to_string()));
+        }
+        d
+    }
+
+    fn resolve_in(raw: &str, d: &Defs) -> Result<ParsedWorkflow> {
+        resolve(raw, d, None, &mut vec![])
+    }
+
+    fn ids(w: &ParsedWorkflow) -> Vec<&str> {
+        w.stages.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn include_then_edit_replaces_copying_a_workflow() {
+        let d = defs(&[BASE]);
+        let w = resolve_in(
+            "name: design-first\nstages:\n  - include: base\nremove: [review]\nchange:\n  design: { optional: false, approval: true, instructions: Use brainstorm.md }\nadd:\n  - before: design\n    stage: { id: brainstorm, type: agent, agent: brainstormer, produces: [brainstorm.md] }\n  - after: brainstorm\n    stage: { id: pick, type: agent, agent: designer }\n",
+            &d,
+        )
+        .unwrap();
+        assert_eq!(ids(&w), ["spec", "brainstorm", "pick", "design", "build", "verify"]);
+        assert_eq!(w.includes, ["base"]);
+        assert_eq!(w.description, "Base pipeline", "one include and no description: inherited");
+        let design = &w.stages[3];
+        assert_eq!((design.optional, design.approval, design.instructions.as_deref()), (Some(false), Some(true), Some("Use brainstorm.md")));
+        assert_eq!(design.agent.as_deref(), Some("designer"), "fields not in `change` are kept");
+        let out = serde_json::to_value(&w).unwrap();
+        assert_eq!(out["includes"], serde_json::json!(["base"]));
+        assert!(out.get("partial").is_none());
+    }
+
+    #[test]
+    fn include_composes_blocks_and_own_stages() {
+        let d = defs(&[DESIGN_PHASE, CHECKS]);
+        let w = resolve_in(
+            "name: landing\ndescription: Landing pages\nstages:\n  - include: design-phase\n  - { id: spec, type: agent, agent: product-manager, output: criteria }\n  - { id: build, type: agent, agent: frontend-engineer }\n  - include: checks\n",
+            &d,
+        )
+        .unwrap();
+        assert_eq!(ids(&w), ["brainstorm", "design", "spec", "build", "review", "verify"]);
+        assert_eq!(w.includes, ["design-phase", "checks"]);
+        assert_eq!(w.description, "Landing pages");
+        // The same block twice, told apart by a prefix.
+        let w = resolve_in("name: two\nstages:\n  - { include: design-phase, as: web }\n  - { include: design-phase, as: app }\n", &d).unwrap();
+        assert_eq!(ids(&w), ["web-brainstorm", "web-design", "app-brainstorm", "app-design"]);
+    }
+
+    #[test]
+    fn includes_nest_and_loops_are_refused() {
+        let outer = "name: outer\nstages:\n  - include: middle\n";
+        let middle = "name: middle\npartial: true\nstages:\n  - include: design-phase\n  - { id: build, type: agent, agent: engineer }\n";
+        let d = defs(&[DESIGN_PHASE, middle, outer]);
+        assert_eq!(ids(&resolve_in(outer, &d).unwrap()), ["brainstorm", "design", "build"]);
+
+        let a = "name: a\nstages:\n  - include: b\n";
+        let b = "name: b\nstages:\n  - include: a\n";
+        let d = defs(&[a, b]);
+        let e = resolve_in(a, &d).unwrap_err().to_string();
+        assert!(e.contains("loop") && e.contains("a → b → a"), "{e}");
+        let me = "name: me\nstages:\n  - include: me\n";
+        let e = resolve_in(me, &defs(&[me])).unwrap_err().to_string();
+        assert!(e.contains("no lower-level \"me\""), "{e}");
+    }
+
+    #[test]
+    fn partial_blocks_skip_whole_workflow_checks_until_included() {
+        // Alone, a verify without criteria is fine for a partial block…
+        assert!(parse_workflow(CHECKS).unwrap().partial);
+        // …but not for a full workflow, and the including workflow is checked as a whole.
+        let e = parse_workflow(&CHECKS.replace("partial: true\n", "")).unwrap_err().to_string();
+        assert!(e.contains("verify stage needs an earlier stage"), "{e}");
+        let d = defs(&[CHECKS]);
+        let e = resolve_in("name: x\nstages:\n  - { id: build, type: agent, agent: engineer }\n  - include: checks\n", &d).unwrap_err().to_string();
+        assert!(e.contains("verify stage needs an earlier stage"), "{e}");
+    }
+
+    #[test]
+    fn include_reports_mistakes_clearly() {
+        let d = defs(&[BASE, DESIGN_PHASE]);
+        let err = |raw: &str| resolve_in(raw, &d).unwrap_err().to_string();
+        assert!(err("name: x\nstages:\n  - include: nope\n").contains("no workflow \"nope\""));
+        assert!(err("name: x\nstages:\n  - include: base\nremove: [ghost]\n").contains("remove: there is no stage \"ghost\""));
+        assert!(err("name: x\nstages:\n  - include: base\nchange: { ghost: { optional: true } }\n").contains("change: there is no stage \"ghost\""));
+        assert!(err("name: x\nstages:\n  - include: base\nchange: { design: { id: other } }\n").contains("can't rename"));
+        let e = err("name: x\nstages:\n  - include: base\nadd: [{ before: ghost, stage: { id: b, type: agent, agent: a } }]\n");
+        assert!(e.contains("no stage \"ghost\" to put it before") && e.contains("spec, design"), "{e}");
+        assert!(err("name: x\nstages:\n  - include: base\nadd: [{ stage: { id: b, type: agent, agent: a } }]\n").contains("exactly one of `before` or `after`"));
+        let e = err("name: x\nstages:\n  - include: base\n  - include: design-phase\n");
+        assert!(e.contains("duplicate stage id \"design\"") && e.contains("as: <prefix>"), "{e}");
+        assert!(err("name: x\nstages:\n  - include: base\nremove: [spec]\n").contains("verify stage needs an earlier stage"), "the result is validated");
+        assert!(err("name: x\nstages:\n  - { include: base, as: Bad }\n").contains("`as` must be"));
+        assert!(err("name: x\nstages:\n  - { id: a, typo: agent }\n").starts_with("stage 1:"));
+        let e = err("name: x\nextends: base\n");
+        assert!(e.contains("`extends` is now `include`"), "{e}");
+        // Errors inside an included workflow say where they come from.
+        let broken = "name: broken\nstages:\n  - include: nope\n";
+        let d = defs(&[broken]);
+        let e = resolve_in("name: x\nstages:\n  - include: broken\n", &d).unwrap_err().to_string();
+        assert!(e.starts_with("in included \"broken\": includes \"nope\""), "{e}");
+    }
+
+    #[test]
+    fn library_resolves_includes_across_layers() {
+        let (dir, _) = project_with_config("include", "enabledWorkflows: [feature]\n");
+        let wdir = dir.join(".orchestrator/workflows");
+        fs::create_dir_all(&wdir).unwrap();
+        // A sibling built on feature, a same-name tweak of the built-in feature, and a broken one.
+        fs::write(wdir.join("design-first.yaml"), "name: design-first\nstages:\n  - include: feature\nadd:\n  - before: spec\n    stage: { id: brainstorm, type: agent, agent: brainstormer }\n").unwrap();
+        fs::write(wdir.join("feature.yaml"), "name: feature\nstages:\n  - include: feature\nremove: [review]\n").unwrap();
+        fs::write(wdir.join("broken.yaml"), "name: broken\nstages:\n  - include: feature\nremove: [nope]\n").unwrap();
+        let path = dir.display().to_string();
+        let (all, errors) = load_workflows_in(Some(&path), LibraryMode::Full);
+        let builtin: Vec<String> = load_workflows_in(None, LibraryMode::Full).0["feature"].stages.iter().map(|s| s.id.clone()).collect();
+        let without_review: Vec<String> = builtin.iter().filter(|s| *s != "review").cloned().collect();
+
+        let feature = &all["feature"];
+        assert_eq!(feature.source, Layer::Project);
+        assert!(feature.overrides.contains(&Layer::Builtin));
+        assert_eq!(feature.stages.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), without_review);
+        // design-first includes the effective feature, i.e. the project's tweak, which itself includes the built-in.
+        let df: Vec<String> = all["design-first"].stages.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(df[0], "brainstorm");
+        assert_eq!(df[1..], without_review[..]);
+        assert!(errors.iter().any(|e| e.path.ends_with("broken.yaml") && e.error.contains("no stage \"nope\"")), "{errors:?}");
+        assert!(!all.contains_key("broken"));
+
+        // Saving checks resolve the same way: an include of its own name means the layer below.
+        let w = parse_workflow_in("name: feature\nstages:\n  - include: feature\n", Layer::Project, Some(&path)).unwrap();
+        assert_eq!(w.stages.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), builtin);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generalist_checks_its_own_work_and_leaves_commits_to_shipyard() {
+        let p = generalist_agent("sonnet".into()).prompt;
+        assert!(!p.to_lowercase().contains("commit"), "Shipyard commits; agents are told not to");
+        assert!(p.contains("Nobody else checks your work") && p.contains("each command you ran"));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::checks::{self, Kind};
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
-use crate::library::{GENERALIST, check_workflow_runnable, generalist_agent, generalist_workflow, resolve_model, load_project_agents, load_project_workflows, workflow_missing_agent};
+use crate::library::{GENERALIST, check_workflow_runnable, is_partial, generalist_agent, generalist_workflow, resolve_model, load_project_agents, load_project_workflows, workflow_missing_agent};
 use crate::models::effective_effort;
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
@@ -199,7 +199,10 @@ impl Engine {
 
     // ------------------------------------------------------------ public API
 
-    pub async fn create_run(self: &Arc<Self>, project_id: &str, prompt: &str, workflow: Option<String>, model_override: Option<String>) -> Result<Run> {
+    /// `uncommitted` says what to do when the project folder has uncommitted changes, which a run can't
+    /// see (it starts from the last commit): `None` refuses (code DIRTY), `"commit"` commits them first,
+    /// `"ignore"` starts from the last commit without them.
+    pub async fn create_run(self: &Arc<Self>, project_id: &str, prompt: &str, workflow: Option<String>, model_override: Option<String>, uncommitted: Option<&str>) -> Result<Run> {
         let project = get_project(project_id)?;
         let config = load_config(&project);
         let global = settings::current();
@@ -215,12 +218,33 @@ impl Engine {
             bail!("prompt is empty");
         }
 
+        let repo = Path::new(&project.path);
+        let dirty = git::dirty_files(repo).await?;
+        let mut committed = None;
+        if !dirty.is_empty() {
+            match uncommitted {
+                Some("commit") => {
+                    git::commit_user_changes(repo, "Work in progress (saved before starting a Shipyard run)").await?;
+                    committed = Some(dirty.len());
+                }
+                Some("ignore") => {}
+                Some(other) => bail!("unknown option \"{other}\" for uncommitted changes (use commit or ignore)"),
+                None => {
+                    let shown: Vec<&str> = dirty.iter().take(8).map(String::as_str).collect();
+                    let more = if dirty.len() > 8 { format!(" and {} more", dirty.len() - 8) } else { String::new() };
+                    return Err(coded(
+                        "DIRTY",
+                        format!("{} has uncommitted changes, and a run only sees committed files: {}{more}", project.path, shown.join(", ")),
+                    ));
+                }
+            }
+        }
+
         let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S");
         let id = format!("{stamp}-{:04x}", rand::random::<u16>());
         let dir = project_runs_dir(&project.path).join(&id);
         let artifacts = dir.join("artifacts");
         ensure_dir(&artifacts)?;
-        let repo = Path::new(&project.path);
         let branch = format!("orch/{id}/main");
         let worktree = worktrees_root().join(&project.id).join(&id).join("main");
         let base_commit = git::head_commit(repo).await?;
@@ -253,6 +277,9 @@ impl Engine {
         };
         git::add_worktree(repo, &worktree, &branch, &base_commit).await?;
         self.store.create(run.clone(), dir)?;
+        if let Some(n) = committed {
+            self.info(&id, format!("Committed your {n} uncommitted file(s) in {} before starting, so the run includes them.", project.path));
+        }
         if base_dirty {
             self.info(
                 &id,
@@ -270,8 +297,9 @@ impl Engine {
         Ok(run)
     }
 
-    /// Continue a finished run with a user message: appends follow-up stages on the same branch and worktree.
-    pub async fn follow_up(self: &Arc<Self>, run_id: &str, message: &str) -> Result<Run> {
+    /// Continue a run with a user message, on the same branch and worktree. Its stages are added when it's
+    /// routed at the start of execution: small or full (`size`; None = let the router decide).
+    pub async fn follow_up(self: &Arc<Self>, run_id: &str, message: &str, size: Option<FollowUpSize>) -> Result<Run> {
         let message = message.trim();
         if message.is_empty() {
             bail!("message is empty");
@@ -298,12 +326,20 @@ impl Engine {
                 return Err(coded("CONFLICT", "run has no stages yet — resume it instead"));
             }
             let n = r.follow_ups.len() as u32 + 1;
-            for s in r.stages.iter_mut().filter(|s| matches!(s.status, StageStatus::Pending | StageStatus::Running | StageStatus::Failed | StageStatus::AwaitingApproval)) {
-                s.status = StageStatus::Skipped;
-            }
-            let defs = follow_up_defs(n, None);
-            r.stages.extend(defs.iter().map(|d| new_stage(d, StageStatus::Pending)));
-            r.follow_ups.push(FollowUp { n, message: message.to_string(), created_at: now(), start_commit, large: None, stage_ids: defs.into_iter().map(|d| d.id).collect() });
+            // Unfinished stages are kept: the router decides at the start of execution whether they
+            // run again (with this message as a note), are skipped, and what new work follows.
+            reset_for_resume(r, false);
+            r.follow_ups.push(FollowUp {
+                n,
+                message: message.to_string(),
+                created_at: now(),
+                start_commit,
+                large: None,
+                stage_ids: vec![],
+                route: None,
+                requested_size: size,
+                builder: None,
+            });
             r.status = RunStatus::Queued;
             r.error = None;
             Ok::<_, anyhow::Error>(n)
@@ -434,23 +470,44 @@ impl Engine {
         }
         let run = self.store.get(run_id)?;
         self.update(&run, |r| {
-            if !matches!(r.status, RunStatus::Failed | RunStatus::Interrupted | RunStatus::Cancelled) {
-                bail!("cannot resume a {} run", serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
+            resumable(r.status)?;
+            reset_for_resume(r, true);
+            r.error = None;
+            Ok::<_, anyhow::Error>(())
+        })?;
+        self.info(run_id, "Resuming run.");
+        self.spawn_execute(run_id.to_string());
+        Ok(())
+    }
+
+    /// Skip one unfinished stage of a stopped run and resume from the next one.
+    pub fn skip_stage(self: &Arc<Self>, run_id: &str, stage_id: &str) -> Result<()> {
+        if self.active.lock().contains(run_id) {
+            bail!("run is already executing");
+        }
+        let run = self.store.get(run_id)?;
+        let project = get_project(&run.lock().project_id)?;
+        let mut workflows = load_project_workflows(&project).0;
+        if !workflows.contains_key(GENERALIST) {
+            workflows.insert(GENERALIST.into(), generalist_workflow());
+        }
+        self.update(&run, |r| {
+            resumable(r.status)?;
+            let st = r.stages.iter().find(|s| s.id == stage_id).ok_or_else(|| anyhow!("unknown stage \"{stage_id}\""))?;
+            if matches!(st.status, StageStatus::Done | StageStatus::Skipped) {
+                bail!("stage \"{stage_id}\" is already {}", if st.status == StageStatus::Done { "done" } else { "skipped" });
             }
-            for s in r.stages.iter_mut().filter(|s| matches!(s.status, StageStatus::Failed | StageStatus::Running)) {
-                s.status = StageStatus::Pending;
-                s.error = None;
-                s.iterations = Some(0);
+            let wf = workflows.get(&r.workflow).ok_or_else(|| anyhow!("workflow \"{}\" no longer exists", r.workflow))?;
+            let plan = full_plan(wf, &r.follow_ups);
+            if let Some(p) = skip_problems(r, &plan, &[stage_id.to_string()]).into_iter().next() {
+                return Err(coded("CONFLICT", p));
             }
-            for t in r.tasks.iter_mut().filter(|t| t.status != TaskStatus::Done) {
-                t.status = TaskStatus::Pending;
-                t.error = None;
-                t.attempts = 0;
-            }
+            mark_skipped(r, stage_id, "Skipped by you.");
+            reset_for_resume(r, true);
             r.error = None;
             Ok(())
         })?;
-        self.info(run_id, "Resuming run.");
+        self.info(run_id, format!("Stage \"{stage_id}\" skipped by you. Resuming from the next stage."));
         self.spawn_execute(run_id.to_string());
         Ok(())
     }
@@ -625,10 +682,12 @@ impl Engine {
             git::add_worktree(Path::new(&ctx.project.path), &worktree, &branch, &branch).await?;
             self.info(run_id, "Recreated this run's project copy from its branch.");
         }
+        self.set_aside_leftovers(&ctx, &worktree).await?;
         self.triage(&ctx).await?;
         let wf_name = ctx.run.lock().workflow.clone();
         let wf = ctx.workflows.get(&wf_name).cloned().ok_or_else(|| StopRun(format!("workflow \"{wf_name}\" no longer exists")))?;
         self.update(&ctx.run, |r| sync_stages(r, &wf));
+        self.route_follow_up(&ctx, &wf).await?;
 
         let mut idx = 0;
         loop {
@@ -694,6 +753,10 @@ impl Engine {
             });
         }
 
+        if !self.final_suite(&ctx, &wf).await? {
+            return Ok(());
+        }
+
         let completed = self.update(&ctx.run, |r| {
             let unmet: Vec<String> = r.criteria.iter().filter(|c| !c.resolved()).map(|c| c.id.clone()).collect();
             if unmet.is_empty() {
@@ -710,6 +773,39 @@ impl Engine {
             self.info(run_id, format!("✔ Run completed. Review branch {branch} and merge when ready."));
         }
         Ok(())
+    }
+
+    /// When nothing verified the work (no verify stage ran), run the project's `testCommand` once on the
+    /// finished work. A failure fails the run with the end of the output. Returns whether the run may complete.
+    async fn final_suite(&self, ctx: &Arc<Ctx>, wf: &WorkflowDef) -> Result<bool> {
+        let Some(cmd) = ctx.config.test_command.as_deref().map(str::trim).filter(|c| !c.is_empty()) else { return Ok(true) };
+        let (needed, worktree) = {
+            let r = ctx.run.lock();
+            (needs_final_suite(&r, &full_plan(wf, &r.follow_ups)), PathBuf::from(&r.worktree))
+        };
+        if !needed {
+            return Ok(true);
+        }
+        self.info(&ctx.run_id, format!("No verification step ran, so running the test suite (`{cmd}`) on the finished work…"));
+        let env = vec![("CARGO_TARGET_DIR".to_string(), shared_cargo_target(&ctx.project.id).display().to_string())];
+        let log = self.store.dir(&ctx.run_id)?.join("logs").join(format!("final-suite-{}.log", chrono::Utc::now().format("%Y%m%d%H%M%S")));
+        let Some(suite) = checks::run_suite(cmd, &worktree, &env, &log, &ctx.token).await else {
+            bail!("cancelled");
+        };
+        if suite.ok {
+            self.info(&ctx.run_id, format!("✔ Test suite passed in {}s.", suite.secs));
+            return Ok(true);
+        }
+        let error = format!(
+            "The test suite (`{cmd}`) fails on the finished work. Send a follow-up to fix it, or resume after fixing it yourself. End of its output:\n{}",
+            suite.tail
+        );
+        self.update(&ctx.run, |r| {
+            r.status = RunStatus::Failed;
+            r.error = Some(error.clone());
+        });
+        self.store.log(&ctx.run_id, None, LogKind::Error, error);
+        Ok(false)
     }
 
     async fn triage(self: &Arc<Self>, ctx: &Arc<Ctx>) -> Result<()> {
@@ -779,6 +875,125 @@ impl Engine {
         Ok(())
     }
 
+    /// An agent stopped mid-step leaves uncommitted edits in the worktree; the next commit would pick
+    /// them up as another stage's work. Save them as a patch in the artifacts and start from HEAD.
+    async fn set_aside_leftovers(&self, ctx: &Arc<Ctx>, worktree: &Path) -> Result<()> {
+        let Some(patch) = git::set_aside(worktree).await? else { return Ok(()) };
+        let (dir, stage) = {
+            let r = ctx.run.lock();
+            let stage = r.invocations.iter().rev().find(|i| i.task_id.is_none() && i.stage_id != "triage").map(|i| i.stage_id.clone()).unwrap_or_else(|| "run".into());
+            (PathBuf::from(&r.artifacts_dir).join(LEFTOVERS_DIR), stage)
+        };
+        ensure_dir(&dir)?;
+        let file = dir.join(format!("{stage}-{}.patch", chrono::Utc::now().format("%Y%m%d%H%M%S")));
+        fs::write(&file, patch)?;
+        self.info(
+            &ctx.run_id,
+            format!("Set aside unfinished changes left by a stopped agent: {}. They are not on the run's branch; apply them with `git apply` if you want them.", file.display()),
+        );
+        Ok(())
+    }
+
+    /// A new follow-up: ask the router whether unfinished stages resume or are skipped, whether the message
+    /// asks for new work, and whether that work is small or runs the full workflow (unless the user chose).
+    /// Then add the follow-up's stages. Runs once per follow-up.
+    async fn route_follow_up(self: &Arc<Self>, ctx: &Arc<Ctx>, wf: &WorkflowDef) -> Result<()> {
+        let (n, message, unfinished, listing, prompt, worktree, requested) = {
+            let r = ctx.run.lock();
+            // Follow-ups from before routing existed already have their stages: nothing to decide.
+            let Some(f) = r.follow_ups.last().filter(|f| f.route.is_none() && f.stage_ids.is_empty()) else { return Ok(()) };
+            let unfinished = unfinished_stages(&r, f.n);
+            let listing: Vec<String> = unfinished
+                .iter()
+                .filter_map(|id| r.stages.iter().find(|s| &s.id == id))
+                .map(|s| {
+                    let last = r.invocations.iter().rev().find(|i| i.stage_id == s.id && i.task_id.is_none()).and_then(|i| i.summary.clone()).filter(|t| !t.is_empty());
+                    format!(
+                        "- **{}** ({}){}{}",
+                        s.id,
+                        s.agent.as_deref().unwrap_or("parallel tasks"),
+                        s.error.as_ref().map(|e| format!(" — stopped: {}", clip(e, 300))).unwrap_or_default(),
+                        last.map(|t| format!("\n  last message from its agent: {}", clip(&t, 400))).unwrap_or_default()
+                    )
+                })
+                .collect();
+            (f.n, f.message.clone(), unfinished, listing.join("\n"), clip(&r.prompt, 1500), PathBuf::from(&r.worktree), f.requested_size)
+        };
+        let (skip, new_work, size, reasoning) = if unfinished.is_empty() && requested.is_some() {
+            (vec![], true, requested, String::new())
+        } else {
+            let stages: Vec<String> = wf.stages.iter().map(|s| format!("{} ({})", s.id, s.agent.as_deref().unwrap_or("parallel tasks"))).collect();
+            let opts = InvokeOpts {
+                agent: system_agents::PILOT.into(),
+                stage_id: "triage".into(),
+                task_id: None,
+                label: format!("Read follow-up {n}"),
+                cwd: worktree,
+                schema: Some(schemas::follow_up_route(&unfinished, requested.is_none())),
+                env: vec![],
+                prompt: format!(
+                    "# Original request\n{prompt}\n\n# Workflow \"{}\"\n{}\n\n# Unfinished stages, in order\n{}\n\n# The user's message (follow-up {n})\n{message}\n\nReturn structured output.",
+                    wf.name,
+                    stages.join(" → "),
+                    if listing.is_empty() { "(none: the run had finished)".to_string() } else { listing },
+                ),
+                system_agent: Some(system_agents::router()),
+            };
+            let res = self.invoke(ctx, opts).await?;
+            match res.structured.filter(|_| res.ok) {
+                Some(o) => (
+                    o.get("skipStages").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|s| unfinished.iter().any(|u| u == s)).map(String::from).collect()).unwrap_or_default(),
+                    o.get("newWork").and_then(Value::as_bool).unwrap_or(true),
+                    requested.or_else(|| match o.get("size").and_then(Value::as_str) {
+                        Some("small") => Some(FollowUpSize::Small),
+                        _ => Some(FollowUpSize::Full),
+                    }),
+                    o.get("reasoning").and_then(Value::as_str).unwrap_or_default().to_string(),
+                ),
+                // Never drop what the user asked for: resume everything, then do the message in full.
+                None => (vec![], true, requested, format!("couldn't read the message ({}), so it runs as a full follow-up", res.error.unwrap_or_default())),
+            }
+        };
+        // A follow-up on a finished run is always new work.
+        let new_work = new_work || unfinished.is_empty();
+        let size = size.unwrap_or(FollowUpSize::Full);
+        let (skip, dropped) = self.update(&ctx.run, |r| {
+            let plan = full_plan(wf, &r.follow_ups);
+            // Keep stages whose output a later stage needs (criteria for verify, tasks for a fan-out).
+            let mut skip: Vec<String> = skip;
+            let mut dropped = vec![];
+            while let Some(p) = skip_problems(r, &plan, &skip).into_iter().next() {
+                let Some(pos) = skip.iter().rposition(|s| p.starts_with(&format!("skipping \"{s}\""))) else { break };
+                dropped.push(skip.remove(pos));
+            }
+            apply_route(r, wf, n, skip.clone(), new_work.then_some(size), reasoning.clone());
+            (skip, dropped)
+        });
+        let resumed: Vec<&String> = unfinished.iter().filter(|u| !skip.contains(u)).collect();
+        let mut parts = vec![];
+        if !resumed.is_empty() {
+            parts.push(format!("resuming {}", resumed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        if !skip.is_empty() {
+            parts.push(format!("skipping {}", skip.join(", ")));
+        }
+        if !dropped.is_empty() {
+            parts.push(format!("keeping {} because later stages need its output", dropped.join(", ")));
+        }
+        let chosen = if requested.is_some() { " (your choice)" } else { "" };
+        parts.push(match (new_work, size) {
+            (false, _) => "no new work".into(),
+            (true, FollowUpSize::Full) => format!("{}the full \"{}\" workflow for the new request{chosen}", if resumed.is_empty() { "running " } else { "then " }, wf.name),
+            (true, FollowUpSize::Small) => format!("{}a small follow-up (spec, build, verify){chosen}", if resumed.is_empty() { "running " } else { "then " }),
+        });
+        let mut line = parts.join(", ");
+        if let Some(c) = line.get(..1) {
+            line = c.to_uppercase() + &line[1..];
+        }
+        self.info(&ctx.run_id, format!("Follow-up {n}: {line}. {reasoning}"));
+        Ok(())
+    }
+
     // ------------------------------------------------------------ stages
 
     async fn agent_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
@@ -796,6 +1011,8 @@ impl Engine {
 
         let max_criteria = ctx.config.max_criteria.unwrap_or(10).max(1) as usize;
         let mut problems: Vec<String> = vec![];
+        // A follow-up's required files may exist from earlier steps: they must be written during this one.
+        let since = scope.map(|_| std::time::SystemTime::now() - Duration::from_secs(2));
         for attempt in 1..=3 {
             let mut extra = vec![];
             if def.output == Some(OutputKind::Tasks) {
@@ -825,7 +1042,7 @@ impl Engine {
             }
             let summary = summary_of(&res.structured).unwrap_or_else(|| res.text.clone());
             problems = self.update(&ctx.run, |r| {
-                let mut p = missing_artifacts(r, def);
+                let mut p = missing_artifacts(r, def, since);
                 match def.output {
                     Some(OutputKind::Criteria) => p.extend(apply_criteria(r, &res.structured, max_criteria)),
                     Some(OutputKind::Tasks) => p.extend(apply_tasks(r, &ctx.agents, &res.structured, scope)),
@@ -1470,9 +1687,21 @@ impl Engine {
             }
             if let Some(n) = follow_up_of(&def.id) {
                 parts.insert(1, follow_up_text(&r, n));
+                if follow_up_size(&r, n) == Some(FollowUpSize::Full) {
+                    parts.insert(
+                        2,
+                        format!(
+                            "# This step is part of follow-up {n}\nThe request above was already done and is on this branch; the whole workflow now runs again for the follow-up message. \
+                             Do your step for the follow-up, building on the existing work and the earlier artifacts. Required output files replace their earlier versions."
+                        ),
+                    );
+                }
             }
             if let Some(st) = r.stages.iter().find(|s| s.id == def.id).filter(|s| !s.feedback.is_empty()) {
                 parts.push(format!("# Feedback from the human reviewer on your previous version — address all of it\n{}", bullets(&st.feedback)));
+            }
+            if def.kind == StageType::Agent {
+                parts.extend(resume_sections(&r, &def.id));
             }
         }
         parts.extend(extra);
@@ -1739,6 +1968,158 @@ fn sync_stages(r: &mut Run, wf: &WorkflowDef) {
     r.stages.extend(previous.into_iter().filter(|s| follow_up_of(&s.id).is_some()));
 }
 
+/// The run's work hasn't been through a verify stage: none in its plan, or all of them skipped.
+fn needs_final_suite(r: &Run, plan: &[StageDef]) -> bool {
+    !plan.iter().any(|d| d.kind == StageType::Verify && r.stages.iter().any(|s| s.id == d.id && s.status != StageStatus::Skipped))
+}
+
+/// Where unfinished changes of a stopped agent are saved, inside the run's artifacts directory.
+const LEFTOVERS_DIR: &str = "leftovers";
+
+fn resumable(status: RunStatus) -> Result<()> {
+    if !matches!(status, RunStatus::Failed | RunStatus::Interrupted | RunStatus::Cancelled) {
+        bail!("cannot resume a {} run", serde_json::to_value(status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// Stopped or failed stages and unfinished tasks go back to pending. `clear_errors` false keeps
+/// each stage's error so the follow-up router can see why it stopped (it's cleared when the stage starts).
+fn reset_for_resume(r: &mut Run, clear_errors: bool) {
+    for s in r.stages.iter_mut().filter(|s| matches!(s.status, StageStatus::Failed | StageStatus::Running)) {
+        s.status = StageStatus::Pending;
+        if clear_errors {
+            s.error = None;
+        }
+        s.iterations = Some(0);
+    }
+    for t in r.tasks.iter_mut().filter(|t| t.status != TaskStatus::Done) {
+        t.status = TaskStatus::Pending;
+        t.error = None;
+        t.attempts = 0;
+    }
+}
+
+/// Stages that haven't finished, outside follow-up `n`'s own stages, in pipeline order.
+fn unfinished_stages(r: &Run, n: u32) -> Vec<String> {
+    r.stages
+        .iter()
+        .filter(|s| follow_up_of(&s.id) != Some(n))
+        .filter(|s| matches!(s.status, StageStatus::Pending | StageStatus::Running | StageStatus::Failed | StageStatus::AwaitingApproval))
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+fn mark_skipped(r: &mut Run, stage_id: &str, why: &str) {
+    if let Some(st) = r.stages.iter_mut().find(|s| s.id == stage_id) {
+        st.status = StageStatus::Skipped;
+        st.awaiting_since = None;
+        st.ended_at = Some(now());
+        st.error = None;
+        st.summary = Some(why.to_string());
+    }
+}
+
+/// Why skipping `ids` would break a later stage: verify needs criteria, a fan-out needs tasks.
+/// Each problem starts with `skipping "<id>"`.
+fn skip_problems(r: &Run, plan: &[StageDef], ids: &[String]) -> Vec<String> {
+    let skipped = |id: &str| ids.iter().any(|s| s == id) || r.stages.iter().any(|s| s.id == id && s.status == StageStatus::Skipped);
+    let mut problems = vec![];
+    for id in ids {
+        let Some(pos) = plan.iter().position(|d| &d.id == id) else { continue };
+        let scope = follow_up_of(id);
+        let (needs, missing) = match plan[pos].output {
+            Some(OutputKind::Criteria) => (StageType::Verify, r.criteria.is_empty()),
+            Some(OutputKind::Tasks) => (StageType::Fanout, !r.tasks.iter().any(|t| t.follow_up == scope)),
+            _ => continue,
+        };
+        if !missing {
+            continue;
+        }
+        if let Some(later) = plan[pos + 1..].iter().find(|d| d.kind == needs && follow_up_of(&d.id) == scope && !skipped(&d.id)) {
+            let what = if needs == StageType::Verify { "acceptance criteria to check" } else { "tasks to build" };
+            problems.push(format!("skipping \"{id}\" would leave \"{}\" with no {what}; skip \"{}\" as well, or keep \"{id}\"", later.id, later.id));
+        }
+    }
+    problems
+}
+
+/// Apply the router's decision for follow-up `n`: skip the chosen unfinished stages and, for new work
+/// (`size` Some), add the follow-up's stages: a small spec/build/verify, or the whole workflow again.
+fn apply_route(r: &mut Run, wf: &WorkflowDef, n: u32, skipped: Vec<String>, size: Option<FollowUpSize>, reasoning: String) {
+    let unfinished = unfinished_stages(r, n);
+    for id in &skipped {
+        mark_skipped(r, id, &format!("Skipped at your request (follow-up {n})."));
+    }
+    let builder = main_builder(r);
+    let triage_skip: Vec<String> = r.triage.as_ref().map(|t| t.skip_stages.clone()).unwrap_or_default();
+    let defs = match size {
+        Some(FollowUpSize::Full) => full_follow_up_defs(n, wf),
+        Some(FollowUpSize::Small) => follow_up_defs(n, None, builder.as_deref()),
+        None => vec![],
+    };
+    // A full follow-up skips the optional stages triage skipped for the original request.
+    let prefix = format!("follow-up-{n}-");
+    let states: Vec<StageState> = defs
+        .iter()
+        .map(|d| {
+            let original = d.id.strip_prefix(&prefix).unwrap_or(&d.id);
+            let skip = size == Some(FollowUpSize::Full) && d.is_optional() && triage_skip.iter().any(|s| s == original);
+            new_stage(d, if skip { StageStatus::Skipped } else { StageStatus::Pending })
+        })
+        .collect();
+    r.stages.extend(states);
+    let resumed = unfinished.into_iter().filter(|id| !skipped.contains(id)).collect();
+    if let Some(f) = r.follow_ups.iter_mut().find(|f| f.n == n) {
+        f.stage_ids = defs.into_iter().map(|d| d.id).collect();
+        f.builder = builder;
+        f.route = Some(FollowUpRoute { resumed, skipped, new_work: size.is_some(), size, reasoning });
+    }
+}
+
+/// The agent that built most of the run's tasks: a small follow-up's builder. None = the default engineer.
+fn main_builder(r: &Run) -> Option<String> {
+    let mut counts: IndexMap<&str, usize> = IndexMap::new();
+    for t in &r.tasks {
+        *counts.entry(t.agent.as_str()).or_default() += 1;
+    }
+    counts.into_iter().max_by_key(|(_, c)| *c).map(|(a, _)| a.to_string())
+}
+
+fn follow_up_size(r: &Run, n: u32) -> Option<FollowUpSize> {
+    r.follow_ups.iter().find(|f| f.n == n).and_then(|f| f.route.as_ref()).and_then(|rt| rt.size)
+}
+
+/// For a stage running again after a stop: the user's notes sent since, and what its stopped attempt said.
+fn resume_sections(r: &Run, stage_id: &str) -> Vec<String> {
+    let mut parts = vec![];
+    let notes: Vec<String> = r
+        .follow_ups
+        .iter()
+        .filter(|f| f.route.as_ref().is_some_and(|rt| rt.resumed.iter().any(|s| s == stage_id)))
+        .map(|f| format!("- {}", f.message))
+        .collect();
+    if !notes.is_empty() {
+        parts.push(format!("# Note from the user, sent after this run was stopped\n{}", notes.join("\n")));
+    }
+    let last = r.invocations.iter().rev().find(|i| i.stage_id == stage_id && i.task_id.is_none());
+    if let Some(inv) = last.filter(|i| matches!(i.status, InvocationStatus::Cancelled | InvocationStatus::Failed)) {
+        let leftovers = fs::read_dir(Path::new(&r.artifacts_dir).join(LEFTOVERS_DIR))
+            .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stage_id}-")))).max())
+            .ok()
+            .flatten();
+        let mut s = "# Your previous attempt at this step was stopped before it finished\nStart the step again from the current state of the worktree.".to_string();
+        if let Some(text) = inv.summary.as_ref().filter(|t| !t.trim().is_empty()) {
+            s.push_str(&format!(" Its last message, for context:\n> {}", clip(text, 1500).replace('\n', "\n> ")));
+        }
+        if let Some(p) = leftovers {
+            s.push_str(&format!("\nIts unfinished file changes were not kept; they are saved as a patch in {} if anything there is worth reusing.", p.display()));
+        }
+        parts.push(s);
+    }
+    parts
+}
+
 fn new_stage(def: &StageDef, status: StageStatus) -> StageState {
     StageState { id: def.id.clone(), kind: def.kind, agent: def.agent.clone(), status, started_at: None, ended_at: None, error: None, feedback: vec![], iterations: None, summary: None, awaiting_since: None, partial_verdicts: vec![] }
 }
@@ -1748,7 +2129,9 @@ fn follow_up_of(stage_id: &str) -> Option<u32> {
     stage_id.strip_prefix("follow-up-")?.split('-').next()?.parse().ok()
 }
 
-pub(crate) fn follow_up_defs(n: u32, large: Option<bool>) -> Vec<StageDef> {
+/// A small follow-up's stages. `builder` builds and fixes (default: engineer).
+pub(crate) fn follow_up_defs(n: u32, large: Option<bool>, builder: Option<&str>) -> Vec<StageDef> {
+    let builder = builder.unwrap_or("engineer");
     let def = |suffix: &str, kind: StageType, agent: Option<&str>| StageDef {
         id: format!("follow-up-{n}-{suffix}"),
         kind,
@@ -1768,20 +2151,46 @@ pub(crate) fn follow_up_defs(n: u32, large: Option<bool>) -> Vec<StageDef> {
     let mut plan = def("plan", StageType::Agent, Some("architect"));
     plan.output = Some(OutputKind::Tasks);
     plan.instructions = Some("Break only the follow-up into parallel tasks. Existing code is already built and merged on this branch.".into());
-    let mut build = if large == Some(true) { def("build", StageType::Fanout, None) } else { def("build", StageType::Agent, Some("engineer")) };
+    let mut build = if large == Some(true) { def("build", StageType::Fanout, None) } else { def("build", StageType::Agent, Some(builder)) };
     if large != Some(true) {
         build.instructions = Some("Implement the follow-up described below on top of the existing work. Make the new acceptance criteria — and any criteria that are currently failing — pass. Run the tests before finishing.".into());
     }
     let mut verify = def("verify", StageType::Verify, Some("tester"));
-    verify.fix_agent = Some("engineer".into());
+    verify.fix_agent = Some(builder.into());
     verify.max_iterations = Some(3);
     vec![spec, plan, build, verify]
+}
+
+/// A full follow-up's stages: the workflow's own, prefixed with `follow-up-N-`. Its criteria stage appends
+/// new criteria for the follow-up instead of replacing the run's.
+pub(crate) fn full_follow_up_defs(n: u32, wf: &WorkflowDef) -> Vec<StageDef> {
+    wf.stages
+        .iter()
+        .map(|d| {
+            let mut d = d.clone();
+            d.id = format!("follow-up-{n}-{}", d.id);
+            if d.output == Some(OutputKind::Criteria) {
+                d.output = Some(OutputKind::Followup);
+            }
+            d
+        })
+        .collect()
+}
+
+/// The stages of follow-up `f` as created when it was routed (none before that, or when it had no new work).
+fn follow_up_stage_defs(f: &FollowUp, wf: &WorkflowDef) -> Vec<StageDef> {
+    let mut defs = match f.route.as_ref().and_then(|rt| rt.size) {
+        Some(FollowUpSize::Full) => full_follow_up_defs(f.n, wf),
+        _ => follow_up_defs(f.n, f.large, f.builder.as_deref()),
+    };
+    defs.retain(|d| f.stage_ids.contains(&d.id));
+    defs
 }
 
 fn full_plan(wf: &WorkflowDef, follow_ups: &[FollowUp]) -> Vec<StageDef> {
     let mut plan = wf.stages.clone();
     for f in follow_ups {
-        plan.extend(follow_up_defs(f.n, f.large));
+        plan.extend(follow_up_stage_defs(f, wf));
     }
     plan
 }
@@ -1855,8 +2264,12 @@ pub(crate) fn append_criteria(r: &mut Run, n: u32, out: &Option<Value>, max_new:
 
 /// After the spec stage: plan is only needed for large follow-ups; build becomes agent or fanout.
 fn shape_follow_up(r: &mut Run, n: u32) {
-    let large = r.follow_ups.iter().find(|f| f.n == n).and_then(|f| f.large);
-    let defs = follow_up_defs(n, large);
+    if follow_up_size(r, n) == Some(FollowUpSize::Full) {
+        return;
+    }
+    let f = r.follow_ups.iter().find(|f| f.n == n);
+    let (large, builder) = (f.and_then(|f| f.large), f.and_then(|f| f.builder.clone()));
+    let defs = follow_up_defs(n, large, builder.as_deref());
     for st in r.stages.iter_mut() {
         if st.id == defs[1].id {
             if large != Some(true) {
@@ -1924,12 +2337,20 @@ fn list_artifacts(r: &Run) -> String {
     if files.is_empty() { "(none yet)".into() } else { bullets(&files) }
 }
 
-fn missing_artifacts(r: &Run, def: &StageDef) -> Vec<String> {
+/// Required files that aren't in the artifacts dir, or (with `since`) weren't written since then.
+fn missing_artifacts(r: &Run, def: &StageDef, since: Option<std::time::SystemTime>) -> Vec<String> {
     def.produces
         .iter()
         .flatten()
-        .filter(|f| !Path::new(&r.artifacts_dir).join(f).exists())
-        .map(|f| format!("required artifact \"{f}\" was not written to {}", r.artifacts_dir))
+        .filter_map(|f| {
+            let path = Path::new(&r.artifacts_dir).join(f);
+            let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            match (modified, since) {
+                (None, _) => Some(format!("required artifact \"{f}\" was not written to {}", r.artifacts_dir)),
+                (Some(m), Some(t)) if m < t => Some(format!("required artifact \"{f}\" in {} is the earlier version: write it again for this follow-up", r.artifacts_dir)),
+                _ => None,
+            }
+        })
         .collect()
 }
 
@@ -1998,6 +2419,9 @@ fn pick_candidates<'a>(workflows: &'a IndexMap<String, WorkflowDef>, project_age
     let synthetic = |w: &WorkflowDef| w.name == GENERALIST && w.path.is_empty();
     if requested != "auto" {
         let wf = workflows.get(requested).ok_or_else(|| format!("workflow \"{requested}\" no longer exists"))?;
+        if is_partial(wf) {
+            return Err(format!("workflow \"{requested}\" is a partial building block: include it in a workflow and run that"));
+        }
         if !synthetic(wf)
             && let Some(a) = workflow_missing_agent(wf, project_agents)
         {
@@ -2005,7 +2429,7 @@ fn pick_candidates<'a>(workflows: &'a IndexMap<String, WorkflowDef>, project_age
         }
         return Ok(Pick::Candidates(vec![wf]));
     }
-    let real: Vec<&WorkflowDef> = workflows.values().filter(|w| !synthetic(w)).collect();
+    let real: Vec<&WorkflowDef> = workflows.values().filter(|w| !synthetic(w) && !is_partial(w)).collect();
     let candidates: Vec<&WorkflowDef> = real.iter().copied().filter(|w| workflow_missing_agent(w, project_agents).is_none()).collect();
     if !candidates.is_empty() {
         return Ok(Pick::Candidates(candidates));
@@ -2343,7 +2767,7 @@ mod tests {
     #[test]
     fn follow_up_defs_small_and_large() {
         for large in [None, Some(false)] {
-            let d = follow_up_defs(2, large);
+            let d = follow_up_defs(2, large, None);
             let ids: Vec<&str> = d.iter().map(|s| s.id.as_str()).collect();
             assert_eq!(ids, ["follow-up-2-spec", "follow-up-2-plan", "follow-up-2-build", "follow-up-2-verify"]);
             assert_eq!((d[0].agent.as_deref(), d[0].output, d[0].produces.is_none()), (Some("product-manager"), Some(OutputKind::Followup), true));
@@ -2352,7 +2776,7 @@ mod tests {
             assert_eq!((d[3].kind, d[3].agent.as_deref(), d[3].fix_agent.as_deref(), d[3].max_iterations), (StageType::Verify, Some("tester"), Some("engineer"), Some(3)));
             assert!(d.iter().all(|s| s.approval.is_none()));
         }
-        let d = follow_up_defs(1, Some(true));
+        let d = follow_up_defs(1, Some(true), None);
         assert_eq!(d[2].kind, StageType::Fanout);
         assert_eq!(d[2].agent, None);
     }
@@ -2372,7 +2796,7 @@ mod tests {
     fn append_criteria_keeps_existing_and_sets_large() {
         let mut r = run();
         r.criteria.push(crit("AC-2", CriterionStatus::Fail));
-        r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
+        r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![], route: None, requested_size: None, builder: None });
         let before: Vec<String> = r.criteria.iter().map(|c| c.id.clone()).collect();
         let out = Some(json!({ "acceptanceCriteria": [{ "text": "new a", "id": "AC-1" }, { "text": " new b " }, { "text": "  " }], "large": true }));
         assert!(append_criteria(&mut r, 1, &out, 5).is_empty());
@@ -2404,11 +2828,11 @@ mod tests {
     #[test]
     fn sync_stages_keeps_follow_up_stages() {
         let mut r = run();
-        r.stages = vec![new_stage(&follow_up_defs(1, None)[0], StageStatus::Done), new_stage(&follow_up_defs(1, None)[3], StageStatus::Pending)];
+        r.stages = vec![new_stage(&follow_up_defs(1, None, None)[0], StageStatus::Done), new_stage(&follow_up_defs(1, None, None)[3], StageStatus::Pending)];
         let wf = WorkflowDef {
             name: "feature".into(),
             description: String::new(),
-            stages: vec![follow_up_defs(9, None).remove(2)],
+            stages: vec![follow_up_defs(9, None, None).remove(2)],
             source: Layer::Builtin,
             path: String::new(),
             overrides: vec![],
@@ -2422,12 +2846,255 @@ mod tests {
         assert_eq!(r.stages[1].status, StageStatus::Done);
     }
 
+    /// A design-first run stopped in "brainstorm", then follow-up 1 sent (not routed yet, so no stages of its own).
+    fn stopped_design_run() -> (Run, WorkflowDef) {
+        let mut r = run();
+        r.criteria.clear();
+        r.tasks.clear();
+        r.status = RunStatus::Cancelled;
+        let mk = |id: &str, kind: StageType, output: Option<OutputKind>, optional: bool| {
+            let mut d = follow_up_defs(1, None, None).remove(2);
+            d.id = id.into();
+            d.kind = kind;
+            d.output = output;
+            d.optional = optional.then_some(true);
+            d
+        };
+        let stages = vec![
+            mk("brainstorm", StageType::Agent, None, false),
+            mk("spec", StageType::Agent, Some(OutputKind::Criteria), false),
+            mk("plan", StageType::Agent, Some(OutputKind::Tasks), false),
+            mk("build", StageType::Fanout, None, false),
+            mk("review", StageType::Agent, None, true),
+            mk("verify", StageType::Verify, None, false),
+        ];
+        let wf = WorkflowDef { name: "design-first".into(), description: String::new(), stages, source: Layer::Project, path: String::new(), overrides: vec![], raw: String::new() };
+        r.stages = wf.stages.iter().map(|d| new_stage(d, StageStatus::Pending)).collect();
+        stage_mut(&mut r, "brainstorm").status = StageStatus::Failed;
+        stage_mut(&mut r, "brainstorm").error = Some("cancelled by user".into());
+        r.follow_ups.push(FollowUp { n: 1, message: "write access is on, continue".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![], route: None, requested_size: None, builder: None });
+        (r, wf)
+    }
+
+    /// The same run, finished, with tasks built mostly by frontend-engineer and review skipped by triage.
+    fn finished_design_run() -> (Run, WorkflowDef) {
+        let (mut r, wf) = stopped_design_run();
+        r.status = RunStatus::Completed;
+        for st in r.stages.iter_mut() {
+            st.status = if st.id == "review" { StageStatus::Skipped } else { StageStatus::Done };
+        }
+        r.triage = Some(Triage { workflow: wf.name.clone(), skip_stages: vec!["review".into()], reasoning: String::new() });
+        let task = |id: &str, agent: &str| -> Task { serde_json::from_value(json!({ "id": id, "title": id, "description": "", "agent": agent, "status": "done" })).unwrap() };
+        r.tasks = vec![task("a", "frontend-engineer"), task("b", "frontend-engineer"), task("c", "backend-engineer")];
+        (r, wf)
+    }
+
+    fn status_of(r: &Run, id: &str) -> StageStatus {
+        r.stages.iter().find(|s| s.id == id).unwrap().status
+    }
+
+    fn ids_of(r: &Run, prefix: &str) -> Vec<String> {
+        r.stages.iter().filter(|s| s.id.starts_with(prefix)).map(|s| s.id.clone()).collect()
+    }
+
+    #[test]
+    fn unfinished_stages_exclude_the_follow_ups_own() {
+        let (r, _) = stopped_design_run();
+        assert_eq!(unfinished_stages(&r, 1), ["brainstorm", "spec", "plan", "build", "review", "verify"]);
+    }
+
+    #[test]
+    fn reset_for_resume_can_keep_errors_for_the_router() {
+        let (mut r, _) = stopped_design_run();
+        reset_for_resume(&mut r, false);
+        assert_eq!(status_of(&r, "brainstorm"), StageStatus::Pending);
+        assert_eq!(r.stages[0].error.as_deref(), Some("cancelled by user"));
+        reset_for_resume(&mut r, true);
+        assert_eq!(r.stages[0].error.as_deref(), Some("cancelled by user"), "already pending: kept until the stage starts");
+        stage_mut(&mut r, "brainstorm").status = StageStatus::Failed;
+        stage_mut(&mut r, "brainstorm").error = Some("x".into());
+        reset_for_resume(&mut r, true);
+        assert_eq!(r.stages[0].error, None);
+    }
+
+    #[test]
+    fn route_resume_only_adds_no_stages() {
+        let (mut r, wf) = stopped_design_run();
+        apply_route(&mut r, &wf, 1, vec![], None, "just continue".into());
+        assert_eq!(status_of(&r, "brainstorm"), StageStatus::Failed, "routing leaves the resumed stage as it was");
+        assert!(ids_of(&r, "follow-up-1-").is_empty());
+        let f = &r.follow_ups[0];
+        assert!(f.stage_ids.is_empty());
+        let route = f.route.clone().unwrap();
+        assert_eq!(route.resumed, ["brainstorm", "spec", "plan", "build", "review", "verify"]);
+        assert!(route.skipped.is_empty() && !route.new_work && route.size.is_none());
+        assert_eq!(full_plan(&wf, &r.follow_ups).len(), wf.stages.len());
+    }
+
+    #[test]
+    fn route_skip_then_small_follow_up() {
+        let (mut r, wf) = stopped_design_run();
+        apply_route(&mut r, &wf, 1, vec!["brainstorm".into()], Some(FollowUpSize::Small), "skip it, then add X".into());
+        assert_eq!(status_of(&r, "brainstorm"), StageStatus::Skipped);
+        assert_eq!(r.stages[0].summary.as_deref(), Some("Skipped at your request (follow-up 1)."));
+        assert_eq!(status_of(&r, "spec"), StageStatus::Pending);
+        assert_eq!(ids_of(&r, "follow-up-1-"), ["follow-up-1-spec", "follow-up-1-plan", "follow-up-1-build", "follow-up-1-verify"]);
+        let route = r.follow_ups[0].route.clone().unwrap();
+        assert_eq!(route.skipped, ["brainstorm"]);
+        assert!(!route.resumed.contains(&"brainstorm".to_string()) && route.new_work);
+        assert_eq!(route.size, Some(FollowUpSize::Small));
+        let plan: Vec<String> = full_plan(&wf, &r.follow_ups).into_iter().map(|d| d.id).collect();
+        assert_eq!(plan[wf.stages.len()..], ["follow-up-1-spec", "follow-up-1-plan", "follow-up-1-build", "follow-up-1-verify"]);
+    }
+
+    #[test]
+    fn full_follow_up_reruns_the_workflow_with_appended_criteria() {
+        let (mut r, wf) = finished_design_run();
+        apply_route(&mut r, &wf, 1, vec![], Some(FollowUpSize::Full), "a new visual direction needs design".into());
+        assert_eq!(
+            ids_of(&r, "follow-up-1-"),
+            ["follow-up-1-brainstorm", "follow-up-1-spec", "follow-up-1-plan", "follow-up-1-build", "follow-up-1-review", "follow-up-1-verify"]
+        );
+        assert_eq!(status_of(&r, "follow-up-1-review"), StageStatus::Skipped, "optional stages triage skipped stay skipped");
+        assert_eq!(status_of(&r, "follow-up-1-brainstorm"), StageStatus::Pending);
+        let plan = full_plan(&wf, &r.follow_ups);
+        let spec = plan.iter().find(|d| d.id == "follow-up-1-spec").unwrap();
+        assert_eq!(spec.output, Some(OutputKind::Followup), "appends criteria instead of replacing the run's");
+        assert_eq!(plan.iter().find(|d| d.id == "follow-up-1-plan").unwrap().output, Some(OutputKind::Tasks));
+        assert_eq!(plan.iter().find(|d| d.id == "follow-up-1-build").unwrap().kind, StageType::Fanout);
+        assert_eq!(follow_up_size(&r, 1), Some(FollowUpSize::Full));
+        // The small-follow-up reshaping never touches a full follow-up's stages.
+        r.follow_ups[0].large = Some(false);
+        shape_follow_up(&mut r, 1);
+        assert_eq!(status_of(&r, "follow-up-1-plan"), StageStatus::Pending);
+        assert_eq!(r.stages.iter().find(|s| s.id == "follow-up-1-build").unwrap().kind, StageType::Fanout);
+    }
+
+    #[test]
+    fn small_follow_up_builds_with_the_runs_main_builder() {
+        let (mut r, wf) = finished_design_run();
+        assert_eq!(main_builder(&r).as_deref(), Some("frontend-engineer"));
+        apply_route(&mut r, &wf, 1, vec![], Some(FollowUpSize::Small), String::new());
+        assert_eq!(r.follow_ups[0].builder.as_deref(), Some("frontend-engineer"));
+        let plan = full_plan(&wf, &r.follow_ups);
+        let build = plan.iter().find(|d| d.id == "follow-up-1-build").unwrap();
+        let verify = plan.iter().find(|d| d.id == "follow-up-1-verify").unwrap();
+        assert_eq!((build.agent.as_deref(), verify.fix_agent.as_deref()), (Some("frontend-engineer"), Some("frontend-engineer")));
+        r.tasks.clear();
+        assert_eq!(main_builder(&r), None);
+        assert_eq!(follow_up_defs(2, None, None)[2].agent.as_deref(), Some("engineer"));
+    }
+
+    #[test]
+    fn legacy_follow_ups_keep_their_stages_and_are_not_rerouted() {
+        // Before routing existed: stages created up front, no route, no size.
+        let (mut r, wf) = finished_design_run();
+        let fu = follow_up_defs(1, None, None);
+        r.stages.extend(fu.iter().map(|d| new_stage(d, StageStatus::Done)));
+        r.follow_ups[0].stage_ids = fu.iter().map(|d| d.id.clone()).collect();
+        let plan: Vec<String> = full_plan(&wf, &r.follow_ups).into_iter().map(|d| d.id).collect();
+        assert_eq!(plan[wf.stages.len()..], ["follow-up-1-spec", "follow-up-1-plan", "follow-up-1-build", "follow-up-1-verify"]);
+    }
+
+    #[test]
+    fn final_suite_runs_only_when_nothing_verified() {
+        // A workflow with a verify stage that ran: the testers already ran the suite.
+        let (mut r, wf) = finished_design_run();
+        assert!(!needs_final_suite(&r, &wf.stages));
+        // Verify skipped, or no verify stage at all (e.g. the generalist's single build step).
+        stage_mut(&mut r, "verify").status = StageStatus::Skipped;
+        assert!(needs_final_suite(&r, &wf.stages));
+        let generalist = crate::library::generalist_workflow();
+        r.stages = generalist.stages.iter().map(|d| new_stage(d, StageStatus::Done)).collect();
+        assert!(needs_final_suite(&r, &generalist.stages));
+        // A small follow-up brings its own verify stage.
+        r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![], route: None, requested_size: None, builder: None });
+        apply_route(&mut r, &generalist, 1, vec![], Some(FollowUpSize::Small), String::new());
+        assert!(!needs_final_suite(&r, &full_plan(&generalist, &r.follow_ups)));
+    }
+
+    #[test]
+    fn missing_artifacts_requires_a_fresh_write_for_follow_ups() {
+        let (mut r, wf) = finished_design_run();
+        let dir = std::env::temp_dir().join(format!("crew-fresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        r.artifacts_dir = dir.display().to_string();
+        let mut def = wf.stages[0].clone();
+        def.produces = Some(vec!["brainstorm.md".into()]);
+        assert_eq!(missing_artifacts(&r, &def, None).len(), 1);
+        fs::write(dir.join("brainstorm.md"), "old").unwrap();
+        assert!(missing_artifacts(&r, &def, None).is_empty());
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        let p = missing_artifacts(&r, &def, Some(later));
+        assert!(p.len() == 1 && p[0].contains("earlier version"), "{p:?}");
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        assert!(missing_artifacts(&r, &def, Some(earlier)).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skip_problems_guard_outputs_later_stages_need() {
+        let (r, wf) = stopped_design_run();
+        let plan = wf.stages.clone();
+        assert!(skip_problems(&r, &plan, &["brainstorm".into()]).is_empty());
+        let p = skip_problems(&r, &plan, &["spec".into()]);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].starts_with("skipping \"spec\"") && p[0].contains("\"verify\""), "{}", p[0]);
+        assert!(skip_problems(&r, &plan, &["spec".into(), "verify".into()]).is_empty());
+        let p = skip_problems(&r, &plan, &["plan".into()]);
+        assert!(p[0].contains("\"build\"") && p[0].contains("tasks"), "{}", p[0]);
+        // Output that already exists can be skipped.
+        let mut r2 = r.clone();
+        r2.criteria.push(crit("AC-1", CriterionStatus::Pending));
+        assert!(skip_problems(&r2, &plan, &["spec".into()]).is_empty());
+    }
+
+    #[test]
+    fn resume_sections_carry_the_note_and_the_stopped_attempt() {
+        let (mut r, wf) = stopped_design_run();
+        let dir = std::env::temp_dir().join(format!("crew-resume-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(LEFTOVERS_DIR)).unwrap();
+        fs::write(dir.join(LEFTOVERS_DIR).join("brainstorm-20260101000000.patch"), "diff").unwrap();
+        r.artifacts_dir = dir.display().to_string();
+        assert!(resume_sections(&r, "brainstorm").is_empty(), "no route, no invocation yet");
+        r.invocations.push(serde_json::from_value(json!({
+            "id": "brainstorm-1", "agent": "design-brainstormer", "model": "sonnet", "stageId": "brainstorm", "label": "brainstorm",
+            "status": "cancelled", "startedAt": "t", "summary": "I could not write brainstorm.md"
+        })).unwrap());
+        apply_route(&mut r, &wf, 1, vec![], None, String::new());
+        let s = resume_sections(&r, "brainstorm").join("\n\n");
+        assert!(s.contains("# Note from the user") && s.contains("write access is on, continue"), "{s}");
+        assert!(s.contains("stopped before it finished") && s.contains("> I could not write brainstorm.md"), "{s}");
+        assert!(s.contains("brainstorm-20260101000000.patch"), "{s}");
+        // A stage that wasn't resumed by the follow-up and never ran gets nothing.
+        assert!(resume_sections(&r, "follow-up-1-build").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn follow_up_route_serializes_and_old_runs_load() {
+        let (mut r, wf) = stopped_design_run();
+        r.follow_ups[0].requested_size = Some(FollowUpSize::Full);
+        apply_route(&mut r, &wf, 1, vec!["brainstorm".into()], Some(FollowUpSize::Full), "why".into());
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["followUps"][0]["route"]["newWork"], json!(true));
+        assert_eq!(v["followUps"][0]["route"]["size"], json!("full"));
+        assert_eq!(v["followUps"][0]["requestedSize"], json!("full"));
+        assert_eq!(v["followUps"][0]["route"]["skipped"], json!(["brainstorm"]));
+        let mut old = v.clone();
+        old["followUps"][0].as_object_mut().unwrap().remove("route");
+        let loaded: Run = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.follow_ups[0].route, None);
+    }
+
     fn staged_wf(stages: &[(&str, bool)]) -> WorkflowDef {
         let mut wf = WorkflowDef { name: "w".into(), description: String::new(), stages: vec![], source: Layer::Builtin, path: String::new(), overrides: vec![], raw: String::new() };
         wf.stages = stages
             .iter()
             .map(|(id, optional)| {
-                let mut d = follow_up_defs(1, None).remove(2);
+                let mut d = follow_up_defs(1, None, None).remove(2);
                 d.id = (*id).into();
                 d.optional = Some(*optional);
                 d
@@ -2482,7 +3149,7 @@ mod tests {
     #[test]
     fn follow_up_plan_appends_scoped_tasks() {
         let mut r = run();
-        r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
+        r.follow_ups.push(FollowUp { n: 1, message: "m".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![], route: None, requested_size: None, builder: None });
         assert!(append_criteria(&mut r, 1, &Some(json!({ "acceptanceCriteria": [{ "text": "n" }], "large": true })), 5).is_empty());
         assert_eq!(new_criteria(&r, 1), ["AC-2"]);
         let agents: IndexMap<String, AgentDef> = IndexMap::from([(
@@ -2592,7 +3259,7 @@ mod tests {
     #[test]
     fn follow_up_supersedes_conflicting_criteria_but_not_user_decisions() {
         let mut r = run();
-        r.follow_ups.push(FollowUp { n: 1, message: "remove aliases".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![] });
+        r.follow_ups.push(FollowUp { n: 1, message: "remove aliases".into(), created_at: "t".into(), start_commit: "c".into(), large: None, stage_ids: vec![], route: None, requested_size: None, builder: None });
         r.criteria = vec![crit("AC-1", CriterionStatus::Pass), Criterion { reviewed: Some("confirmed".into()), ..crit("AC-2", CriterionStatus::Pass) }];
         let out = Some(json!({ "acceptanceCriteria": [{ "text": "no aliases" }], "large": false,
             "superseded": [{ "id": "ac-1", "reason": "aliases removed" }, { "id": "AC-2", "reason": "x" }] }));
@@ -2676,6 +3343,20 @@ mod tests {
             Pick::Generalist { reason } => assert_eq!(reason, "feature needs tester, fix needs reviewer"),
             Pick::Candidates(_) => panic!("expected generalist"),
         }
+    }
+
+    #[test]
+    fn partial_blocks_are_never_picked_for_a_run() {
+        let mut block = workflow("design-phase", "engineer", None);
+        block.raw = format!("partial: true\n{}", block.raw);
+        let w = wfs(vec![block, workflow("quick", "engineer", None)]);
+        let a = agents(&["engineer"]);
+        match pick_candidates(&w, &a, "auto").unwrap() {
+            Pick::Candidates(c) => assert_eq!(c.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["quick"]),
+            Pick::Generalist { .. } => panic!("expected candidates"),
+        }
+        let e = pick_candidates(&w, &a, "design-phase").err().unwrap();
+        assert!(e.contains("partial building block"), "{e}");
     }
 
     #[test]

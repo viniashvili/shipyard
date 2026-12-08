@@ -429,6 +429,142 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .stage-chip small { font-size: 12px; color: var(--text-3); }
 .chip-flags { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 3px; }
 .chip-flags i { font-style: normal; font-size: 11px; color: var(--text-3); }
+/* ---------------------------------------------------------------- definition detail (agents, workflows) */
+.def-head { display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
+.def-glyph {
+  width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none; color: var(--text);
+  background: linear-gradient(180deg, var(--tint-hover), var(--tint-xs));
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.def-head .agent-ico.lg { width: 34px; height: 34px; border-radius: 9px; }
+.def-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.def-title h2 { margin: 0; font-size: 16px; font-weight: 620; letter-spacing: -0.01em; line-height: 1.2; overflow-wrap: anywhere; }
+.def-meta { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 12px; }
+.def-meta .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--line-2); }
+.def-source { display: inline-flex; align-items: center; gap: 6px; }
+.def-source::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+.def-source.project::before { background: var(--violet); box-shadow: 0 0 0 3px color-mix(in srgb, var(--violet) 18%, transparent); }
+.def-source.global::before { background: var(--run); box-shadow: 0 0 0 3px color-mix(in srgb, var(--run) 18%, transparent); }
+.def-view { display: flex; flex-direction: column; gap: 14px; }
+
+/* Description: always exactly --lines lines; the full text opens over the content below. */
+.clamp { position: relative; display: flex; align-items: flex-end; gap: 12px; }
+.clamp-text {
+  flex: 1; margin: 0; max-width: 76ch; color: var(--text-2); line-height: 1.6; height: calc(var(--lines) * 1.6em);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); overflow: hidden;
+}
+.clamp-text.empty { color: var(--text-3); font-style: italic; }
+.clamp-more {
+  flex: none; background: none; border: none; padding: 0; font: inherit; font-size: 12.5px; font-weight: 550;
+  color: var(--text-3); cursor: pointer; line-height: 1.6;
+}
+.clamp-more:hover { color: var(--text); }
+.clamp-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.clamp-pop {
+  position: absolute; top: -10px; left: -12px; right: -12px; z-index: 25; max-height: 280px; overflow: auto;
+  padding: 10px 12px; border-radius: 10px; background: var(--card-hover);
+  box-shadow: 0 0 0 1px var(--line-2), 0 14px 36px var(--shadow);
+}
+.clamp-pop p { margin: 0 0 8px; color: var(--text); line-height: 1.6; white-space: pre-wrap; }
+
+.def-tools { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+.def-tools .chip { flex: none; }
+.def-prompt { height: 340px; overflow: auto; white-space: pre-wrap; margin: 0; }
+.yaml-view { max-height: 65vh; overflow: auto; margin: 0; }
+/* ---------------------------------------------------------------- skills */
+.def-glyph.sm { width: 30px; height: 30px; border-radius: 8px; }
+.skill-list { list-style: none; margin: 0; padding: 4px; display: flex; flex-direction: column; }
+.skill-row { display: flex; align-items: center; gap: 12px; padding: 10px 10px; border-radius: 8px; }
+.skill-row + .skill-row { border-top: 1px solid var(--line); border-radius: 0; }
+.skill-row:hover { background: var(--tint-xs); }
+.skill-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.skill-name { font-weight: 600; font-size: 13.5px; }
+.skill-desc { color: var(--text-3); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.found-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; }
+.found-list > li { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.found-list > li.on { border-color: var(--line-2); background: var(--tint-xs); }
+.found-head { display: flex; align-items: center; gap: 10px; }
+.found-head .check { align-items: flex-start; }
+.found-head .check input { margin-top: 3px; }
+.found-body { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.found-md { max-height: 260px; overflow: auto; white-space: pre-wrap; margin: 0; }
+.rot { transform: rotate(90deg); }
+.edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }
+.edit-how .seg .ai { color: var(--violet-fg); }
+
+.toolbar {
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; flex: none;
+  background: var(--tint-xs); box-shadow: inset 0 0 0 1px var(--line);
+}
+.toolbar .divider { width: 1px; height: 16px; margin: 0 3px; background: var(--line); }
+.tool-btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 28px; min-width: 28px; padding: 0 9px; border: none; border-radius: 7px; background: none;
+  font: inherit; font-size: 12.5px; font-weight: 550; color: var(--text-2); cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.tool-btn.icon { width: 28px; padding: 0; }
+.tool-btn:hover { background: var(--tint-hover); color: var(--text); }
+.tool-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tool-btn .ai { color: var(--violet-fg); }
+.tool-btn.danger:hover { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red-fg); }
+.tool-btn[data-tip]:hover::after, .tool-btn[data-tip]:focus-visible::after {
+  content: attr(data-tip); position: absolute; top: calc(100% + 7px); right: 0; z-index: 30; pointer-events: none;
+  white-space: nowrap; padding: 4px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 500; color: var(--text);
+  background: var(--card-hover); box-shadow: 0 0 0 1px var(--line-2), 0 8px 22px var(--shadow);
+}
+
+.track {
+  --ico: 22px;
+  list-style: none; margin: 0; padding: 0 12px; display: flex; align-items: center; justify-content: safe center;
+  overflow-x: auto; border-radius: 12px; height: 128px;
+  background: var(--sunken-3); box-shadow: inset 0 0 0 1px var(--line); scrollbar-width: thin;
+}
+/* Each step is a centred column; the connector runs from this step's icon to the next one's. */
+.track-step {
+  position: relative; flex: 1 1 0; min-width: 108px; max-width: 200px; padding: 0 6px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center;
+}
+.track-step:not(:last-child)::after {
+  content: ''; position: absolute; top: calc(var(--ico) / 2); left: calc(50% + var(--ico) / 2 + 6px); width: calc(100% - var(--ico) - 12px); height: 1px;
+  background: linear-gradient(90deg, var(--line-2), var(--line));
+}
+.track-top { display: flex; justify-content: center; margin-bottom: 8px; }
+.track .agent-ico { width: var(--ico); height: var(--ico); }
+.track-name { max-width: 100%; font-weight: 600; font-size: 13px; letter-spacing: -0.005em; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-n { font-family: var(--mono); font-size: 10.5px; font-weight: 500; color: var(--text-3); margin-right: 6px; }
+.track-who { max-width: 100%; font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-tags { display: flex; justify-content: center; gap: 4px; flex-wrap: nowrap; margin-top: 7px; min-height: 17px; max-width: 100%; overflow: hidden; }
+.track-tag { font-size: 10.5px; font-weight: 560; letter-spacing: 0.01em; padding: 1px 6px; border-radius: 5px; color: var(--text-2); background: var(--tint); }
+.track-tag.approval { color: var(--amber-fg); background: color-mix(in srgb, var(--amber) 12%, transparent); }
+.track-tag.new { color: var(--green-fg); background: color-mix(in srgb, var(--green) 13%, transparent); }
+.track-tag.changed { color: var(--run-fg); background: color-mix(in srgb, var(--run) 13%, transparent); }
+.track-step.optional .track-name { color: var(--text-2); }
+.track-step.optional .agent-ico { opacity: 0.55; }
+
+/* Many stages: smaller steps instead of a wider or taller track. */
+.track.compact { --ico: 19px; }
+.track.compact .track-step { min-width: 76px; padding: 0 4px; }
+.track.compact .agent-ico svg { width: 11px; height: 11px; }
+.track.compact .track-name { font-size: 12px; }
+.track.compact .track-who { font-size: 11px; }
+.track.compact .track-n { font-size: 9.5px; margin-right: 4px; }
+.track.compact .track-tag { font-size: 9.5px; padding: 0 5px; }
+.track.compact .track-tags { min-height: 15px; }
+.track.dense { --ico: 17px; padding: 0 8px; }
+.track.dense .track-step { min-width: 54px; padding: 0 3px; gap: 2px; }
+.track.dense .agent-ico svg { width: 10px; height: 10px; }
+.track.dense .track-top { margin-bottom: 7px; }
+.track.dense .track-name { font-size: 11.5px; }
+.track.dense .track-n { display: none; }
+.track.dense .track-who { display: none; }
+.track.dense .track-tag { font-size: 9px; padding: 0 4px; }
+.track.dense .track-tags { min-height: 14px; }
+
+@media (prefers-reduced-motion: reduce) { .tool-btn { transition: none; } }
+@media (max-width: 640px) { .def-head .toolbar { margin-left: auto; } }
+
 .code-block { background: var(--sunken-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; font-family: var(--mono); font-size: 11.5px; overflow-x: auto; margin: 6px 0 0; color: var(--text-2); }
 details > summary { cursor: pointer; }
 
@@ -747,6 +883,8 @@ html.linux-app .topbar-logo { display: flex; align-items: center; flex: none; ma
 
 .gen-box { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: var(--radius); padding: 16px; display: grid; gap: 10px; }
 .gen-box textarea { width: 100%; }
+/* Inside the edit dialog: the same plain section as the manual form's groups. */
+.gen-box.plain { border-color: var(--line); background: none; padding: 12px 14px; }
 .or-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .or-divider::before, .or-divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 

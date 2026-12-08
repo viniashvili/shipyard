@@ -5,6 +5,7 @@ import type { GenerateResult, GeneratedAgent } from '../types.ts';
 import { GenerateStart } from './GenerateStart.tsx';
 import { Action, Badge, ErrorNote, Tabs, toast } from '../components.tsx';
 import { EditWithAiButton } from './EditWithAi.tsx';
+import { StageTrack } from './StageTrack.tsx';
 import { AgentIcon } from '../icons.tsx';
 import { Topbar } from '../App.tsx';
 import { useUi } from '../ui.tsx';
@@ -40,10 +41,11 @@ export function LibraryPage() {
 }
 
 type Layer = 'global' | 'project';
-const TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'WebSearch', 'WebFetch', 'NotebookEdit'];
+// `Skill` lets an agent use the Claude Code skills installed in the project (.claude/skills).
+const TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'Skill', 'WebSearch', 'WebFetch', 'NotebookEdit'];
 const PRESETS: [string, string[]][] = [
   ['Read-only', ['Read', 'Glob', 'Grep']],
-  ['Standard', ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']],
+  ['Standard', ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'Skill']],
   ['All', TOOLS],
 ];
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -174,7 +176,7 @@ function FieldError({ id, error }: { id: string; error?: string }) {
 const aiApplied = (onSaved: (name: string) => void) => (name: string) => { onSaved(name); toast({ text: `Updated ${name} with AI` }); };
 const confirmDiscard = (dirty: boolean) => !dirty || window.confirm('Discard changes?');
 
-export function AgentForm({ agent, prefill, generated, projectId, existingNames = [], onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize }: {
+export function AgentForm({ agent, prefill, generated, projectId, existingNames = [], onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize, bare }: {
   agent?: AgentDef; prefill?: AgentDef; generated?: GeneratedAgent; projectId?: string;
   /** Names already used in this project (project items and added library items), for the duplicate check. */
   existingNames?: string[];
@@ -183,6 +185,8 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
   onAiApplied?: (name: string) => void;
   /** Shows the single "this creates a project version" note. */
   customize?: boolean;
+  /** Inside a dialog that has its own title: no heading row. */
+  bare?: boolean;
 }) {
   const init = agent ?? prefill ?? generated;
   const layer: Layer = projectId ? 'project' : 'global';
@@ -265,7 +269,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
 
   return (
     <form ref={form} className="stack" onSubmit={save} noValidate>
-      <div className="row">
+      <div className="row" style={bare ? { display: 'none' } : undefined}>
         <h2>{customize ? `Customize ${init?.name}` : agent ? agent.name : 'New agent'}</h2>
         {agent && <Badge value={agent.source} />}
         {agent && !customize && (
@@ -369,10 +373,12 @@ stages:
 export const workflowAgents = (w: { stages: { agent?: string; fixAgent?: string; type: string }[] }) =>
   [...new Set(w.stages.flatMap((s) => [s.agent, s.type === 'verify' ? s.fixAgent : undefined]).filter((a): a is string => !!a))];
 
-export function WorkflowForm({ workflow, prefill, generated, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize }: {
+export function WorkflowForm({ workflow, prefill, generated, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize, bare }: {
   workflow?: WorkflowDef; prefill?: WorkflowDef; generated?: { raw: string; missingAgents: string[] }; projectId?: string; existingNames?: string[];
   /** Agents enabled in the project; drives the "missing agents" warning. Omit on the global page. */
   agentNames?: string[]; onAddAgent?: (name: string) => Promise<unknown>;
+  /** Inside a dialog that has its own title: no heading row. */
+  bare?: boolean;
   onSaved: (name: string) => void; onAiApplied?: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void; customize?: boolean;
 }) {
   const init = workflow ?? prefill;
@@ -388,10 +394,10 @@ export function WorkflowForm({ workflow, prefill, generated, projectId, existing
 
   useEffect(() => {
     const t = setTimeout(() => {
-      api('POST', '/library/workflows/validate', { raw }).then(setCheck).catch(() => {});
+      api('POST', `/library/workflows/validate${projectId ? `?project=${projectId}` : ''}`, { raw }).then(setCheck).catch(() => {});
     }, 300);
     return () => clearTimeout(t);
-  }, [raw]);
+  }, [raw, projectId]);
 
   const stages = useMemo(() => check?.workflow?.stages ?? [], [check]);
   const wfName = check?.workflow?.name;
@@ -415,7 +421,7 @@ export function WorkflowForm({ workflow, prefill, generated, projectId, existing
 
   return (
     <div className="stack">
-      <div className="row">
+      <div className="row" style={bare ? { display: 'none' } : undefined}>
         <h2>{customize ? `Customize ${init?.name}` : workflow ? workflow.name : 'New workflow'}</h2>
         {workflow && <Badge value={workflow.source} />}
         {workflow && !customize && (
@@ -429,19 +435,7 @@ export function WorkflowForm({ workflow, prefill, generated, projectId, existing
       <fieldset className="group">
         <legend>Definition</legend>
         {stages.length > 0 && (
-          <div className="pipeline" aria-label="Pipeline preview">
-            {stages.map((s) => (
-              <div key={s.id} className={`stage-chip ${s.optional ? 'optional' : ''}`}>
-                <b>{s.id}</b>
-                <small>{s.type === 'fanout' ? `parallel tasks ×${s.maxParallel ?? 3}` : s.agent}{s.type === 'verify' ? ` ↺ ${s.fixAgent ?? 'engineer'}` : ''}</small>
-                <span className="chip-flags">
-                  {s.output && <i>{s.output}</i>}
-                  {s.approval && <i>inspection</i>}
-                  {s.optional && <i>optional</i>}
-                </span>
-              </div>
-            ))}
-          </div>
+          <StageTrack stages={stages} label="Pipeline preview" note={(s) => (s as { output?: string }).output} />
         )}
         <textarea ref={yaml} className="code" rows={26} value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} aria-label="Workflow YAML"
           aria-invalid={duplicate || (check && !check.ok) ? true : undefined} />

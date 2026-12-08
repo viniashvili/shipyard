@@ -25,14 +25,27 @@ request → triage (picks workflow, skips optional stages)
 
 Everything happens on branch `orch/<run-id>/main`. Your working copy is never touched until
 you press **Launch** (refused if you have uncommitted changes or are on another branch).
+A run starts from your last commit, so if the project folder has uncommitted changes Shipyard asks first:
+**commit them** so the run includes them, or **start without them**.
+(`shipyard run` asks the same; `--uncommitted commit|ignore` answers up front.)
 
 **At approval gates** you can approve, or send the stage back with feedback and it reruns.
 **When verification needs you** (criteria the tester couldn't check or thinks are wrong, or failures left after the
 fix rounds), the run pauses instead of failing. For each open criterion: **Confirm** it if you checked it yourself, or
 **Waive** it if it's wrong or not needed, with an optional note. Your decisions stick: later rounds and follow-ups don't
 re-check or reset them, and **Undo** reopens one. Then **Complete verification**, or **Send back for fixes**.
+**With nothing set up** (no agents or workflows enabled), a run is one step by a built-in generalist: plain Claude
+Code on the run's branch, told to check its own work and report each command it ran. **Whenever no verify step ran**
+(the generalist, or a workflow without one) and the project has a `testCommand`, Shipyard runs it once on the finished
+work; if it fails, the run fails with the end of its output, so it can't be launched until fixed (send a follow-up, or
+resume after fixing it).
+
 **Cancel** stops all agents; **Resume** continues a failed, cancelled or interrupted run from the
-first unfinished stage or task.
+first unfinished stage or task. **Skip** (next to Resume) marks that stage skipped and continues from the
+next one. It refuses when a later stage needs the skipped stage's output, e.g. skipping spec while verify
+still needs its criteria. An agent stopped mid-step leaves half-done edits; before the run continues they are
+saved as a patch in the run's `artifacts/leftovers/` and the branch goes back to its last commit, so they
+never end up in another stage's commit. The stage that runs again is told its previous attempt was stopped.
 
 ## Chat with the assistant
 
@@ -75,12 +88,32 @@ which model chat will use.
 
 A completed, failed or cancelled run can be continued with a new message, on the same branch and
 worktree: from the assistant in chat, or from the message box at the bottom of the run page (⌘↵).
-It is rejected while the run is executing. A follow-up appends stages to the run:
+It is rejected while the run is executing.
+
+**On a stopped run** (cancelled or failed with stages still unfinished), the message is read first:
+- by default the unfinished stages **resume**, starting with the one that stopped, and your message is passed to
+  them as a note ("I gave the brainstorm agent write access, continue");
+- stages you ask to skip are **skipped** ("skip the brainstorm", "go straight to build");
+- only if the message asks for something beyond the original request does it also run the follow-up stages
+  below, after the original workflow finishes.
+
+**Size of the new work.** Next to the message box, **Auto / Small / Full workflow** (default Auto):
+- **Full workflow** runs the run's whole workflow again for the message, on the same branch: e.g. brainstorm →
+  design → spec → plan → parallel build → integrate → verify → review, with its approval gates. The spec step adds
+  new criteria for the follow-up instead of replacing the run's; optional stages triage skipped for the original
+  request stay skipped; each step must write its output files again (the earlier versions don't count).
+- **Small** is the short path below.
+- **Auto** lets the router decide from the message: small for fixes and contained tweaks, full for new features,
+  new screens, design changes or open-ended requests. When unsure it picks full. Follow-ups proposed from chat use Auto.
+
+The run page says, under the follow-up's bubble, what was resumed or skipped, which size ran and why.
+
+A small follow-up appends these stages to the run:
 
 ```
 follow-up-N-spec    product-manager: new criteria appended to the list (numbering continues)
 follow-up-N-plan    architect, only if the PM marks the change as large
-follow-up-N-build   engineer (or parallel fan-out when large)
+follow-up-N-build   the agent that built most of the run's tasks, else engineer (or parallel fan-out when large)
 follow-up-N-verify  tester re-verifies ALL criteria, old and new; failures go through the fix loop
 ```
 
@@ -145,6 +178,73 @@ stages:
 | `optional` | automatic triage may skip it; mandatory stages can never be skipped |
 | `instructions` | extra text for this step |
 
+**Reusing workflows: `include`.** A stage list can include another workflow's stages, so you never copy one to add
+or tweak a step. Then `remove` (stage ids), `change` (fields to override, by stage id; everything else is kept) and
+`add` (new stages, each `before` or `after` a stage) edit the combined list, in that order.
+
+Build on a whole workflow:
+
+```yaml
+name: design-first
+stages:
+  - include: feature
+add:
+  - before: spec
+    stage: { id: brainstorm, type: agent, agent: design-brainstormer, produces: [brainstorm.md] }
+change:
+  design: { optional: false, approval: true }
+remove: [review]
+```
+
+Or compose reusable blocks with your own stages:
+
+```yaml
+# design-phase.yaml: a block, not a workflow you'd run alone
+name: design-phase
+partial: true
+stages:
+  - { id: brainstorm, type: agent, agent: design-brainstormer, produces: [brainstorm.md] }
+  - { id: design, type: agent, agent: designer, produces: [design.md], approval: true }
+
+# landing-page.yaml
+name: landing-page
+stages:
+  - include: design-phase
+  - { id: spec, type: agent, agent: product-manager, output: criteria }
+  - { id: build, type: agent, agent: frontend-engineer }
+  - include: checks
+```
+
+- Included workflows are read when a run starts, so improving `feature` or `design-phase` improves everything that
+  includes it. A run sees one flat list of stages: approvals, skipping, resume and follow-ups work as usual.
+- Includes can nest (up to 6 levels); a loop (`a` includes `b` includes `a`) is an error.
+- Including a workflow of a different name uses its top definition (a project's own `feature` wins over the built-in).
+  Including the workflow's **own** name uses the definition in the layer below: a project `feature.yaml` with
+  `- include: feature` tweaks the built-in one.
+- Stage ids must stay unique. To use the same block twice, give it a prefix: `- { include: checks, as: api }` makes
+  `api-review`, `api-verify`.
+- `partial: true` marks a building block: it's never offered for a run, and the whole-workflow checks (verify needs a
+  criteria stage before it, a fan-out needs a tasks stage) apply to the workflow that includes it instead.
+- Mistakes (an unknown workflow or stage, a duplicate id, a loop) are shown in the Library and the workflow isn't
+  offered until fixed. The editor's stage preview shows the combined stages.
+
+**Skills.** Claude Code skills in a project's `.claude/skills/` are available to every agent that has the `Skill`
+tool (the built-in frontend-engineer, designer and tester do; add it to others in the agent editor). A project's
+**Skills** tab lists them and installs new ones:
+- **Add skill** takes `owner/repo`, a GitHub link (also to a folder or a `SKILL.md` inside a repo), a git URL, or a
+  local folder, plus one-click picks from your personal `~/.claude/skills`. Shipyard clones it with git (nothing in it
+  runs), shows every skill it found with its `SKILL.md`, file list and any scripts, and copies only the ones you pick
+  into `.claude/skills/<name>`. Repositories that ship a copy per tool are shown once, preferring the Claude Code copy.
+- It commits just the skill's files by default (your other uncommitted work isn't touched), because runs start from
+  your last commit: an uncommitted skill never reaches the agents. Runs already in progress keep the skills they started with.
+- **Remove** deletes the skill; for skills installed by `npx skills` it also removes the folder the link points to and
+  the skill's `skills-lock.json` entry, and commits that.
+- The tab lists agents without the `Skill` tool, with a button to allow each (a library agent gets a project copy).
+
+API: `GET /projects/{id}/skills`, `POST /projects/{id}/skills/preview {source}`,
+`POST /projects/{id}/skills/install {previewId, names, replace?, commit?}`, `DELETE /projects/{id}/skills/{name}?commit=true`,
+`POST /projects/{id}/agents/{name}/allow-skills`.
+
 **Per-project settings** live in `<project>/.orchestrator/config.yaml`: project notes every agent
 sees, test command, default workflow, per-agent model overrides, run budget (USD), max parallel
 agents, and which Claude Code settings agents load.
@@ -162,9 +262,10 @@ All under `/api`; errors are `{error, code}`.
 | GET / PATCH / DELETE | `/projects/{id}/chats/{chatId}` | read with messages / rename / delete |
 | POST | `/projects/{id}/chats/{chatId}/messages` | send `{text}`; the reply streams over WS (409 if already streaming) |
 | POST | `/projects/{id}/chats/{chatId}/stop` | stop the streaming reply |
-| POST | `/projects/{id}/chats/{chatId}/proposals/{pid}/start` | start a proposal `{prompt?, workflow?, modelOverride?}` (409 if not pending) |
+| POST | `/projects/{id}/chats/{chatId}/proposals/{pid}/start` | start a proposal `{prompt?, workflow?, modelOverride?, uncommitted?}` (409 if not pending; `DIRTY` if the project has uncommitted changes and `uncommitted` isn't `commit` or `ignore`) |
 | POST | `/projects/{id}/chats/{chatId}/proposals/{pid}/dismiss` | dismiss a proposal |
-| POST | `/runs/{id}/follow-up` | `{message}`; 409 unless completed/failed/cancelled |
+| POST | `/runs/{id}/follow-up` | `{message, size?}` (`small` or `full`; absent = the router decides); 409 unless completed/failed/cancelled |
+| POST | `/runs/{id}/skip` | `{stageId}`: skip an unfinished stage of a stopped run and resume; 409 if a later stage needs its output |
 | GET / PATCH | `/projects/{id}/config` | raw config and `chatAutoStart` |
 | POST | `/mcp?chat=<chatId>` | MCP JSON-RPC for chat sessions (local only) |
 

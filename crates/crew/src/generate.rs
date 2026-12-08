@@ -15,13 +15,13 @@ use crate::error::coded;
 use crate::library::{self, ParsedWorkflow};
 use crate::models;
 use crate::system_agents;
-use crate::types::{AgentDef, Project, WorkflowDef};
+use crate::types::{AgentDef, Layer, Project, WorkflowDef};
 
 pub const DEFAULT_MODEL: &str = "sonnet";
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 pub const MAX_DESCRIPTION: usize = 4000;
 
-const DEFAULT_TOOLS: [&str; 6] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
+const DEFAULT_TOOLS: [&str; 7] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill"];
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -66,12 +66,25 @@ pub struct AvailableAgent {
     pub description: String,
 }
 
+/// A workflow the generator may include, with its stage ids (for `add`/`change`/`remove`).
+#[derive(Clone, Debug)]
+pub struct ExistingWorkflow {
+    pub name: String,
+    pub description: String,
+    pub stages: Vec<String>,
+    pub partial: bool,
+}
+
 /// Everything the generator needs besides the description.
 #[derive(Clone, Debug)]
 pub struct GenContext {
     pub model: String,
     pub agents: Vec<AvailableAgent>,
     pub existing: Vec<String>,
+    /// Workflows a generated workflow can include (workflow kind only).
+    pub workflows: Vec<ExistingWorkflow>,
+    /// The project the result is for; includes are resolved as they will be after saving there.
+    pub project_path: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -158,10 +171,21 @@ pub fn context_for(kind: GenKind, project: Option<&Project>, model_override: Opt
             (agents, existing)
         }
     };
+    let project_path = project.map(|p| p.path.clone());
+    let workflows = match kind {
+        GenKind::Agent => vec![],
+        GenKind::Workflow => library::load_workflows(project_path.as_deref())
+            .0
+            .into_values()
+            .map(|w| ExistingWorkflow { partial: library::is_partial(&w), stages: w.stages.iter().map(|s| s.id.clone()).collect(), name: w.name, description: w.description })
+            .collect(),
+    };
     GenContext {
         model: model_override.unwrap_or_else(|| system_agents::chat_model(project, None)),
         agents: agents.values().map(|a| AvailableAgent { name: a.name.clone(), description: a.description.clone() }).collect(),
         existing,
+        workflows,
+        project_path,
     }
 }
 
@@ -171,7 +195,7 @@ Write one agent definition with these fields:
 - description: one sentence saying what the agent does.
 - model: one of opus, sonnet, haiku. Prefer sonnet.
 - effort: optional, one of low, medium, high, xhigh, max. Omit it for haiku.
-- tools: a list from Read, Glob, Grep, Write, Edit, Bash, WebSearch, WebFetch, NotebookEdit. Read-only roles get Read, Glob, Grep.
+- tools: a list from Read, Glob, Grep, Write, Edit, Bash, Skill, WebSearch, WebFetch, NotebookEdit. Read-only roles get Read, Glob, Grep. Skill lets the agent use the Claude Code skills installed in the project; give it to roles that build or design.
 - prompt: a markdown role prompt written in the second person (\"You are ...\"), covering responsibilities and how to report.";
 
 const WORKFLOW_RULES: &str = "\
@@ -192,7 +216,30 @@ stages:
     fixAgent: <agent name>         # verify only
     maxIterations: 3               # verify only, 1-10
 
-Rules: a fanout stage needs an earlier stage with `output: tasks`; a verify stage needs an earlier stage with `output: criteria`.";
+Rules: a fanout stage needs an earlier stage with `output: tasks`; a verify stage needs an earlier stage with `output: criteria`.
+
+Reusing existing workflows: an entry in `stages` can be `- include: <workflow name>` instead of a stage; it is replaced
+by that workflow's stages. Then these optional top-level keys edit the combined list, in this order:
+  remove: [<stage id>, ...]                     # drop stages
+  change:                                       # override fields of a stage, by id; other fields are kept
+    <stage id>: { approval: true, instructions: <text> }
+  add:                                          # new stages, each before OR after an existing stage id
+    - before: <stage id>
+      stage: { id: <new id>, type: agent, agent: <agent>, ... }
+Example, \"like feature but with a brainstorm first and no review\":
+  name: design-first
+  description: Feature pipeline with a web-research brainstorm first.
+  stages:
+    - include: feature
+  remove: [review]
+  add:
+    - before: spec
+      stage: { id: brainstorm, type: agent, agent: design-brainstormer, produces: [brainstorm.md] }
+When the request builds on an existing workflow (\"like X but\", \"X with an extra step\", \"X without Y\"), include it
+and list only the differences: never copy its stages. Several includes can be combined with your own stages. Only
+include workflows listed below, and only refer to stage ids they actually have. Stage ids must stay unique: include
+the same workflow twice with `as: <prefix>` (its stage ids become <prefix>-<id>). `partial: true` marks a reusable
+block that isn't a complete workflow; set it only when asked for a block meant to be included elsewhere.";
 
 fn name_list(names: &[String]) -> String {
     names.join(", ")
@@ -221,6 +268,18 @@ fn workflow_schema() -> Value {
 const INTRO: &str = "You write definitions for Shipyard, a tool that runs Claude Code agents in pipelines. \
 Reply with only one JSON object matching the schema, no prose, no code fences.\n\n";
 
+fn push_existing_workflows(system: &mut String, workflows: &[ExistingWorkflow]) {
+    system.push_str("\n\nExisting workflows you can include (name: stage ids in order):\n");
+    if workflows.is_empty() {
+        system.push_str("(none)\n");
+    }
+    for w in workflows {
+        let block = if w.partial { " (partial block)" } else { "" };
+        let desc = if w.description.is_empty() { String::new() } else { format!(" — {}", w.description) };
+        system.push_str(&format!("- {}{block}: {}{desc}\n", w.name, w.stages.join(", ")));
+    }
+}
+
 fn push_available_agents(system: &mut String, agents: &[AvailableAgent]) {
     system.push_str("\n\nAvailable agents (prefer these; only invent a new agent name if none fits):\n");
     if agents.is_empty() {
@@ -240,6 +299,7 @@ pub fn build_request(kind: GenKind, description: &str, ctx: &GenContext) -> Mode
         }
         GenKind::Workflow => {
             system.push_str(WORKFLOW_RULES);
+            push_existing_workflows(&mut system, &ctx.workflows);
             push_available_agents(&mut system, &ctx.agents);
             workflow_schema()
         }
@@ -365,9 +425,11 @@ fn workflow_yaml(v: &Value) -> Result<String> {
     Ok(out.trim().to_string())
 }
 
-pub fn parse_workflow_output(v: &Value, agents: &[AvailableAgent]) -> Result<(String, ParsedWorkflow, Vec<String>)> {
+/// Validate a generated workflow, resolving includes as they will be once saved for `project_path` (or globally).
+pub fn parse_workflow_output(v: &Value, agents: &[AvailableAgent], project_path: Option<&str>) -> Result<(String, ParsedWorkflow, Vec<String>)> {
     let yaml = workflow_yaml(v)?;
-    let parsed = library::parse_workflow(&yaml).map_err(|e| anyhow!("generated workflow is invalid: {e}"))?;
+    let layer = if project_path.is_some() { Layer::Project } else { Layer::Global };
+    let parsed = library::parse_workflow_in(&yaml, layer, project_path).map_err(|e| anyhow!("generated workflow is invalid: {e}"))?;
     let missing = missing_agents(&parsed, agents);
     Ok((format!("{yaml}\n"), parsed, missing))
 }
@@ -383,7 +445,7 @@ where
     Ok(match kind {
         GenKind::Agent => Generated::Agent { agent: parse_agent_output(&v)? },
         GenKind::Workflow => {
-            let (raw, workflow, missing_agents) = parse_workflow_output(&v, &ctx.agents)?;
+            let (raw, workflow, missing_agents) = parse_workflow_output(&v, &ctx.agents, ctx.project_path.as_deref())?;
             Generated::Workflow { raw, workflow, missing_agents }
         }
     })
@@ -427,7 +489,9 @@ pub fn build_revise_request(current: &CurrentDef, instruction: &str, ctx: &GenCo
         }
         CurrentDef::Workflow(w) => {
             system.push_str(WORKFLOW_RULES);
+            push_existing_workflows(&mut system, &ctx.workflows);
             push_available_agents(&mut system, &ctx.agents);
+            system.push_str("\nIf the current workflow uses `include`, keep its includes and express changes with `add`/`change`/`remove` rather than writing out the included stages.");
             (w.name.as_str(), format!("Current workflow YAML:\n{}", w.raw), workflow_schema())
         }
     };
@@ -453,7 +517,7 @@ where
             Generated::Agent { agent }
         }
         CurrentDef::Workflow(w) => {
-            let (raw, workflow, missing_agents) = parse_workflow_output(&v, &ctx.agents)?;
+            let (raw, workflow, missing_agents) = parse_workflow_output(&v, &ctx.agents, ctx.project_path.as_deref())?;
             if workflow.name != w.name {
                 bail!("generated workflow is invalid: name \"{}\" must stay \"{}\"", workflow.name, w.name);
             }
@@ -495,7 +559,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    fn ctx() -> GenContext {
+    pub(super) fn ctx() -> GenContext {
         GenContext {
             model: "haiku".into(),
             agents: vec![
@@ -503,10 +567,12 @@ mod tests {
                 AvailableAgent { name: "builder".into(), description: "Builds things".into() },
             ],
             existing: vec!["old".into()],
+            workflows: vec![ExistingWorkflow { name: "feature".into(), description: "Full pipeline".into(), stages: vec!["spec".into(), "build".into(), "verify".into()], partial: false }],
+            project_path: None,
         }
     }
 
-    fn structured(v: Value) -> AgentResult {
+    pub(super) fn structured(v: Value) -> AgentResult {
         AgentResult { ok: true, structured: Some(v), ..Default::default() }
     }
 
@@ -684,7 +750,9 @@ mod tests {
         v["tools"] = json!("Read, Glob,,Read");
         assert_eq!(parse_agent_output(&v).unwrap().tools, vec!["Read", "Glob"]);
         v.as_object_mut().unwrap().remove("tools");
-        assert_eq!(parse_agent_output(&v).unwrap().tools.len(), 6);
+        let defaulted = parse_agent_output(&v).unwrap().tools;
+        assert_eq!(defaulted, DEFAULT_TOOLS);
+        assert!(defaulted.iter().any(|t| t == "Skill"), "agents can use the project's skills by default");
         v["model"] = json!(" ");
         let a = parse_agent_output(&v).unwrap();
         assert_eq!(a.model, "sonnet");
@@ -915,6 +983,7 @@ mod tests {
 #[cfg(test)]
 mod workflow_shape_tests {
     use super::*;
+    use super::tests::{ctx, structured};
     use serde_json::json;
 
     const Y: &str = "name: quick\ndescription: d\nstages:\n  - id: a\n    type: agent\n    agent: dev\n";
@@ -930,15 +999,47 @@ mod workflow_shape_tests {
             json!({ "yaml": { "workflow": { "name": "quick", "stages": [{ "id": "a", "type": "agent", "agent": "dev" }] } } }),
             json!({ "yaml": format!("workflow:\n{}", Y.lines().map(|l| format!("  {l}\n")).collect::<String>()) }),
         ] {
-            let (_, w, _) = parse_workflow_output(&v, &[]).unwrap_or_else(|e| panic!("{v}: {e}"));
+            let (_, w, _) = parse_workflow_output(&v, &[], None).unwrap_or_else(|e| panic!("{v}: {e}"));
             assert_eq!(w.name, "quick");
         }
     }
 
     #[test]
     fn rejects_empty_and_non_workflow() {
-        assert!(parse_workflow_output(&json!({ "yaml": "" }), &[]).is_err());
-        assert!(parse_workflow_output(&json!({ "yaml": 5 }), &[]).is_err());
-        assert!(parse_workflow_output(&json!({ "yaml": "name: x" }), &[]).is_err());
+        assert!(parse_workflow_output(&json!({ "yaml": "" }), &[], None).is_err());
+        assert!(parse_workflow_output(&json!({ "yaml": 5 }), &[], None).is_err());
+        assert!(parse_workflow_output(&json!({ "yaml": "name: x" }), &[], None).is_err());
+    }
+
+    #[test]
+    fn workflow_prompt_teaches_include_and_lists_what_can_be_included() {
+        let req = build_request(GenKind::Workflow, "like feature but with a brainstorm", &ctx());
+        assert!(req.system_prompt.contains("- include: <workflow name>") && req.system_prompt.contains("never copy its stages"));
+        assert!(req.system_prompt.contains("- feature: spec, build, verify — Full pipeline"), "{}", req.system_prompt);
+        let current = CurrentDef::Workflow(WorkflowDef {
+            name: "df".into(),
+            description: String::new(),
+            stages: vec![],
+            source: crate::types::Layer::Project,
+            path: String::new(),
+            overrides: vec![],
+            raw: "name: df\nstages:\n  - include: feature\n".into(),
+        });
+        let req = build_revise_request(&current, "add a review", &ctx());
+        assert!(req.system_prompt.contains("keep its includes") && req.system_prompt.contains("- feature: spec, build, verify"));
+    }
+
+    #[tokio::test]
+    async fn generated_includes_resolve_against_the_library() {
+        let yaml = "name: design-first-gen\nstages:\n  - include: feature\nadd:\n  - before: spec\n    stage: { id: brainstorm, type: agent, agent: builder }\n";
+        let res = generate(GenKind::Workflow, "like feature with a brainstorm", &ctx(), |_| async move { structured(json!({ "yaml": yaml })) }).await.unwrap();
+        let Generated::Workflow { raw, workflow, .. } = res else { panic!("expected a workflow") };
+        assert!(raw.contains("include: feature"), "the include is kept as written: {raw}");
+        assert_eq!(workflow.includes, ["feature"]);
+        assert_eq!(workflow.stages[0].id, "brainstorm");
+        assert!(workflow.stages.iter().any(|s| s.id == "spec") && workflow.stages.len() > 2, "feature's stages are expanded");
+        let bad = "name: x-gen\nstages:\n  - include: no-such-workflow\n";
+        let err = generate(GenKind::Workflow, "d", &ctx(), |_| async move { structured(json!({ "yaml": bad })) }).await.unwrap_err().to_string();
+        assert!(err.contains("generated workflow is invalid") && err.contains("no workflow \"no-such-workflow\""), "{err}");
     }
 }

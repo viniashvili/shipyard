@@ -6,11 +6,12 @@ import { useUi } from '../ui.tsx';
 import { NewChatButton, Topbar } from '../App.tsx';
 import { DockBanner, Kanban } from './Board.tsx';
 import { ProjectDefs } from './ProjectDefs.tsx';
+import { SkillsPage } from './Skills.tsx';
 import { ChatTab } from './Chat.tsx';
 import { CompactSettings, DEFAULT_COMPACT_THRESHOLD } from './ChatCompactSettings.tsx';
 
-type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'settings';
-const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['settings', 'Settings']];
+type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'skills' | 'settings';
+const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['skills', 'Skills'], ['settings', 'Settings']];
 
 export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();
@@ -55,6 +56,7 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
         )}
         {current === 'agents' && <div className="page"><ProjectDefs kind="agents" projectId={id} /></div>}
         {current === 'workflows' && <div className="page"><ProjectDefs kind="workflows" projectId={id} /></div>}
+        {current === 'skills' && <div className="page"><SkillsPage key={id} projectId={id} /></div>}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
       </div>
       )}

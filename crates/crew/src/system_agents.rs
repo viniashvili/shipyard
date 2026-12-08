@@ -39,6 +39,11 @@ pub fn pilot() -> AgentDef {
     system_agent(PILOT, "Run triage.", include_str!("../prompts/pilot.md"))
 }
 
+/// The pilot reading a follow-up on a stopped run: resume, skip stages, or new work.
+pub fn router() -> AgentDef {
+    system_agent(PILOT, "Follow-up routing.", include_str!("../prompts/router.md"))
+}
+
 /// Some(normalized) when `m` (trimmed, lowercased) is one of `CHAT_MODELS`.
 pub fn normalize_chat_model(m: &str) -> Option<String> {
     let m = m.trim().to_lowercase();
@@ -112,7 +117,7 @@ mod tests {
 
     #[test]
     fn system_agents_have_prompts_without_lead() {
-        for a in [harbormaster(), pilot()] {
+        for a in [harbormaster(), pilot(), router()] {
             assert!(!a.prompt.trim().is_empty());
             assert!(!a.prompt.to_lowercase().contains("lead"), "{}", a.name);
             assert_eq!(a.effort, None);

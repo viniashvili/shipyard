@@ -1,6 +1,6 @@
 import { resolved } from '../types.ts';
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, Split, Square, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, SkipForward, Split, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
 import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState, toneOf } from '../icons.tsx';
@@ -8,7 +8,7 @@ import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { AgentRows, useRunningAgents, type Row } from './Agents.tsx';
 import { filterByRound, firstLine, roundOf, unfence } from '../util.ts';
-import type { StageDef, StageState, Task } from '../types.ts';
+import type { FollowUpSize, StageDef, StageState, Task } from '../types.ts';
 
 interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
 interface RunDiff { stat: string; patch: string; files?: ChangedFile[] }
@@ -46,7 +46,12 @@ export function RunPage({ id }: { id: string }) {
 
   const project = ui.projects.find((p) => p.id === run.projectId);
   const wf = lib.data?.workflows.find((w) => w.name === run.workflow);
-  const defOf = (sid: string) => wf?.stages.find((s) => s.id === sid);
+  // A full follow-up's stages are the workflow's own, prefixed with follow-up-N-.
+  const defOf = (sid: string) => {
+    const m = FU_STAGE.exec(sid);
+    const full = m && run.followUps?.find((f) => f.n === Number(m[1]))?.route?.size === 'full';
+    return wf?.stages.find((s) => s.id === (full ? m[2] : sid));
+  };
   const state = runState(run);
   const current = run.stages.find((s) => s.status === 'running' || s.status === 'awaiting_approval');
   const files = artifacts.data?.map((a) => a.name) ?? [];
@@ -89,6 +94,14 @@ export function RunPage({ id }: { id: string }) {
     );
   };
   const act = (route: string) => () => api('POST', `/runs/${id}/${route}`);
+  const stopped = ['failed', 'interrupted', 'cancelled'].includes(run.status);
+  // The stage a resume would start with: the one to offer skipping.
+  const nextUp = stopped ? run.stages.find((s) => ['failed', 'running', 'pending', 'awaiting_approval'].includes(s.status)) : undefined;
+  const skipNext = nextUp && (
+    <Action kind="ghost" confirm={`Skip "${stageTitle(nextUp.id)}" and continue from the next stage?`} onRun={() => api('POST', `/runs/${id}/skip`, { stageId: nextUp.id })}>
+      <SkipForward size={14} /> Skip {stageTitle(nextUp.id).toLowerCase()}
+    </Action>
+  );
 
   return (
     <>
@@ -105,7 +118,7 @@ export function RunPage({ id }: { id: string }) {
               <Action kind="ghost" confirm="Stop all agents in this run?" destructive onRun={act('cancel')}><Square size={14} /> Stop</Action>
             )}
             {['failed', 'interrupted', 'cancelled'].includes(run.status) && (
-              <Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>
+              <><Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>{skipNext}</>
             )}
             {run.status === 'completed' && !run.merged && (
               <LaunchButton run={run} projectPath={project?.path} />
@@ -152,6 +165,7 @@ export function RunPage({ id }: { id: string }) {
                 <>
                   <div className="bubble">{g.info.message}</div>
                   <div className="meta-line"><span>Follow-up {g.n} · {ago(g.info.createdAt)}</span></div>
+                  {g.info.route && <RouteNote route={g.info.route} chosen={!!g.info.requestedSize} workflow={run.workflow} />}
                 </>
               )}
               {renderStages(g.stages, g.run, false)}
@@ -184,7 +198,10 @@ export function RunPage({ id }: { id: string }) {
               </div>
               <div className="block-body">
                 <p className="say" style={{ margin: 0 }}>{run.error}</p>
-                <p className="hint" style={{ marginTop: 8 }}>Resume picks up from the first unfinished stage or task.</p>
+                <p className="hint" style={{ marginTop: 8 }}>
+                  Resume picks up from the first unfinished stage or task{nextUp ? <> (<b>{stageTitle(nextUp.id)}</b>); Skip moves past it</> : null}. A follow-up message also
+                  continues the run, with your message passed to that stage; say “skip it” in the message to move past it instead.
+                </p>
               </div>
             </div>
           )}
@@ -636,6 +653,12 @@ function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[];
 
 // ---------------------------------------------------------------- follow-up box
 
+const SIZE_HINT: Record<'auto' | FollowUpSize, (workflow: string) => string> = {
+  auto: () => 'Picks small for fixes and tweaks, the full workflow for new features or design changes.',
+  small: () => 'Spec, one build step and verification. For fixes and contained tweaks.',
+  full: (wf) => `Runs the whole ${wf || 'workflow'} again for this message, approvals included.`,
+};
+
 const FOLLOW_UP_DISABLED: Record<string, string> = {
   running: 'Agents are working. You can send a follow-up when this run finishes.',
   queued: 'Agents are working. You can send a follow-up when this run finishes.',
@@ -645,6 +668,7 @@ const FOLLOW_UP_DISABLED: Record<string, string> = {
 
 function FollowUpBox({ run }: { run: Run }) {
   const [message, setMessage] = useState('');
+  const [size, setSize] = useState<'auto' | FollowUpSize>('auto');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
   const enabled = ['completed', 'failed', 'cancelled'].includes(run.status);
@@ -653,8 +677,9 @@ function FollowUpBox({ run }: { run: Run }) {
     setBusy(true);
     setErr(undefined);
     try {
-      await api('POST', `/runs/${run.id}/follow-up`, { message: message.trim() });
+      await api('POST', `/runs/${run.id}/follow-up`, { message: message.trim(), size: size === 'auto' ? undefined : size });
       setMessage('');
+      setSize('auto');
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -682,11 +707,43 @@ function FollowUpBox({ run }: { run: Run }) {
           <SendHorizontal size={14} /> Send <span className="kbd">↵</span>
         </button>
       </div>
+      {enabled && (
+        <div className="row wrap small" role="radiogroup" aria-label="Follow-up size" style={{ gap: 6 }}>
+          {(['auto', 'small', 'full'] as const).map((v) => (
+            <button key={v} type="button" role="radio" aria-checked={size === v} className={`chip${size === v ? ' on' : ''}`} disabled={busy} onClick={() => setSize(v)}
+              title={SIZE_HINT[v](run.workflow)}>
+              {v === 'auto' ? 'Auto' : v === 'small' ? 'Small' : 'Full workflow'}
+            </button>
+          ))}
+          <span className="muted">{SIZE_HINT[size](run.workflow)}</span>
+        </div>
+      )}
       {err && <span className="action-error">{err}</span>}
       {!enabled && <p className="hint">{FOLLOW_UP_DISABLED[run.status]}</p>}
-      {enabled && run.status === 'failed' && <p className="hint">Add a hint about what to fix — it continues on the same branch.</p>}
+      {enabled && (run.status === 'failed' || run.status === 'cancelled') && (
+        <p className="hint">Unfinished stages pick up where they stopped, with your message as a note. Ask to skip one, or ask for something new, and it does that instead.</p>
+      )}
       {enabled && run.merged && <p className="hint">Follow-ups reopen this run; you'll merge the new commits again.</p>}
     </div>
+  );
+}
+
+/** How a follow-up on a stopped run was read: which stages resumed or were skipped, and whether new work follows. */
+function RouteNote({ route, chosen, workflow }: { route: NonNullable<NonNullable<Run['followUps']>[number]['route']>; chosen: boolean; workflow: string }) {
+  const list = (ids: string[]) => ids.map(stageTitle).join(', ');
+  const stopped = route.resumed.length > 0 || route.skipped.length > 0;
+  const size = route.size === 'full'
+    ? <>{stopped ? 'Then runs' : 'Runs'} the full <b>{workflow}</b> workflow for it.</>
+    : route.size === 'small'
+      ? <>{stopped ? 'Then a' : 'A'} <b>small follow-up</b>: spec, build, verify.</>
+      : route.newWork ? <>{stopped ? 'Then builds' : 'Builds'} what you asked for.</> : <>No new work.</>;
+  return (
+    <p className="say">
+      {route.resumed.length > 0 && <>Resumed <b>{list(route.resumed)}</b>. </>}
+      {route.skipped.length > 0 && <>Skipped <b>{list(route.skipped)}</b>. </>}
+      {size}{route.size && chosen ? ' (your choice)' : ''}{' '}
+      {route.reasoning && <span className="muted">{route.reasoning}</span>}
+    </p>
   );
 }
 

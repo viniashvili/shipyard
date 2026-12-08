@@ -1138,7 +1138,7 @@ impl ChatManager {
         if !auto {
             return Ok(proposal);
         }
-        match self.start_proposal(&project_id, chat_id, &proposal.id, None, None, None).await {
+        match self.start_proposal(&project_id, chat_id, &proposal.id, None, None, None, None).await {
             Ok((ChatMessage::Proposal { proposal, .. }, _)) => Ok(proposal),
             Ok(_) => Ok(proposal),
             Err(e) => {
@@ -1190,21 +1190,24 @@ impl ChatManager {
     }
 
     /// Start a pending proposal with the (possibly edited) prompt and workflow.
-    pub async fn start_proposal(&self, project_id: &str, chat_id: &str, proposal_id: &str, prompt: Option<String>, workflow: Option<String>, model_override: Option<String>) -> Result<(ChatMessage, Run)> {
+    /// `uncommitted`: what to do with uncommitted changes in the project folder (see `Engine::create_run`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_proposal(&self, project_id: &str, chat_id: &str, proposal_id: &str, prompt: Option<String>, workflow: Option<String>, model_override: Option<String>, uncommitted: Option<String>) -> Result<(ChatMessage, Run)> {
         self.meta(project_id, chat_id)?;
         if !self.starting.lock().insert(proposal_id.to_string()) {
             return Err(coded("CONFLICT", "this proposal is already starting"));
         }
         // Guard held: re-read the status so a finished start can't be repeated.
         let result = match self.find_proposal(chat_id, proposal_id).and_then(|p| transition(p.status, ProposalStatus::Started).map(|_| p)) {
-            Ok(proposal) => self.do_start(project_id, chat_id, &proposal, prompt, workflow, model_override).await,
+            Ok(proposal) => self.do_start(project_id, chat_id, &proposal, prompt, workflow, model_override, uncommitted.as_deref()).await,
             Err(e) => Err(e),
         };
         self.starting.lock().remove(proposal_id);
         result
     }
 
-    async fn do_start(&self, project_id: &str, chat_id: &str, proposal: &Proposal, prompt: Option<String>, workflow: Option<String>, model_override: Option<String>) -> Result<(ChatMessage, Run)> {
+    #[allow(clippy::too_many_arguments)]
+    async fn do_start(&self, project_id: &str, chat_id: &str, proposal: &Proposal, prompt: Option<String>, workflow: Option<String>, model_override: Option<String>, uncommitted: Option<&str>) -> Result<(ChatMessage, Run)> {
         let prompt = prompt.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| proposal.prompt.clone());
         let workflow = match proposal.kind {
             ProposalKind::Run => workflow.or_else(|| proposal.workflow.clone()).filter(|w| !w.is_empty()),
@@ -1213,11 +1216,11 @@ impl ChatManager {
         let run = match proposal.kind {
             ProposalKind::Run => {
                 let wf = workflow.clone().filter(|w| w != "auto");
-                self.engine.create_run(project_id, &prompt, wf, model_override.filter(|m| !m.is_empty())).await?
+                self.engine.create_run(project_id, &prompt, wf, model_override.filter(|m| !m.is_empty()), uncommitted).await?
             }
             ProposalKind::FollowUp => {
                 let target = proposal.target_run_id.clone().ok_or_else(|| anyhow!("follow-up proposal has no target run"))?;
-                self.engine.follow_up(&target, &prompt).await?
+                self.engine.follow_up(&target, &prompt, None).await?
             }
         };
         let run_id = run.id.clone();

@@ -90,6 +90,24 @@ pub async fn commit_user_changes(dir: &Path, message: &str) -> Result<()> {
     Ok(())
 }
 
+/// Commit only `paths` (added, changed or deleted), with the user's own git identity; anything else
+/// uncommitted stays as it was. False when those paths had nothing to commit.
+pub async fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<bool> {
+    for p in paths {
+        // A path that is gone and was never committed has nothing to stage.
+        git(dir, &["add", "-A", "--", p], true).await?;
+    }
+    let mut diff = vec!["diff", "--cached", "--quiet", "--"];
+    diff.extend(paths.iter().map(String::as_str));
+    if git(dir, &diff, true).await?.code == 0 {
+        return Ok(false);
+    }
+    let mut commit = vec!["commit", "-q", "-m", message, "--"];
+    commit.extend(paths.iter().map(String::as_str));
+    git(dir, &commit, false).await?;
+    Ok(true)
+}
+
 /// Put the user's changes aside (including untracked files).
 pub async fn stash_user_changes(dir: &Path, message: &str) -> Result<()> {
     let mut args = vec!["stash", "push", "-u", "-q", "-m", message];
@@ -179,6 +197,19 @@ pub async fn commit_all(cwd: &Path, message: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Uncommitted changes in a run's worktree, as a binary patch against HEAD; the worktree is then reset
+/// to HEAD (tracked and untracked; ignored files stay). None when it was clean.
+pub async fn set_aside(cwd: &Path) -> Result<Option<String>> {
+    git(cwd, &["add", "-A"], false).await?;
+    let patch = git(cwd, &["diff", "--cached", "--binary", "HEAD"], false).await?.stdout;
+    let merging = git_dir(cwd).await?.join("MERGE_HEAD").exists();
+    if patch.trim().is_empty() && !merging {
+        return Ok(None);
+    }
+    git(cwd, &["reset", "-q", "--hard", "HEAD"], false).await?;
+    Ok(Some(patch))
+}
+
 pub async fn unmerged_files(cwd: &Path) -> Result<Vec<String>> {
     let s = out(cwd, &["diff", "--name-only", "--diff-filter=U"]).await?;
     Ok(s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
@@ -265,6 +296,37 @@ mod tests {
             vec![fs("a.txt", 2, 1, false), fs("img.bin", 0, 0, true), fs("dir/with space.txt", 0, 5, false)]
         );
         assert!(parse_numstat_z("").is_empty());
+    }
+
+    #[tokio::test]
+    async fn set_aside_saves_a_patch_and_resets_to_head() {
+        let repo = std::env::temp_dir().join(format!("crew-aside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"], false).await.unwrap();
+        git(&repo, &["config", "user.name", "T"], false).await.unwrap();
+        git(&repo, &["config", "user.email", "t@localhost"], false).await.unwrap();
+        fs::write(repo.join(".gitignore"), "ignored/\n").unwrap();
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."], false).await.unwrap();
+        git(&repo, &["commit", "-qm", "base"], false).await.unwrap();
+        assert_eq!(set_aside(&repo).await.unwrap(), None, "clean worktree");
+
+        fs::write(repo.join("a.txt"), "ONE\n").unwrap();
+        fs::write(repo.join("new.txt"), "half-done\n").unwrap();
+        fs::create_dir_all(repo.join("ignored")).unwrap();
+        fs::write(repo.join("ignored/keep"), "x").unwrap();
+        let patch = set_aside(&repo).await.unwrap().expect("a patch");
+        assert!(patch.contains("+ONE") && patch.contains("new.txt"), "{patch}");
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\n");
+        assert!(!repo.join("new.txt").exists());
+        assert!(repo.join("ignored/keep").exists(), "ignored files stay");
+        assert!(!is_dirty(&repo).await.unwrap());
+        // The patch applies back cleanly.
+        fs::write(repo.join("p.patch"), &patch).unwrap();
+        git(&repo, &["apply", "p.patch"], false).await.unwrap();
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "ONE\n");
+        let _ = fs::remove_dir_all(&repo);
     }
 
     #[tokio::test]

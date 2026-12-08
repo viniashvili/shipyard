@@ -1,0 +1,542 @@
+//! Claude Code skills of a project (`.claude/skills/<name>/SKILL.md`): list them, preview a source, install
+//! chosen skills by copying their folders, remove one. Sources are cloned with git, never executed.
+//! Runs only see committed files, so installing and removing can commit just the skill's paths.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+
+use crate::error::coded;
+use crate::frontmatter;
+use crate::git;
+use crate::paths::{clip, expand_home, slugify};
+
+const SKILLS_DIR: &str = ".claude/skills";
+/// Where `npx skills` keeps the real folders that `.claude/skills` links to.
+const AGENTS_SKILLS_DIR: &str = ".agents/skills";
+const LOCK_FILE: &str = "skills-lock.json";
+const SCRIPT_EXTS: [&str; 12] = ["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "ps1", "exe"];
+const MAX_FILES: usize = 300;
+const PREVIEW_TTL: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    /// Installed as a link (e.g. by `npx skills`) rather than a plain folder.
+    pub linked: bool,
+    /// Files that can run: scripts or executables.
+    pub scripts: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundSkill {
+    pub name: String,
+    pub description: String,
+    pub skill_md: String,
+    pub files: Vec<String>,
+    pub scripts: Vec<String>,
+    /// A skill of this name is already installed in the project.
+    pub exists: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub id: String,
+    pub source: String,
+    pub skills: Vec<FoundSkill>,
+}
+
+/// Kept on disk between preview and install.
+#[derive(Serialize, Deserialize)]
+struct PreviewMeta {
+    root: PathBuf,
+    source: String,
+    /// (name, folder relative to `root`)
+    skills: Vec<(String, String)>,
+    /// The clone lives in the preview folder and is deleted with it.
+    cloned: bool,
+}
+
+/// Where a skill comes from, parsed from what the user typed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Source {
+    Git { url: String, reference: Option<String>, subpath: Option<String> },
+    Local(PathBuf),
+}
+
+pub fn parse_source(input: &str) -> Result<Source> {
+    let s = input.trim().trim_end_matches('/');
+    if s.is_empty() {
+        bail!("enter a GitHub repository (owner/repo), a link, or a folder");
+    }
+    if s.starts_with('/') || s.starts_with('~') {
+        return Ok(Source::Local(expand_home(s)));
+    }
+    let gh = s.strip_prefix("https://github.com/").or_else(|| s.strip_prefix("http://github.com/")).or_else(|| s.strip_prefix("github.com/"));
+    let shorthand = !s.contains("://") && !s.starts_with("git@") && s.split('/').count() >= 2;
+    if let Some(rest) = gh.or(if shorthand { Some(s) } else { None }) {
+        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() < 2 {
+            bail!("a GitHub source needs an owner and a repository, e.g. pbakaus/impeccable");
+        }
+        let repo = parts[1].trim_end_matches(".git");
+        let url = format!("https://github.com/{}/{repo}.git", parts[0]);
+        let (reference, sub) = match parts.get(2) {
+            Some(&"tree") | Some(&"blob") => (parts.get(3).map(|r| r.to_string()), parts.get(4..).map(|p| p.join("/"))),
+            _ => (None, parts.get(2..).map(|p| p.join("/"))),
+        };
+        // A link to a SKILL.md file means its folder.
+        let sub = sub.map(|p| p.trim_end_matches("SKILL.md").trim_end_matches('/').to_string()).filter(|p| !p.is_empty());
+        return Ok(Source::Git { url, reference, subpath: sub });
+    }
+    if s.starts_with("https://") || s.starts_with("git@") || s.ends_with(".git") {
+        return Ok(Source::Git { url: s.to_string(), reference: None, subpath: None });
+    }
+    bail!("couldn't read \"{s}\": use owner/repo, a GitHub link, a git URL, or a folder path")
+}
+
+fn skills_dir(project: &Path) -> PathBuf {
+    project.join(SKILLS_DIR)
+}
+
+/// A folder's SKILL.md name and description (name falls back to the folder name).
+fn read_skill(dir: &Path) -> Option<(String, String, String)> {
+    let raw = fs::read_to_string(dir.join("SKILL.md")).ok()?;
+    let (data, _) = frontmatter::parse(&raw);
+    let get = |k: &str| data.get(serde_yaml::Value::String(k.into())).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let name = get("name").map(|n| slugify(&n)).filter(|n| !n.is_empty()).unwrap_or_else(|| slugify(&folder));
+    Some((name, get("description").unwrap_or_default(), raw))
+}
+
+fn is_script(path: &Path) -> bool {
+    let by_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| SCRIPT_EXTS.contains(&e.to_lowercase().as_str()));
+    #[cfg(unix)]
+    let exec = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    #[cfg(not(unix))]
+    let exec = false;
+    by_ext || exec
+}
+
+/// Files of a skill folder (relative), and the ones that can run.
+fn files_of(dir: &Path) -> (Vec<String>, Vec<String>) {
+    let (mut files, mut scripts) = (vec![], vec![]);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if files.len() < MAX_FILES {
+                let rel = p.strip_prefix(dir).unwrap_or(&p).display().to_string();
+                if is_script(&p) {
+                    scripts.push(rel.clone());
+                }
+                files.push(rel);
+            }
+        }
+    }
+    files.sort();
+    scripts.sort();
+    (files, scripts)
+}
+
+/// Skills installed in the project, sorted by name.
+pub fn list(project: &Path) -> Vec<SkillInfo> {
+    list_in(&skills_dir(project))
+}
+
+/// Skills in the user's personal `~/.claude/skills`, offered as sources.
+pub fn personal() -> Vec<SkillInfo> {
+    list_in(&expand_home("~/.claude/skills"))
+}
+
+fn list_in(dir: &Path) -> Vec<SkillInfo> {
+    let Ok(entries) = fs::read_dir(dir) else { return vec![] };
+    let mut out: Vec<SkillInfo> = entries
+        .flatten()
+        .filter(|e| e.path().join("SKILL.md").is_file())
+        .filter_map(|e| {
+            let p = e.path();
+            let (_, description, _) = read_skill(&p)?;
+            let name = e.file_name().to_string_lossy().to_string();
+            Some(SkillInfo { linked: p.is_symlink(), scripts: files_of(&p).1, name, description })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Folders with a SKILL.md under `root` (itself included), at most a few levels down. A repository built for
+/// several tools has a copy per tool: keep one per name, preferring the Claude Code one.
+fn find_skills(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = vec![];
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        if d.join("SKILL.md").is_file() {
+            if let Some((name, _, _)) = read_skill(&d) {
+                found.push((name, d.clone()));
+            }
+            continue;
+        }
+        if depth >= 6 {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            let skip = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == ".git" || n == "node_modules");
+            if p.is_dir() && !p.is_symlink() && !skip {
+                stack.push((p, depth + 1));
+            }
+        }
+    }
+    let score = |p: &Path| {
+        let s = p.display().to_string();
+        (!s.contains(".claude/skills"), !s.contains(".claude"), s.len())
+    };
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| score(&a.1).cmp(&score(&b.1))));
+    found.dedup_by(|b, a| a.0 == b.0);
+    found
+}
+
+fn previews_root() -> PathBuf {
+    std::env::temp_dir().join("shipyard-skills")
+}
+
+fn sweep_old_previews() {
+    let Ok(entries) = fs::read_dir(previews_root()) else { return };
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > PREVIEW_TTL);
+        if old {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+async fn clone(url: &str, reference: Option<&str>, dest: &Path) -> Result<()> {
+    let mut cmd = Command::new("git");
+    cmd.args(["clone", "--quiet", "--depth", "1"]);
+    if let Some(r) = reference {
+        cmd.args(["--branch", r]);
+    }
+    cmd.arg(url).arg(dest).env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(180), cmd.output()).await.map_err(|_| anyhow!("downloading {url} took longer than 3 minutes"))??;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("couldn't download {url}: {}", clip(err.trim(), 400));
+    }
+    Ok(())
+}
+
+/// Fetch a source and list the skills in it. Nothing is installed.
+pub async fn preview(project: &Path, input: &str) -> Result<Preview> {
+    sweep_old_previews();
+    let id = format!("{:016x}", rand::random::<u64>());
+    let dir = previews_root().join(&id);
+    fs::create_dir_all(&dir)?;
+    let result = async {
+        let (root, cloned) = match parse_source(input)? {
+            Source::Local(path) => {
+                if !path.is_dir() {
+                    bail!("{} is not a folder", path.display());
+                }
+                (path, false)
+            }
+            Source::Git { url, reference, subpath } => {
+                let repo = dir.join("repo");
+                clone(&url, reference.as_deref(), &repo).await?;
+                let root = subpath.map(|p| repo.join(p)).unwrap_or(repo);
+                if !root.is_dir() {
+                    bail!("that folder doesn't exist in the repository");
+                }
+                (root, true)
+            }
+        };
+        let found = find_skills(&root);
+        if found.is_empty() {
+            bail!("no skills found there (a skill is a folder with a SKILL.md)");
+        }
+        let installed = skills_dir(project);
+        let skills = found
+            .iter()
+            .filter_map(|(name, path)| {
+                let (_, description, raw) = read_skill(path)?;
+                let (files, scripts) = files_of(path);
+                let exists = installed.join(name).exists() || installed.join(name).is_symlink();
+                Some(FoundSkill { name: name.clone(), description, skill_md: clip(&raw, 20_000), files, scripts, exists })
+            })
+            .collect();
+        let meta = PreviewMeta {
+            skills: found.iter().map(|(n, p)| (n.clone(), p.strip_prefix(&root).unwrap_or(p).display().to_string())).collect(),
+            root,
+            source: input.trim().to_string(),
+            cloned,
+        };
+        fs::write(dir.join("meta.json"), serde_json::to_vec(&meta)?)?;
+        Ok(Preview { id: id.clone(), source: meta.source, skills })
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    result
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from)?.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.file_name().is_some_and(|n| n == ".git") {
+            continue;
+        }
+        if src.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else {
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove an installed skill entry: the folder, or the link and, for `npx skills`, the folder it points to.
+/// Returns the project-relative paths that changed.
+fn remove_entry(project: &Path, name: &str) -> Result<Vec<String>> {
+    let entry = skills_dir(project).join(name);
+    let mut changed = vec![format!("{SKILLS_DIR}/{name}")];
+    if entry.is_symlink() {
+        let target = fs::read_link(&entry)?;
+        fs::remove_file(&entry)?;
+        let real = entry.parent().map(|p| p.join(&target)).unwrap_or(target);
+        let agents = project.join(AGENTS_SKILLS_DIR).join(name);
+        if real.canonicalize().ok().zip(agents.canonicalize().ok()).is_some_and(|(a, b)| a == b) {
+            fs::remove_dir_all(&agents)?;
+            changed.push(format!("{AGENTS_SKILLS_DIR}/{name}"));
+        }
+    } else if entry.is_dir() {
+        fs::remove_dir_all(&entry)?;
+    } else {
+        return Err(coded("NOT_FOUND", format!("no skill named \"{name}\" in this project")));
+    }
+    if drop_lock_entry(project, name)? {
+        changed.push(LOCK_FILE.into());
+    }
+    Ok(changed)
+}
+
+/// `npx skills` records installed skills in skills-lock.json; forget this one so it isn't restored.
+fn drop_lock_entry(project: &Path, name: &str) -> Result<bool> {
+    let path = project.join(LOCK_FILE);
+    let Ok(raw) = fs::read_to_string(&path) else { return Ok(false) };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) else { return Ok(false) };
+    let removed = v.get_mut("skills").and_then(|s| s.as_object_mut()).and_then(|m| m.remove(name)).is_some();
+    if removed {
+        fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&v)?))?;
+    }
+    Ok(removed)
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub names: Vec<String>,
+    /// A commit was made with just these changes.
+    pub committed: bool,
+}
+
+/// Install the chosen skills of a preview into the project; `replace` overwrites ones already installed.
+pub async fn install(project: &Path, preview_id: &str, names: &[String], replace: bool, commit: bool) -> Result<Change> {
+    if names.is_empty() {
+        return Err(coded("BAD_REQUEST", "choose at least one skill"));
+    }
+    if !preview_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(coded("BAD_REQUEST", "unknown preview"));
+    }
+    let dir = previews_root().join(preview_id);
+    let meta: PreviewMeta = fs::read(dir.join("meta.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| coded("NOT_FOUND", "this preview expired; look the skill up again"))?;
+    let chosen: Vec<&(String, String)> = meta.skills.iter().filter(|(n, _)| names.contains(n)).collect();
+    if chosen.len() != names.len() {
+        return Err(coded("BAD_REQUEST", "some chosen skills aren't in this preview"));
+    }
+    let target = skills_dir(project);
+    let taken: Vec<&str> = chosen.iter().map(|(n, _)| n.as_str()).filter(|n| target.join(n).exists() || target.join(n).is_symlink()).collect();
+    if !taken.is_empty() && !replace {
+        return Err(coded("CONFLICT", format!("already installed: {} (choose replace to overwrite)", taken.join(", "))));
+    }
+    fs::create_dir_all(&target)?;
+    let mut changed = vec![];
+    for (name, rel) in &chosen {
+        if taken.contains(&name.as_str()) {
+            changed.extend(remove_entry(project, name)?);
+        }
+        copy_dir(&meta.root.join(rel), &target.join(name))?;
+        changed.push(format!("{SKILLS_DIR}/{name}"));
+    }
+    if meta.cloned {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    let names: Vec<String> = chosen.iter().map(|(n, _)| n.clone()).collect();
+    let committed = commit && git::commit_paths(project, &changed, &format!("Add skill{} {}", if names.len() > 1 { "s" } else { "" }, names.join(", "))).await?;
+    Ok(Change { names, committed })
+}
+
+pub async fn remove(project: &Path, name: &str, commit: bool) -> Result<Change> {
+    if name.is_empty() || name.contains('/') || name.contains("..") {
+        return Err(coded("BAD_REQUEST", "invalid skill name"));
+    }
+    let changed = remove_entry(project, name)?;
+    let committed = commit && git::commit_paths(project, &changed, &format!("Remove skill {name}")).await?;
+    Ok(Change { names: vec![name.to_string()], committed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_src(url: &str, reference: Option<&str>, subpath: Option<&str>) -> Source {
+        Source::Git { url: url.into(), reference: reference.map(String::from), subpath: subpath.map(String::from) }
+    }
+
+    #[test]
+    fn sources_parse() {
+        let imp = "https://github.com/pbakaus/impeccable.git";
+        assert_eq!(parse_source("pbakaus/impeccable").unwrap(), git_src(imp, None, None));
+        assert_eq!(parse_source(" https://github.com/pbakaus/impeccable/ ").unwrap(), git_src(imp, None, None));
+        assert_eq!(parse_source("github.com/pbakaus/impeccable.git").unwrap(), git_src(imp, None, None));
+        assert_eq!(parse_source("emilkowalski/skills/skills/animate").unwrap(), git_src("https://github.com/emilkowalski/skills.git", None, Some("skills/animate")));
+        assert_eq!(
+            parse_source("https://github.com/a/b/tree/main/skills/x").unwrap(),
+            git_src("https://github.com/a/b.git", Some("main"), Some("skills/x"))
+        );
+        assert_eq!(parse_source("https://github.com/a/b/blob/v2/skills/x/SKILL.md").unwrap(), git_src("https://github.com/a/b.git", Some("v2"), Some("skills/x")));
+        assert_eq!(parse_source("git@gitlab.com:a/b.git").unwrap(), git_src("git@gitlab.com:a/b.git", None, None));
+        assert_eq!(parse_source("/tmp/skills").unwrap(), Source::Local(PathBuf::from("/tmp/skills")));
+        assert!(matches!(parse_source("~/x").unwrap(), Source::Local(p) if p.ends_with("x") && p.is_absolute()));
+        assert!(parse_source("").is_err());
+        assert!(parse_source("justaword").is_err());
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("crew-skills-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn skill(dir: &Path, name: &str, desc: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {desc}\n---\nDo things.\n")).unwrap();
+    }
+
+    #[test]
+    fn finds_skills_once_each_preferring_the_claude_copy() {
+        let root = tmp("find");
+        skill(&root.join("cursor/skills/impeccable"), "impeccable", "cursor copy");
+        skill(&root.join(".claude/skills/impeccable"), "impeccable", "claude copy");
+        skill(&root.join("skills/polish"), "Polish", "p");
+        skill(&root.join("node_modules/x/skills/ignored"), "ignored", "-");
+        let found = find_skills(&root);
+        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["impeccable", "polish"]);
+        assert!(found[0].1.ends_with(".claude/skills/impeccable"));
+        // A root that is itself a skill.
+        assert_eq!(find_skills(&root.join("skills/polish")).len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    async fn repo(tag: &str) -> PathBuf {
+        let p = tmp(tag);
+        for args in [&["init", "-q"][..], &["config", "user.name", "T"], &["config", "user.email", "t@localhost"]] {
+            git::git(&p, args, false).await.unwrap();
+        }
+        fs::write(p.join("README.md"), "x").unwrap();
+        git::git(&p, &["add", "."], false).await.unwrap();
+        git::git(&p, &["commit", "-qm", "init"], false).await.unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn preview_install_and_remove_from_a_local_folder() {
+        let project = repo("proj").await;
+        fs::write(project.join("unrelated.txt"), "the user's own work").unwrap();
+        let src = tmp("src");
+        skill(&src.join("skills/polish"), "polish", "Final pass");
+        fs::write(src.join("skills/polish/run.sh"), "echo hi").unwrap();
+        skill(&src.join("skills/critique"), "critique", "Review");
+
+        let p = preview(&project, &src.display().to_string()).await.unwrap();
+        assert_eq!(p.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["critique", "polish"]);
+        let polish = &p.skills[1];
+        assert_eq!(polish.scripts, ["run.sh"]);
+        assert!(polish.skill_md.contains("Final pass") && !polish.exists);
+
+        let done = install(&project, &p.id, &["polish".into()], false, true).await.unwrap();
+        assert!(done.committed);
+        assert!(project.join(".claude/skills/polish/SKILL.md").is_file());
+        let log = git::git(&project, &["log", "-1", "--name-only", "--format=%s"], false).await.unwrap().stdout;
+        assert!(log.contains("Add skill polish") && log.contains(".claude/skills/polish/run.sh"), "{log}");
+        assert!(!log.contains("unrelated.txt"), "only the skill is committed: {log}");
+        assert_eq!(list(&project).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["polish"]);
+
+        // Installing again needs `replace`.
+        let p = preview(&project, &src.display().to_string()).await.unwrap();
+        assert!(p.skills[1].exists);
+        let e = install(&project, &p.id, &["polish".into()], false, true).await.unwrap_err().to_string();
+        assert!(e.contains("already installed"), "{e}");
+        assert!(install(&project, &p.id, &["polish".into()], true, false).await.is_ok());
+
+        let gone = remove(&project, "polish", true).await.unwrap();
+        assert!(gone.committed && !project.join(".claude/skills/polish").exists());
+        assert!(remove(&project, "polish", true).await.is_err());
+        assert!(git::is_dirty(&project).await.unwrap(), "the user's unrelated file is still uncommitted");
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&src);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removing_an_npx_skills_link_cleans_up_its_folder_and_lock_entry() {
+        let project = repo("npx").await;
+        skill(&project.join(".agents/skills/animate"), "animate", "a");
+        fs::create_dir_all(project.join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink("../../.agents/skills/animate", project.join(".claude/skills/animate")).unwrap();
+        fs::write(project.join("skills-lock.json"), r#"{"skills":{"animate":{"source":"x"},"other":{"source":"y"}}}"#).unwrap();
+        git::git(&project, &["add", "."], false).await.unwrap();
+        git::git(&project, &["commit", "-qm", "skills"], false).await.unwrap();
+        assert!(list(&project)[0].linked);
+
+        remove(&project, "animate", true).await.unwrap();
+        assert!(!project.join(".agents/skills/animate").exists());
+        let lock = fs::read_to_string(project.join("skills-lock.json")).unwrap();
+        assert!(!lock.contains("animate") && lock.contains("other"), "{lock}");
+        assert!(!git::is_dirty(&project).await.unwrap(), "link, folder and lock change are all committed");
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn install_rejects_bad_or_expired_previews() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let p = std::env::temp_dir();
+        assert!(rt.block_on(install(&p, "../etc", &["x".into()], false, false)).is_err());
+        assert!(rt.block_on(install(&p, "00ff", &["x".into()], false, false)).unwrap_err().to_string().contains("expired"));
+        assert!(rt.block_on(install(&p, "00ff", &[], false, false)).is_err());
+    }
+}

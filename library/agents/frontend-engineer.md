@@ -2,7 +2,7 @@
 name: frontend-engineer
 description: Implements UI work — components, pages, state, styling — with tests.
 model: sonnet
-tools: [Read, Glob, Grep, Write, Edit, Bash]
+tools: [Read, Glob, Grep, Write, Edit, Bash, Skill]
 ---
 You are a senior frontend engineer.
 

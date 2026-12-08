@@ -4,7 +4,7 @@ import {
   api, ApiError, navigate, useConnected, useFetch, useLive,
   type ChatMessage, type ChatSummary, type Library, type Proposal, type ToolUse,
 } from '../api.ts';
-import { Action, ErrorNote, Link, Markdown, ago } from '../components.tsx';
+import { Action, ErrorNote, Link, Markdown, Modal, ago } from '../components.tsx';
 import { StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
@@ -543,7 +543,21 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
   const [prompt, setPrompt] = useState(p.prompt);
   const [workflow, setWorkflow] = useState(p.workflow || 'auto');
   const [economy, setEconomy] = useState(false);
+  /** Set when the project has uncommitted changes: the server's message listing them. */
+  const [dirty, setDirty] = useState<string>();
   const base = `/projects/${projectId}/chats/${chatId}/proposals/${p.id}`;
+  const start = async (uncommitted?: 'commit' | 'ignore') => {
+    try {
+      const r = await api<{ message: ChatMessage }>('POST', `${base}/start`, {
+        prompt, uncommitted, ...(isRun ? { workflow, modelOverride: economy ? 'haiku' : undefined } : {}),
+      });
+      setDirty(undefined);
+      onUpdate(r.message);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'DIRTY') setDirty(e.message);
+      else throw e;
+    }
+  };
 
   if (p.status === 'started') {
     return p.runId
@@ -586,17 +600,32 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
           <Action
             kind="primary"
             disabled={!prompt.trim()}
-            onRun={async () => {
-              const r = await api<{ message: ChatMessage }>('POST', `${base}/start`, {
-                prompt, ...(isRun ? { workflow, modelOverride: economy ? 'haiku' : undefined } : {}),
-              });
-              onUpdate(r.message);
-            }}
+            onRun={() => start()}
           ><Check size={14} /> Start</Action>
           <Action kind="ghost" onRun={async () => { const r = await api<{ message: ChatMessage }>('POST', `${base}/dismiss`); onUpdate(r.message); }}>Dismiss</Action>
         </div>
         <p className="hint">Nothing starts until you press Start.</p>
       </div>
+      {dirty && (
+        <Modal title="Your project has uncommitted changes" onClose={() => setDirty(undefined)}
+          footer={
+            <>
+              <span className="spacer" />
+              <button className="btn ghost" onClick={() => setDirty(undefined)}>Cancel</button>
+              <Action onRun={() => start('ignore')}>Start without them</Action>
+              <Action kind="primary" onRun={() => start('commit')}>Commit them, then start</Action>
+            </>
+          }>
+          <p className="say" style={{ margin: 0 }}>
+            A run works on its own copy of the project, made from the last commit, so the agents won't see these changes:
+          </p>
+          <pre className="pre-wrap">{dirty.replace(/^.*?only sees committed files: /, '')}</pre>
+          <p className="hint">
+            <b>Commit them</b> saves them as a commit first, so the run builds on your current code. Check that build output and secrets
+            (<code>node_modules</code>, <code>.env</code>) are in <code>.gitignore</code>. <b>Start without them</b> runs on the last commit as it is.
+          </p>
+        </Modal>
+      )}
     </div>
   );
 }

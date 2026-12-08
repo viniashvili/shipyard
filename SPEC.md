@@ -151,6 +151,19 @@ review. It must work for **any** project on disk, not one hard-wired repo.
   when a follow-up adds commits.
 - F1.4 The run page shows each follow-up as a user bubble followed by its stages, plus a message box.
 - F1.5 Runs without follow-ups load and display unchanged.
+- F1.6 A follow-up on a run with unfinished stages is first read by the router (the pilot): unfinished stages
+  resume by default with the message as a note to them, stages the user asks to skip are skipped (unless a later
+  stage needs their output), and the follow-up's own stages run only when it asks for new work. The decision is
+  stored on the follow-up (`route`) and shown under its bubble.
+- F1.7 `POST /api/runs/{id}/skip {stageId}` skips one unfinished stage of a stopped run and resumes.
+- F1.10 Follow-ups have a size: `small` (spec → plan if large → build by the run's main builder → verify) or `full`
+  (the run's workflow again with `follow-up-N-` stage ids; criteria are appended; stages triage skipped stay skipped;
+  required artifacts must be rewritten). `POST /api/runs/{id}/follow-up {message, size?}`; without `size` the router
+  decides (full when unsure). Stages are added when the follow-up is routed; follow-ups from before routing keep theirs.
+- F1.8 Before a stopped run continues, uncommitted changes in its worktree (a stopped agent's half-done edits)
+  are saved to `artifacts/leftovers/<stage>-<time>.patch` and the worktree is reset to its last commit.
+- F1.9 `POST /api/runs` and proposal start refuse with `DIRTY` when the project has uncommitted changes, unless
+  `uncommitted` is `commit` (commit them first) or `ignore` (start from the last commit without them).
 
 ### A1 Live agents panel
 - A1.1 Sidebar item "Agents" lists every running agent invocation across projects: role icon, model,

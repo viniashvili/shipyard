@@ -343,6 +343,42 @@ pub struct FollowUp {
     pub large: Option<bool>,
     #[serde(default)]
     pub stage_ids: Vec<String>,
+    /// How the follow-up was read: stages resumed or skipped, new work or not, its size. Unset until decided
+    /// at the start of execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<FollowUpRoute>,
+    /// The size the user chose when sending it. None = auto (the router decides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_size: Option<FollowUpSize>,
+    /// Agent for a small follow-up's build step and fixes: the one that built most of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<String>,
+}
+
+/// Small: spec → build by one engineer → verify. Full: the run's whole workflow again, for this message.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FollowUpSize {
+    Small,
+    Full,
+}
+
+/// How a follow-up on a stopped run continues: unfinished stages run again unless listed in
+/// `skipped`; the follow-up's own spec/build/verify stages only run when `new_work`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUpRoute {
+    /// Unfinished stages that run again, with the follow-up message as a note from the user.
+    #[serde(default)]
+    pub resumed: Vec<String>,
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    pub new_work: bool,
+    /// Size of the new work. None on follow-ups from before sizes existed (they ran small).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<FollowUpSize>,
+    #[serde(default)]
+    pub reasoning: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

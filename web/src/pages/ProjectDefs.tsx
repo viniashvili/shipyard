@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Library as LibraryIcon, Plus, Trash2, Workflow } from 'lucide-react';
+import { ArrowLeft, FileCode2, Library as LibraryIcon, Pencil, Plus, Trash2, Workflow } from 'lucide-react';
 import { api, setEnabled, useFetch, type AgentDef, type DefKind, type Library, type WorkflowDef } from '../api.ts';
 import { Action, Badge, DryDock, ErrorNote, Modal, toast } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
@@ -7,13 +7,16 @@ import { useUi } from '../ui.tsx';
 import { modelLabel } from '../models.ts';
 import { navigate } from '../api.ts';
 import { AgentForm, WarnIcon, WorkflowForm, workflowAgents } from './Library.tsx';
-import { EditWithAiButton } from './EditWithAi.tsx';
+import { EditDialog } from './EditDialog.tsx';
 import { LibraryPickerDialog } from './LibraryPicker.tsx';
 import { GenerateStart } from './GenerateStart.tsx';
+import { ClampedText, StageTrack } from './StageTrack.tsx';
 import type { GenerateResult } from '../types.ts';
 
 type Def = AgentDef | WorkflowDef;
-type Mode = { t: 'view' } | { t: 'new'; phase: 'start' | 'form'; generated?: GenerateResult } | { t: 'edit' } | { t: 'customize' };
+
+const SOURCE_LABEL: Record<string, string> = { project: 'Project', global: 'Your library', builtin: 'Built-in' };
+type Mode = { t: 'view' } | { t: 'new'; phase: 'start' | 'form'; generated?: GenerateResult };
 
 /** A project's enabled agents or workflows: empty state, list + detail, add from library, create, remove with undo. */
 export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: string }) {
@@ -21,6 +24,9 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
   const ui = useUi();
   const lib = useFetch<Library>(`/library?project=${projectId}`, [kind]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [yaml, setYaml] = useState<WorkflowDef>();
+  /** The definition open in the edit dialog; `customize` for a library one (saving makes a project copy). */
+  const [editing, setEditing] = useState<{ def: Def; customize: boolean }>();
   const [mode, setMode] = useState<Mode>({ t: 'view' });
   const [picker, setPicker] = useState(false);
   const [removing, setRemoving] = useState<Def>();
@@ -131,7 +137,7 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
       <button className="btn ghost small back-btn" onClick={() => select(null)}><ArrowLeft size={13} /> Back to list</button>
     );
     let detail;
-    if (mode.t === 'new' || ((mode.t === 'edit' || mode.t === 'customize') && current)) {
+    if (mode.t === 'new') {
       const cancel = () => { setMode({ t: 'view' }); if (mode.t === 'new') setSelected(wide() ? items[0]?.name ?? null : null); };
       const props = {
         projectId, onCancel: cancel, onDirty: (d: boolean) => { dirty.current = d; },
@@ -141,34 +147,43 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
         <GenerateStart key="gen-start" kind={noun} projectId={projectId} onCancel={cancel}
           onGenerated={(g) => setMode({ t: 'new', phase: 'form', generated: g })} onManual={() => setMode({ t: 'new', phase: 'form' })} />
       ) : kind === 'agents' ? (
-        <AgentForm key={`${mode.t}-${selected}-${mode.t === 'new' ? mode.phase : ''}`} generated={gen?.kind === 'agent' ? gen.agent : undefined} {...props} existingNames={existing} agent={mode.t === 'edit' ? current as AgentDef : undefined}
-          prefill={mode.t === 'customize' ? current as AgentDef : undefined} customize={mode.t === 'customize'}
-          onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} onAiApplied={aiApplied} />
+        <AgentForm key={`new-${mode.phase}`} generated={gen?.kind === 'agent' ? gen.agent : undefined} {...props} existingNames={existing}
+          onSaved={(n) => formDone(n, 'Created')} />
       ) : (
-        <WorkflowForm key={`${mode.t}-${selected}-${mode.t === 'new' ? mode.phase : ''}`} generated={gen?.kind === 'workflow' ? gen : undefined} {...props} existingNames={existing} agentNames={agentNames} onAddAgent={addAgent}
-          workflow={mode.t === 'edit' ? current as WorkflowDef : undefined} prefill={mode.t === 'customize' ? current as WorkflowDef : undefined}
-          customize={mode.t === 'customize'} onSaved={(n) => formDone(n, mode.t === 'new' ? 'Created' : 'Saved')} onAiApplied={aiApplied} />
+        <WorkflowForm key={`new-${mode.phase}`} generated={gen?.kind === 'workflow' ? gen : undefined} {...props} existingNames={existing} agentNames={agentNames} onAddAgent={addAgent}
+          onSaved={(n) => formDone(n, 'Created')} />
       );
     } else if (current) {
       const missing = kind === 'workflows' ? missingFor(current as WorkflowDef) : [];
       detail = (
-        <div className="stack">
-          <div className="row wrap">
-            {kind === 'agents' ? <AgentIcon name={current.name} /> : <Workflow size={16} />}
-            <h2>{current.name}</h2><Badge value={current.source} />
+        <div className="def-view">
+          <div className="def-head">
+            {kind === 'agents' ? <AgentIcon name={current.name} size="lg" /> : <span className="def-glyph"><Workflow size={16} /></span>}
+            <div className="def-title">
+              <h2>{current.name}</h2>
+              <div className="def-meta">
+                <span className={`def-source ${current.source}`}>{SOURCE_LABEL[current.source] ?? current.source}</span>
+                {kind === 'workflows' && <><span className="sep" aria-hidden />{(current as WorkflowDef).stages.length} stages</>}
+                {kind === 'agents' && (current as AgentDef).model && <><span className="sep" aria-hidden />{modelLabel((current as AgentDef).model)}</>}
+              </div>
+            </div>
             <span className="spacer" />
-            <EditWithAiButton key={`${current.name}-${current.source}`} kind={noun} current={current} projectId={projectId} onApplied={aiApplied} />
-            {current.source === 'project'
-              ? <>
-                  <button className="btn small" onClick={() => setMode({ t: 'edit' })}>Edit</button>
-                  <button className="btn danger small" onClick={() => setDeleting(current)}><Trash2 size={13} /> Delete from project</button>
-                </>
-              : <>
-                  <button className="btn small" onClick={() => setMode({ t: 'customize' })}>Customize</button>
-                  <button className="btn danger small" onClick={() => { setRemoveError(undefined); setRemoving(current); }}>Remove</button>
-                </>}
+            <div className="toolbar" role="toolbar" aria-label={`${current.name} actions`}>
+              {kind === 'workflows' && (
+                <button className="tool-btn icon" data-tip="View YAML" aria-label={`View the YAML of ${current.name}`} onClick={() => setYaml(current as WorkflowDef)}><FileCode2 size={14} /></button>
+              )}
+              {current.source === 'project'
+                ? <>
+                    <button className="tool-btn icon" data-tip="Edit" aria-label={`Edit ${current.name}`} onClick={() => setEditing({ def: current, customize: false })}><Pencil size={14} /></button>
+                    <button className="tool-btn icon danger" data-tip="Delete from project" aria-label={`Delete ${current.name} from this project`} onClick={() => setDeleting(current)}><Trash2 size={14} /></button>
+                  </>
+                : <>
+                    <button className="tool-btn icon" data-tip="Customize for this project" aria-label={`Customize ${current.name} for this project`} onClick={() => setEditing({ def: current, customize: true })}><Pencil size={14} /></button>
+                    <button className="tool-btn icon danger" data-tip="Remove from project" aria-label={`Remove ${current.name} from this project`} onClick={() => { setRemoveError(undefined); setRemoving(current); }}><Trash2 size={14} /></button>
+                  </>}
+            </div>
           </div>
-          {current.description && <p>{current.description}</p>}
+          <ClampedText key={current.name} text={current.description} empty="No description." />
           {missing.map((a) => (
             <div key={a} className="note warn row wrap">
               <span>This workflow needs agent “{a}”, which isn't added to this project. Runs using it will fail.</span>
@@ -217,6 +232,25 @@ export function ProjectDefs({ kind, projectId }: { kind: DefKind; projectId: str
     <div className="stack">
       {header}
       {body}
+      {editing && (
+        <EditDialog
+          kind={noun}
+          current={editing.def}
+          customize={editing.customize}
+          projectId={projectId}
+          existingNames={items.map((i) => i.name)}
+          agentNames={agentNames}
+          onAddAgent={addAgent}
+          onSaved={(n) => { setEditing(undefined); formDone(n, editing.customize ? 'Customized' : 'Saved'); }}
+          onAiApplied={(n) => { setEditing(undefined); aiApplied(n); }}
+          onClose={() => setEditing(undefined)}
+        />
+      )}
+      {yaml && (
+        <Modal title={<>{yaml.name} <span className="muted">· YAML</span></>} wide onClose={() => setYaml(undefined)}>
+          <pre className="code-block yaml-view">{yaml.raw}</pre>
+        </Modal>
+      )}
       {picker && (
         <LibraryPickerDialog
           kind={kind}
@@ -290,10 +324,10 @@ function AgentSummary({ agent }: { agent: AgentDef }) {
         <span>Model: {modelLabel(agent.model) || 'default'}</span>
         {agent.effort && <span>· Effort: {agent.effort}</span>}
       </div>
-      <div className="chips" aria-label="Tools">
+      <div className="chips def-tools" aria-label="Tools">
         {agent.tools.length ? agent.tools.map((t) => <span key={t} className="chip on" style={{ cursor: 'default' }}>{t}</span>) : <span className="hint">No tools</span>}
       </div>
-      <pre className="code-block" style={{ whiteSpace: 'pre-wrap', maxHeight: 420, overflow: 'auto' }}>{agent.prompt}</pre>
+      <pre className="code-block def-prompt">{agent.prompt}</pre>
     </>
   );
 }
@@ -301,15 +335,7 @@ function AgentSummary({ agent }: { agent: AgentDef }) {
 function WorkflowSummary({ workflow }: { workflow: WorkflowDef }) {
   return (
     <>
-      <div className="pipeline" aria-label="Pipeline">
-        {workflow.stages.map((s) => (
-          <div key={s.id} className={`stage-chip ${s.optional ? 'optional' : ''}`}>
-            <b>{s.id}</b>
-            <small>{s.type === 'fanout' ? `parallel tasks ×${s.maxParallel ?? 3}` : s.agent}{s.type === 'verify' ? ` ↺ ${s.fixAgent ?? 'engineer'}` : ''}</small>
-          </div>
-        ))}
-      </div>
-      <details className="hint"><summary>Definition</summary><pre className="code-block">{workflow.raw}</pre></details>
+      <StageTrack stages={workflow.stages} label="Pipeline" />
     </>
   );
 }

@@ -202,7 +202,16 @@ export interface FollowUp {
   /** Set by the follow-up spec stage. */
   large?: boolean;
   stageIds: string[];
+  /** How it was read: unfinished stages resumed or skipped, whether it asked for new work, and its size. */
+  route?: { resumed: string[]; skipped: string[]; newWork: boolean; size?: FollowUpSize; reasoning: string };
+  /** The size chosen when sending it; absent = auto. */
+  requestedSize?: FollowUpSize;
+  /** Agent for a small follow-up's build. */
+  builder?: string;
 }
+
+/** small: spec → build → verify by one engineer. full: the run's whole workflow again. */
+export type FollowUpSize = 'small' | 'full';
 
 export interface Run {
   id: string;

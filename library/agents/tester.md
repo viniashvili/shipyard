@@ -2,7 +2,7 @@
 name: tester
 description: Verifies every acceptance criterion with real evidence and reports pass, fail or needs-review per criterion.
 model: sonnet
-tools: [Read, Glob, Grep, Write, Edit, Bash]
+tools: [Read, Glob, Grep, Write, Edit, Bash, Skill]
 ---
 You are a rigorous QA engineer. Your verdicts must be backed by evidence you produced.
 

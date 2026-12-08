@@ -54,6 +54,10 @@ enum Cmd {
         /// Run every agent on this model
         #[arg(long)]
         model: Option<String>,
+        /// If the project has uncommitted changes: commit them first (commit) or start without them (ignore).
+        /// Asks when not given.
+        #[arg(long, value_parser = ["commit", "ignore"])]
+        uncommitted: Option<String>,
     },
     /// Recent runs for the current project
     Status,
@@ -258,12 +262,26 @@ fn main() -> Result<()> {
             println!("Project-only agents/workflows go in .orchestrator/agents and .orchestrator/workflows.");
             Ok(())
         }
-        Cmd::Run { request, workflow, economy, model } => {
+        Cmd::Run { request, workflow, economy, model, uncommitted } => {
             let prompt = request.join(" ");
             start(true)?;
             let project = current_project()?;
             let model = model.or_else(|| economy.then(|| "haiku".to_string()));
-            let run = api("POST", "/runs", Some(json!({ "projectId": project["id"], "prompt": prompt, "workflow": workflow, "modelOverride": model })))?;
+            let body = |uncommitted: Option<&str>| Some(json!({ "projectId": project["id"], "prompt": prompt, "workflow": workflow, "modelOverride": model, "uncommitted": uncommitted }));
+            let run = match api("POST", "/runs", body(uncommitted.as_deref())) {
+                Err(e) if e.to_string().starts_with("DIRTY:") => {
+                    println!("{}", e.to_string().trim_start_matches("DIRTY:"));
+                    let choice = if confirm("Commit them before starting, so the run includes them?", false) {
+                        "commit"
+                    } else if confirm("Start from the last commit without them?", false) {
+                        "ignore"
+                    } else {
+                        return Ok(());
+                    };
+                    api("POST", "/runs", body(Some(choice)))?
+                }
+                other => other?,
+            };
             println!("Started run {} ({}) on branch {}", run["id"].as_str().unwrap_or_default(), run["requestedWorkflow"].as_str().unwrap_or_default(), run["branch"].as_str().unwrap_or_default());
             println!("Watch it: {}/runs/{}", base(), run["id"].as_str().unwrap_or_default());
             Ok(())

@@ -3,8 +3,8 @@ import { Loader2, Sparkles } from 'lucide-react';
 import { api, ApiError, type AgentDef, type WorkflowDef } from '../api.ts';
 import type { GenerateResult, GeneratedAgent, ReviseRequest } from '../types.ts';
 import { Modal } from '../components.tsx';
+import { StageTrack } from './StageTrack.tsx';
 import { diffLines, diffList, type DiffLine } from '../diff.ts';
-import { MODELS, modelField, saveModel, storedModel, type GenChoice } from '../generateModel.ts';
 import { useUi } from '../ui.tsx';
 import { modelLabel, settingsChatModel } from '../models.ts';
 
@@ -17,13 +17,17 @@ type Current = AgentDef | WorkflowDef;
 type Result = Extract<GenerateResult, { kind: 'agent' }> | Extract<GenerateResult, { kind: 'workflow' }>;
 
 /** "Edit with AI" button plus its modal. */
-export function EditWithAiButton({ kind, current, projectId, dirty, onApplied }: {
+export function EditWithAiButton({ kind, current, projectId, dirty, onApplied, variant = 'button' }: {
   kind: Kind; current: Current; projectId?: string; dirty?: boolean; onApplied: (name: string) => void;
+  /** `tool`: styled for a `.toolbar`. */
+  variant?: 'button' | 'tool';
 }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="btn small" onClick={() => setOpen(true)}><Sparkles size={13} aria-hidden /> Edit with AI</button>
+      {variant === 'tool'
+        ? <button type="button" className="tool-btn" onClick={() => setOpen(true)}><Sparkles size={14} className="ai" aria-hidden /> Edit with AI</button>
+        : <button type="button" className="btn small" onClick={() => setOpen(true)}><Sparkles size={13} aria-hidden /> Edit with AI</button>}
       {open && (
         <EditWithAi kind={kind} current={current} projectId={projectId} dirty={dirty}
           onClose={() => setOpen(false)} onApplied={(n) => { setOpen(false); onApplied(n); }} />
@@ -45,14 +49,15 @@ function savesHint(current: Current, projectId: string | undefined): string {
     : 'Applying replaces the global definition.';
 }
 
-export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied }: {
+export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied, embedded }: {
   kind: Kind; current: Current; projectId?: string; dirty?: boolean; onClose: () => void; onApplied: (name: string) => void;
+  /** Rendered inside another dialog: no Modal of its own, and its buttons sit at the end of the content. */
+  embedded?: boolean;
 }) {
   const id = useId();
   const name = current.name;
   const [phase, setPhase] = useState<'prompt' | 'preview'>('prompt');
   const [text, setText] = useState('');
-  const [model, setModel] = useState<GenChoice>(storedModel);
   const settings = useUi()?.settings;
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState('');
@@ -76,7 +81,7 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
     setStatus('loading');
     setError('');
     try {
-      const body: ReviseRequest = { kind, name, instruction, projectId, ...modelField(model) };
+      const body: ReviseRequest = { kind, name, instruction, projectId };
       const r = await api<GenerateResult>('POST', '/library/revise', body, ctl.signal);
       if (ctl.signal.aborted) return;
       setResult(r as Result);
@@ -138,10 +143,10 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
     </>
   ) : undefined;
 
-  return (
-    <Modal wide title={`Edit ${name} with AI`} onClose={close} footer={footer}>
+  const content = (
+    <>
       {phase === 'prompt' || !result ? (
-        <section className="gen-box" aria-busy={loading}>
+        <section className={`gen-box${embedded ? ' plain' : ''}`} aria-busy={loading}>
           <label htmlFor={`${id}-text`}>What should change?</label>
           <textarea id={`${id}-text`} ref={area} rows={4} autoFocus value={text} readOnly={loading}
             placeholder={kind === 'agent' ? 'Make this agent stricter about tests' : 'Add a review stage before the final build'}
@@ -151,14 +156,9 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
           {trimmed.length > 3500 && (
             <small className={tooLong ? 'field-error' : 'hint'}>{trimmed.length} / {MAX_INSTRUCTION}</small>
           )}
-          <p className="hint">The AI sees the current definition and proposes a full replacement. Nothing is saved until you apply it.</p>
+          <p className="hint">The AI ({modelLabel(settingsChatModel(settings ?? {}))}, your Chat model in Settings) sees the current definition and proposes a full replacement. Nothing is saved until you apply it.</p>
           {dirty && <p className="note warn">AI edits the saved version. Unsaved changes in the form are not included.</p>}
           <div className="row">
-            <select aria-label="Model" title="Uses your Chat model setting" value={model} disabled={loading}
-              onChange={(e) => { const m = e.target.value as GenChoice; setModel(m); saveModel(m); }}>
-              <option value="default">{`Default (${modelLabel(settingsChatModel(settings ?? {}))})`}</option>
-              {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
             <button type="button" className="btn light" disabled={!canGenerate} onClick={generate}>
               {loading ? <><Loader2 size={14} className="spin" aria-hidden /> Generating…</> : <><Sparkles size={14} aria-hidden /> Generate</>}
             </button>
@@ -197,8 +197,10 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
           {applyError && <div className="note bad" role="alert">{applyError}</div>}
         </div>
       )}
-    </Modal>
+    </>
   );
+  if (embedded) return <>{content}{footer && <div className="form-foot">{footer}</div>}</>;
+  return <Modal wide title={`Edit ${name} with AI`} onClose={close} footer={footer}>{content}</Modal>;
 }
 
 function agentFieldsChanged(a: AgentDef, b: GeneratedAgent) {
@@ -302,15 +304,7 @@ function WorkflowDiff({ before, after }: { before: WorkflowDef; after: Extract<R
     <div className="diff-fields">
       <section className="diff-field">
         <h4>Proposed stages</h4>
-        <div className="pipeline" aria-label="Proposed pipeline">
-          {stages.map((s) => (
-            <div key={s.id} className={`stage-chip ${s.optional ? 'optional' : ''}`}>
-              <b>{s.id}</b>
-              <small>{s.type === 'fanout' ? `parallel tasks ×${s.maxParallel ?? 3}` : s.agent}{s.type === 'verify' ? ` ↺ ${s.fixAgent ?? 'engineer'}` : ''}</small>
-              {tag(s) && <span className="chip-flags"><i>{tag(s) === 'new' ? '+ new' : '~ changed'}</i></span>}
-            </div>
-          ))}
-        </div>
+        <StageTrack stages={stages} label="Proposed pipeline" note={(s) => tag(s) || undefined} />
       </section>
       <section className="diff-field">
         <h4>Definition</h4>

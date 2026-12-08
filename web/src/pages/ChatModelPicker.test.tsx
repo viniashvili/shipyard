@@ -58,10 +58,11 @@ describe('chat composer', () => {
   });
 });
 
-describe('generate default model', () => {
-  it('omits model from the request when Default is selected', async () => {
+describe('generate model', () => {
+  it('has no model picker: it names the Chat model and sends no model', async () => {
     render(<UiContext.Provider value={ui}><GenerateStart kind="agent" projectId="p" onGenerated={() => {}} onManual={() => {}} onCancel={() => {}} /></UiContext.Provider>);
-    expect(screen.getByRole('option', { name: 'Default (Haiku 4.5)' })).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Model' })).toBeNull();
+    expect(screen.getByText(/Uses Haiku 4\.5, your Chat model in Settings/)).toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a reviewer' } });
     fireEvent.click(screen.getByRole('button', { name: /Generate/ }));
     await waitFor(() => expect(calls.some((c) => c.key === 'POST /api/library/generate')).toBe(true));
