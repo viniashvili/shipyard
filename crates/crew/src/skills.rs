@@ -222,7 +222,15 @@ fn find_skills(root: &Path) -> Vec<(String, PathBuf)> {
 /// init step, or about project context files it reads. A hint for the UI only; "Set up" works on any skill.
 pub fn has_setup(skill_md: &str) -> bool {
     let t = skill_md.to_lowercase();
-    ["set up", "setup", " init", "/init", "initiali", "onboard", "product.md", "design.md", "context file", "config file"].iter().any(|k| t.contains(k))
+    // Strong signals only: words like "initial" or "setup" alone show up in skills that need nothing.
+    let phrases = ["product.md", "design.md", "brand.md", "context file", "once per project", "before first use", "first-time setup", "setup step", "run init"];
+    // A setup command such as `/impeccable init` or `/foo setup`.
+    let command = t.split(['/', '`']).skip(1).any(|rest| {
+        let mut words = rest.split_whitespace();
+        words.next().is_some_and(|w| w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            && words.next().is_some_and(|w| matches!(w.trim_matches(|c: char| !c.is_ascii_alphanumeric()), "init" | "setup"))
+    });
+    phrases.iter().any(|k| t.contains(k)) || command
 }
 
 /// The project paths of an installed skill: its `.claude/skills` entry and, for an `npx skills` link, the folder it points to.
@@ -590,7 +598,10 @@ mod tests {
     #[test]
     fn setup_hint_and_request() {
         assert!(has_setup("Run /impeccable init once per project; it writes PRODUCT.md"));
+        assert!(has_setup("Start with `/acme init` in a new repo."));
+        assert!(has_setup("Before first use, create BRAND.md."));
         assert!(!has_setup("Animate things with springs."));
+        assert!(!has_setup("Set the initial value; Init the spring setup with stiffness 300. Onboarding flows animate in."), "animation wording isn't setup");
         let r = setup_request("impeccable");
         assert!(r.contains(".claude/skills/impeccable") && r.contains("Open questions") && r.contains("setup.md"));
     }
