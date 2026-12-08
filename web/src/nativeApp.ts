@@ -2,7 +2,8 @@
 // Everything here is a no-op in a normal browser (`shipyard serve`).
 
 export function isTauri(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  // The app loads the UI from its embedded server, so Tauri's IPC globals are absent; its init script sets `window.orch`.
+  return typeof window !== 'undefined' && (!!window.orch?.desktop || '__TAURI_INTERNALS__' in window);
 }
 
 const isDev = (): boolean => !!import.meta.env.DEV;
@@ -120,7 +121,7 @@ export function installNativeApp(onMenu: MenuHandler, opts: { tauri?: boolean; d
     const url = externalHref(e.target);
     if (!url) return;
     e.preventDefault();
-    window.open(url, '_blank');
+    void fetch('/api/open-external', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
   });
   return () => off.forEach((f) => f());
 }

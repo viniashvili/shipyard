@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { decideContextMenu, externalHref, installNativeApp, isBlockedShortcut } from './nativeApp.ts';
+import { decideContextMenu, externalHref, installNativeApp, isBlockedShortcut, isTauri } from './nativeApp.ts';
 
 const prod = { tauri: true, dev: false };
 const key = (key: string, o: Partial<KeyboardEventInit> = {}) => ({ key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...o });
@@ -74,6 +74,14 @@ describe('externalHref', () => {
   });
 });
 
+describe('isTauri', () => {
+  it('detects the desktop app by the window.orch marker its init script sets', () => {
+    expect(isTauri()).toBe(false);
+    window.orch = { desktop: true, pickFolder: async () => null };
+    try { expect(isTauri()).toBe(true); } finally { delete window.orch; }
+  });
+});
+
 describe('installNativeApp', () => {
   it('does nothing outside Tauri', () => {
     document.body.innerHTML = '<button id="b"></button><a id="a" href="https://example.com"></a>';
@@ -95,7 +103,7 @@ describe('installNativeApp', () => {
   it('prevents contextmenu on chrome, wheel zoom, keys and external clicks in Tauri', () => {
     document.body.innerHTML = '<button id="b"></button><a id="a" href="https://example.com/"></a>';
     const onMenu = vi.fn();
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const open = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
     const dispose = installNativeApp(onMenu, prod);
     expect(document.documentElement.classList.contains('native-app')).toBe(true);
     const ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
@@ -111,7 +119,7 @@ describe('installNativeApp', () => {
     const click = new MouseEvent('click', { bubbles: true, cancelable: true });
     document.getElementById('a')!.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
-    expect(open).toHaveBeenCalledWith('https://example.com/', '_blank');
+    expect(open).toHaveBeenCalledWith('/api/open-external', expect.objectContaining({ body: JSON.stringify({ url: 'https://example.com/' }) }));
     dispose(); open.mockRestore();
     expect(document.documentElement.classList.contains('native-app')).toBe(false);
   });
