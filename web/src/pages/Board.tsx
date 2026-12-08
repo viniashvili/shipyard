@@ -1,9 +1,9 @@
 import { resolved } from '../types.ts';
-import { useEffect, useState } from 'react';
-import { Folder, GitBranch, LayoutGrid, Users } from 'lucide-react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { LayoutGrid } from 'lucide-react';
 import { navigate, type Run } from '../api.ts';
 import { DryDock, ago } from '../components.tsx';
-import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
+import { StatusIcon, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { NewChatButton, Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
@@ -66,9 +66,8 @@ export function Kanban({ runs, showProject }: { runs: Run[]; showProject?: boole
     <div className="board">
       {COLUMNS.map((c) => (
         <section key={c.id} className="board-col">
-          <div className="col-head" style={{ color: c.color }}>
-            <span className="sq" style={{ background: c.color }} />
-            {c.label}
+          <div className="col-head" style={{ '--col': c.color } as CSSProperties}>
+            <span>{c.label}</span>
             <span className="count">{grouped[c.id].length}</span>
           </div>
           <div className="col-body">
@@ -96,33 +95,40 @@ function footerText(run: Run): string {
   return s.label;
 }
 
+/** One bar per pipeline stage, in order: the run's progress at a glance. */
+function StageStrip({ run }: { run: Run }) {
+  if (!run.stages.length) return null;
+  return (
+    <div className="tcard-strip" aria-hidden>
+      {run.stages.map((st) => (
+        <span key={st.id} className={`seg ${st.status}`} title={`${st.id}: ${st.status.replace('_', ' ')}`} />
+      ))}
+    </div>
+  );
+}
+
 export function RunCard({ run, showProject }: { run: Run; showProject?: boolean }) {
   const ui = useUi();
   const s = runState(run);
   const project = ui.projects.find((p) => p.id === run.projectId);
-  const current = run.stages.find((x) => x.status === 'running' || x.status === 'awaiting_approval');
-  const done = run.tasks.filter((t) => t.status === 'done').length;
+  const workflow = run.workflow || run.requestedWorkflow;
+  const verified = run.criteria.filter(resolved).length;
 
   return (
-    <article className={`tcard ${s.column === 'needs' ? 'needs' : ''}`} onClick={() => navigate(`/runs/${run.id}`)} tabIndex={0}
+    <article className="tcard" onClick={() => navigate(`/runs/${run.id}`)} tabIndex={0}
       onKeyDown={(e) => e.key === 'Enter' && navigate(`/runs/${run.id}`)}>
-      <div className="tcard-body">
-        {current?.agent ? <AgentIcon name={current.agent} /> : <span className="agent-ico neutral"><StatusIcon status={run.merged ? 'done' : run.status} size={13} /></span>}
-        <div className="tcard-title">{firstLine(run.prompt)}</div>
-        {showProject && project && (
-          <div className="tcard-line"><Folder size={13} /><span>{project.name} · {run.workflow || run.requestedWorkflow}</span></div>
-        )}
-        <div className="tcard-line"><GitBranch size={13} /><span className="mono">{run.branch.replace(/\/main$/, '')}</span></div>
-        {run.tasks.length > 0 && (
-          <div className="tcard-line"><Users size={13} /><span>{done}/{run.tasks.length} workers merged</span></div>
-        )}
+      <div className="tcard-meta">
+        <span>{[showProject && project?.name, workflow].filter(Boolean).join(' · ')}</span>
+        <time dateTime={run.updatedAt}>{ago(run.updatedAt)}</time>
       </div>
-      <div className="tcard-foot">
+      <div className="tcard-title">{firstLine(run.prompt)}</div>
+      <StageStrip run={run} />
+      <div className="tcard-status">
         <span className={`status c-${s.tone}`}>
-          {s.column === 'working' && <StatusIcon status="running" size={13} />}
+          {s.column === 'working' && <StatusIcon status="running" size={12} />}
           <span>{footerText(run)}</span>
         </span>
-        <time dateTime={run.updatedAt}>{ago(run.updatedAt)}</time>
+        {run.criteria.length > 0 && s.column !== 'ready' && <span className="tcard-crit mono">{verified}/{run.criteria.length}</span>}
       </div>
     </article>
   );
