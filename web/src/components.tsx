@@ -159,8 +159,8 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
  * body/footer), traps Tab, and restores focus to the opener on close (or to `focusFallback` if the
  * opener has unmounted meanwhile).
  */
-export function Modal({ title, onClose, children, footer, wide, initialFocus, focusFallback }: {
-  title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean;
+export function Modal({ title, onClose, children, footer, wide, initialFocus, focusFallback, className }: {
+  title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; className?: string;
   initialFocus?: RefObject<HTMLElement | null>; focusFallback?: RefObject<HTMLElement | null>;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -203,7 +203,7 @@ export function Modal({ title, onClose, children, footer, wide, initialFocus, fo
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`dialog ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>
+      <div className={`dialog ${wide ? 'wide' : ''} ${className ?? ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>
         <div className="dialog-head">
           <h2 id={titleId}>{title}</h2>
           <span className="spacer" />

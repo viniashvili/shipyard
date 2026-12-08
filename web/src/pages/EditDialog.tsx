@@ -8,7 +8,7 @@ import { EditWithAi } from './EditWithAi.tsx';
 type How = 'manual' | 'ai';
 
 /** The one way to edit (or customize) an agent or workflow: a dialog where you edit it yourself or describe the change to the AI. */
-export function EditDialog({ kind, current, customize, projectId, existingNames, agentNames, onAddAgent, onSaved, onAiApplied, onClose }: {
+export function EditDialog({ kind, current, customize, projectId, existingNames, agentNames, onAddAgent, onSaved, onAiApplied, onClose, onDelete }: {
   kind: 'agent' | 'workflow';
   current: AgentDef | WorkflowDef;
   /** A library definition: saving creates the project's own copy. */
@@ -20,6 +20,8 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
   onSaved: (name: string) => void;
   onAiApplied: (name: string) => void;
   onClose: () => void;
+  /** Shown as a Delete button (e.g. your own version in the Library). */
+  onDelete?: () => Promise<unknown>;
 }) {
   const [how, setHow] = useState<How>('manual');
   const dirty = useRef(false);
@@ -32,7 +34,7 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
   const formProps = { projectId, existingNames, bare: true, customize, onCancel: close, onSaved, onDirty: (d: boolean) => { dirty.current = d; } };
 
   return (
-    <Modal wide title={`${customize ? 'Customize' : 'Edit'} ${current.name}`} onClose={close}>
+    <Modal wide className="soft" title={`${customize ? 'Customize' : 'Edit'} ${current.name}`} onClose={close}>
       <div className="edit-how">
         <RadioSeg<How>
           label="How to edit"
@@ -44,6 +46,12 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
           ]}
         />
         <span className="hint">{how === 'manual' ? 'Change the fields yourself.' : 'Describe the change. You review it before anything is saved.'}</span>
+        {onDelete && (
+          <>
+            <span className="spacer" />
+            <button type="button" className="btn ghost small danger" onClick={async () => { if (window.confirm(`Delete your version of ${current.name}?`)) { await onDelete(); onClose(); } }}>Delete</button>
+          </>
+        )}
       </div>
       {how === 'manual'
         ? kind === 'agent'
