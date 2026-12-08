@@ -41,9 +41,34 @@ You need **git** and the **[Claude Code](https://docs.anthropic.com/en/docs/clau
 
 The app bundles the server, the UI and the CLI. Apple silicon, macOS 11 or later.
 
+### Linux app
+
+Ubuntu 22.04/24.04 and Arch-based distros (including Omarchy) are supported.
+
+- **Ubuntu / Debian:** `sudo apt install ./Shipyard_<version>_amd64.deb`
+- **AppImage:** `chmod +x Shipyard_<version>_amd64.AppImage && ./Shipyard_<version>_amd64.AppImage`
+- **Arch / Omarchy:** `git clone https://github.com/viniashvili/shipyard.git && cd shipyard/packaging/arch && makepkg -si`
+- **From a checkout, any of the above:** `sh scripts/install-app-linux.sh` picks the right package type for your distro.
+
+Build prerequisites (plus Rust and Node 20+):
+
+```bash
+# Ubuntu / Debian
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+# Arch / Omarchy
+sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg xdotool rust nodejs npm
+```
+
+Notes:
+
+- Data lives in `~/.agents-orchestrator`, as on macOS.
+- `shipyard browser` needs Chrome, Chromium, Edge or Brave on your PATH.
+- **Shipyard menu → Install Command Line Tool…** links `shipyard` into `~/.local/bin` on Linux (no root needed).
+- **Wayland / Hyprland:** the app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` automatically under Wayland unless you already set it (set it to `0` to opt out). If the window is still blank, launch with `GDK_BACKEND=x11 shipyard-desktop`. The app never sets `GDK_BACKEND` itself.
+
 ### Command line
 
-From the app: **Shipyard menu → Install Command Line Tool…** links `shipyard` into `/usr/local/bin`.
+From the app: **Shipyard menu → Install Command Line Tool…** links `shipyard` into `/usr/local/bin` (`~/.local/bin` on Linux).
 
 Or build it from source (Rust and Node 20+):
 
@@ -86,6 +111,7 @@ npm install
 npm run app:dev        # desktop app from source
 npm run dist:mac       # → target/release/bundle/dmg/
 npm run install:mac    # rebuild and install into /Applications
+npm run dist:linux     # → target/release/bundle/{deb,appimage}/ (on Linux)
 ```
 
 ## Learn more

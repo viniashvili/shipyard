@@ -12,6 +12,8 @@
     "app:dev": "tauri dev --no-watch",
     "dist:mac": "tauri build --bundles dmg",
     "install:mac": "sh scripts/install-app.sh",
+    "dist:linux": "tauri build",
+    "install:linux": "sh scripts/install-app-linux.sh",
     "test": "vitest run",
     "test:layout": "node web/scripts/check-settings-layout.mjs --verbose"
   },
