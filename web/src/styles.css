@@ -332,7 +332,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   /* Side column hugs the left of the run area; the conversation fills the rest and centers itself there. */
   .run-layout { flex-direction: row; align-items: flex-start; justify-content: flex-start; max-width: none; margin: 0; }
   .agents-side { position: sticky; top: 16px; flex: 0 0 364px; width: 364px; max-height: calc(100vh - 120px); overflow-y: auto; }
-  .run-layout .convo { flex: 1 1 auto; margin: 0; }
+  .run-layout .convo { flex: 1 1 auto; margin: 0 auto; }
 }
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); align-items: baseline; }
 .file-path { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; min-width: 0; }
