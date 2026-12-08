@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Pencil, Sparkles } from 'lucide-react';
+import { Pencil, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentDef, WorkflowDef } from '../api.ts';
 import { Modal, RadioSeg } from '../components.tsx';
 import { AgentForm, WorkflowForm } from './Library.tsx';
@@ -31,7 +31,16 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
     fn();
   };
   const close = () => leave(onClose);
-  const formProps = { projectId, existingNames, bare: true, customize, onCancel: close, onSaved, onDirty: (d: boolean) => { dirty.current = d; } };
+  const remove = async () => {
+    const ask = kind === 'agent' ? `Delete ${current.name}? Workflows that use it won't run until you add it back.` : `Delete your version of ${current.name}?`;
+    if (!window.confirm(ask)) return;
+    await onDelete?.();
+    onClose();
+  };
+  const footStart = onDelete && (
+    <button type="button" className="btn delete-btn" onClick={remove}><Trash2 size={14} aria-hidden /> Delete</button>
+  );
+  const formProps = { projectId, existingNames, bare: true, customize, footStart, onCancel: close, onSaved, onDirty: (d: boolean) => { dirty.current = d; } };
 
   return (
     <Modal wide className="soft" title={`${customize ? 'Customize' : 'Edit'} ${current.name}`} onClose={close}>
@@ -46,12 +55,6 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
           ]}
         />
         <span className="hint">{how === 'manual' ? 'Change the fields yourself.' : 'Describe the change. You review it before anything is saved.'}</span>
-        {onDelete && (
-          <>
-            <span className="spacer" />
-            <button type="button" className="btn ghost small danger" onClick={async () => { if (window.confirm(kind === 'agent' ? `Delete ${current.name}? Workflows that use it won't run until you add it back.` : `Delete your version of ${current.name}?`)) { await onDelete(); onClose(); } }}>Delete</button>
-          </>
-        )}
       </div>
       {how === 'manual'
         ? kind === 'agent'

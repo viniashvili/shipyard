@@ -208,6 +208,8 @@ code { background: var(--tint); padding: 1px 5px; border-radius: calc(var(--radi
 .btn.danger { color: var(--red); }
 .btn.ghost { background: none; border-color: transparent; color: var(--text-2); }
 .btn.ghost:hover:not(:disabled) { background: var(--tint); color: var(--text); }
+.btn.delete-btn { display: inline-flex; align-items: center; gap: 6px; color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent); background: color-mix(in srgb, var(--red) 8%, transparent); }
+.btn.delete-btn:hover:not(:disabled) { color: #fff; background: var(--red); border-color: var(--red); }
 .btn.small { padding: 3px 9px; font-size: 12.5px; }
 .action { display: inline-flex; align-items: center; gap: 8px; }
 .action-error { color: var(--red); font-size: 12.5px; }

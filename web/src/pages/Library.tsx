@@ -281,7 +281,7 @@ function FieldError({ id, error }: { id: string; error?: string }) {
 const aiApplied = (onSaved: (name: string) => void) => (name: string) => { onSaved(name); toast({ text: `Updated ${name} with AI` }); };
 const confirmDiscard = (dirty: boolean) => !dirty || window.confirm('Discard changes?');
 
-export function AgentForm({ agent, prefill, generated, projectId, existingNames = [], onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize, bare }: {
+export function AgentForm({ agent, prefill, generated, projectId, existingNames = [], onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize, bare, footStart }: {
   agent?: AgentDef; prefill?: AgentDef; generated?: GeneratedAgent; projectId?: string;
   /** Names already used in this project (project items and added library items), for the duplicate check. */
   existingNames?: string[];
@@ -292,6 +292,8 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
   customize?: boolean;
   /** Inside a dialog that has its own title: no heading row. */
   bare?: boolean;
+  /** Shown at the left of the Save/Cancel row (e.g. Delete). */
+  footStart?: React.ReactNode;
 }) {
   const init = agent ?? prefill ?? generated;
   const layer: Layer = projectId ? 'project' : 'global';
@@ -456,6 +458,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
 
       <ErrorNote error={serverError} />
       <div className="form-foot">
+        {footStart}
         {submitted && errorCount > 0 && <span role="alert" className="field-error">Fix {errorCount} {errorCount === 1 ? 'field' : 'fields'} to save</span>}
         <span className="spacer" />
         {!projectId && !bare && agent && agent.source === 'global' && (
@@ -483,12 +486,14 @@ stages:
 export const workflowAgents = (w: { stages: { agent?: string; fixAgent?: string; type: string }[] }) =>
   [...new Set(w.stages.flatMap((s) => [s.agent, s.type === 'verify' ? s.fixAgent : undefined]).filter((a): a is string => !!a))];
 
-export function WorkflowForm({ workflow, prefill, generated, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize, bare }: {
+export function WorkflowForm({ workflow, prefill, generated, projectId, existingNames = [], agentNames, onAddAgent, onSaved, onAiApplied, onCancel, onDeleted, onDirty, customize, bare, footStart }: {
   workflow?: WorkflowDef; prefill?: WorkflowDef; generated?: { raw: string; missingAgents: string[] }; projectId?: string; existingNames?: string[];
   /** Agents enabled in the project; drives the "missing agents" warning. Omit on the global page. */
   agentNames?: string[]; onAddAgent?: (name: string) => Promise<unknown>;
   /** Inside a dialog that has its own title: no heading row. */
   bare?: boolean;
+  /** Shown at the left of the Save/Cancel row (e.g. Delete). */
+  footStart?: React.ReactNode;
   onSaved: (name: string) => void; onAiApplied?: (name: string) => void; onCancel?: () => void; onDeleted?: () => void; onDirty?: (dirty: boolean) => void; customize?: boolean;
 }) {
   const init = workflow ?? prefill;
@@ -568,6 +573,7 @@ export function WorkflowForm({ workflow, prefill, generated, projectId, existing
       </fieldset>
       <ErrorNote error={serverError} />
       <div className="form-foot">
+        {footStart}
         <span className="spacer" />
         {!projectId && !bare && workflow && workflow.source === 'global' && (
           <Action kind="danger" confirm={`Delete the global version of ${workflow.name}?`}
