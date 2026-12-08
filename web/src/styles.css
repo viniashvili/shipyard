@@ -369,13 +369,15 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .block-head .title { font-family: var(--display); font-weight: 600; }
 .block-head .aside { margin-left: auto; color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 10px; }
 .block-body { padding: 14px 16px; }
-.block-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; align-items: center; gap: 4px 14px; padding: var(--pad-row) 16px; border-bottom: 1px solid var(--line); cursor: pointer; }
-.block-row:last-child { border-bottom: none; }
-.block-row:hover { background: var(--tint-xs); }
-.block-row .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.block-row .who { color: var(--text-2); font-size: 12.5px; }
-.block-row .state { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 550; min-width: 96px; justify-content: flex-end; }
-.block-detail { grid-column: 2 / -1; padding-top: 8px; color: var(--text-2); font-size: 12.5px; cursor: auto; }
+.tasks-label { font-family: var(--display); font-size: 12px; font-weight: 600; color: var(--text-3); margin-bottom: 4px; }
+.tasks { margin: 0; padding: 0; list-style: none; }
+.task-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 6px; border: none; border-radius: 6px; background: none; color: var(--text); font: inherit; font-weight: 500; text-align: left; cursor: default; }
+button.task-row { cursor: pointer; }
+button.task-row:hover { background: var(--tint-xs); }
+.task-ico { flex: none; display: inline-flex; }
+.task-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-err { padding: 0 6px 4px 31px; color: var(--red-fg); font-size: 12.5px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.task-detail { padding: 4px 6px 10px 31px; color: var(--text-2); font-size: 12.5px; }
 
 .tl { display: flex; flex-direction: column; }
 .tl-item { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 12px; padding: var(--pad-row) 16px; border-bottom: 1px solid var(--line); }
@@ -666,8 +668,6 @@ details > summary { cursor: pointer; }
   .list-card { position: static; }
   .convo { padding: 18px 16px 60px; }
   .bubble { max-width: 92%; }
-  .block-row { grid-template-columns: 28px minmax(0, 1fr) auto; }
-  .block-row .who { display: none; }
   .log-line { grid-template-columns: 1fr; gap: 0; }
   .topbar .sub { display: none; }
   .hull { flex-wrap: wrap; }
