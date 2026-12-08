@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, FileCode2, Library as LibraryIcon, Pencil, Plus, Trash2, Workflow, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, FileCode2, Library as LibraryIcon, Pencil, Plus, Trash2, Workflow, X } from 'lucide-react';
 import { api, navigate, saveSettings, useFetch, usePath, type AgentDef, type Library, type WorkflowDef } from '../api.ts';
 import type { GenerateResult, GeneratedAgent } from '../types.ts';
 import { GenerateStart } from './GenerateStart.tsx';
@@ -409,11 +409,10 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
       <fieldset className="group">
         <legend>Tools</legend>
         {/* All tools is the default; the chips only show when you choose to restrict them. */}
-        <div className="row wrap tools-summary">
-          <span>{TOOLS.every((t) => tools.includes(t)) ? 'Tools: all' : `Tools: custom (${tools.length})`}</span>
-          <button type="button" className="btn ghost small" onClick={() => setPickTools(!pickTools)}>{pickTools ? 'Done' : 'Choose tools'}</button>
-          {!TOOLS.every((t) => tools.includes(t)) && <button type="button" className="btn ghost small" onClick={() => setTools([...TOOLS, ...extraTools])}>Use all</button>}
-        </div>
+        <button type="button" className="tools-toggle" aria-expanded={pickTools} onClick={() => setPickTools(!pickTools)}>
+          <ChevronRight size={14} className={pickTools ? 'rot' : ''} aria-hidden /> Tools
+          <span className="muted">· {TOOLS.every((t) => tools.includes(t)) ? 'all' : `${tools.length} of ${TOOLS.length}`}</span>
+        </button>
         {pickTools && <>
         <div className="row wrap">
           {PRESETS.map(([label, set]) => (
@@ -433,9 +432,6 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
             </span>
           ))}
         </div>
-        <input aria-label="Add custom tool" placeholder="Add custom tool, e.g. mcp__github__create_issue (Enter)" value={toolDraft}
-          onChange={(e) => setToolDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomTool(); } }} onBlur={addCustomTool} />
         </>}
         {tools.length === 0 && <p className="note warn">No tools selected: this agent can only reply with text.</p>}
       </fieldset>

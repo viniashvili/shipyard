@@ -551,10 +551,12 @@ button.task-row:hover { background: var(--tint-xs); }
 .dialog.soft .group { border: none; padding: 0; gap: 10px; }
 .dialog.soft .group > legend { display: none; }
 .dialog.soft .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
-.tools-summary { align-items: center; gap: 8px; font-size: 13px; }
 .dialog.soft input, .dialog.soft select, .dialog.soft textarea { background: var(--tint-xs); border-color: var(--line); }
 .dialog.soft .gen-box.plain { border: none; padding: 0; }
-.dialog.soft .form-foot { border-top: 1px solid var(--line); padding-top: 12px; padding-bottom: 16px; margin-bottom: -16px; background: var(--card); }
+.dialog.soft .form-foot { position: static; border-top: 1px solid var(--line); padding-top: 12px; background: none; }
+.tools-toggle { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; background: none; border: none; padding: 2px 0; font: inherit; font-size: 13px; font-weight: 560; color: var(--text); cursor: pointer; }
+.tools-toggle svg { color: var(--text-3); transition: transform 0.15s ease; }
+.tools-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .dialog.soft .seg button.active { background: var(--tint-hover); box-shadow: none; }
 .team-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
