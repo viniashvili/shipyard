@@ -76,7 +76,7 @@ export function RunPage({ id }: { id: string }) {
         {stages.filter((s) => s.status !== 'pending' && s.status !== 'skipped').map((st) => (
           <div key={st.id} className="stack" style={{ gap: 18 }}>
             {st.type === 'fanout' ? (
-              <Workers run={scoped} st={st} events={events.data ?? []} />
+              <Workers run={scoped} st={st} />
             ) : (
               <StageBlock run={scoped} st={st} def={defOf(st.id)} files={files} events={events.data ?? []} onOpen={setOpen} />
             )}
@@ -365,12 +365,8 @@ function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }
           {run.tasks.map((t) => (
             <div key={t.id} className="block-row" style={{ cursor: 'default' }}>
               <AgentIcon name={t.agent} />
-              <div style={{ minWidth: 0 }}>
-                <div className="name">{t.title}</div>
-                <div className="sub">{t.dependsOn.length ? `after ${t.dependsOn.join(', ')}` : 'runs in parallel'} · covers {t.covers.join(', ')}</div>
-              </div>
+              <div className="name">{t.title}</div>
               <span className="who">{t.agent}</span>
-              <span />
             </div>
           ))}
         </div>
@@ -381,54 +377,32 @@ function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }
 }
 
 const TASK_LABEL: Record<Task['status'], string> = {
-  pending: 'Waiting', running: 'Working', merging: 'Merging', done: 'Merged', failed: 'Failed', blocked: 'Blocked',
+  pending: 'Waiting', blocked: 'Waiting', running: 'Working', merging: 'Working', done: 'Done', failed: 'Failed',
 };
 
-function Workers({ run, st, events }: { run: Run; st: StageState; events: LogEvent[] }) {
+function Workers({ run, st }: { run: Run; st: StageState }) {
   const [openTask, setOpenTask] = useState<string>();
-  const parallel = run.tasks.filter((t) => !t.dependsOn.length).length;
   return (
-    <>
-      <p className="say" style={{ margin: 0 }}>
-        {run.tasks.length === 1
-          ? 'One task, handed to a single worker.'
-          : parallel === run.tasks.length
-            ? `${run.tasks.length} parts that touch different files, so they run side by side.`
-            : `${run.tasks.length} tasks — ${parallel} start right away, the rest wait for what they depend on.`}
-      </p>
-      <div className={`block ${st.status === 'failed' ? 'bad' : ''}`}>
-        <div className="block-head">
-          <Split size={16} className="muted" />
-          <span className="title">Started {run.tasks.length} worker{run.tasks.length === 1 ? '' : 's'}</span>
-          <span className="aside">Each in its own worktree{st.startedAt ? ` · ${duration(st.startedAt, st.endedAt)}` : ''}</span>
-        </div>
-        {run.tasks.map((t) => {
-          const invs = run.invocations.filter((i) => i.taskId === t.id);
-          const live = invs.find((i) => i.status === 'running');
-          const last = live ? [...events].reverse().find((e) => e.invocationId === live.id && e.kind === 'tool') : undefined;
-          return (
-            <div key={t.id} className="block-row" onClick={() => setOpenTask(openTask === t.id ? undefined : t.id)}>
-              <AgentIcon name={t.agent} size="lg" />
-              <div style={{ minWidth: 0 }}>
-                <div className="name">{t.title}</div>
-                <div className="sub">{last ? last.text.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : `t-${t.id}`}</div>
-              </div>
-              <span className="who">{t.agent}</span>
-              <span className={`state c-${toneOf(t.status)}`}><StatusIcon status={t.status} size={14} />{TASK_LABEL[t.status]}</span>
-              {openTask === t.id && (
-                <div className="block-detail stack" onClick={(e) => e.stopPropagation()}>
-                  <Markdown source={t.description} />
-                  {t.covers.length > 0 && <p className="hint">Covers {t.covers.join(', ')}{t.dependsOn.length ? ` · after ${t.dependsOn.join(', ')}` : ''}</p>}
-                  {t.summary && <><h3>Result</h3><Markdown source={t.summary} /></>}
-                  {t.error && <div className="note bad">{t.error}</div>}
-                  {invs.length > 0 && <InvocationLog events={events} ids={invs.map((i) => i.id)} />}
-                </div>
-              )}
-            </div>
-          );
-        })}
+    <div className={`block ${st.status === 'failed' ? 'bad' : ''}`}>
+      <div className="block-head">
+        <Split size={16} className="muted" />
+        <span className="title">Started {run.tasks.length} worker{run.tasks.length === 1 ? '' : 's'}</span>
       </div>
-    </>
+      {run.tasks.map((t) => (
+        <div key={t.id} className="block-row" onClick={() => setOpenTask(openTask === t.id ? undefined : t.id)}>
+          <AgentIcon name={t.agent} size="lg" />
+          <div className="name">{t.title}</div>
+          <span className={`state c-${toneOf(t.status)}`}><StatusIcon status={t.status} size={14} />{TASK_LABEL[t.status]}</span>
+          {openTask === t.id && (
+            <div className="block-detail stack" onClick={(e) => e.stopPropagation()}>
+              <Markdown source={t.description} />
+              {t.summary && <><h3>Result</h3><Markdown source={t.summary} /></>}
+              {t.error && <div className="note bad">{t.error}</div>}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }
 
