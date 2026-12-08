@@ -486,7 +486,7 @@ function AppearanceSection({ settings }: { settings: Settings }) {
       <div className="settings-row">
         <span className="lbl" id={`${id}-theme`}>Theme</span>
         <RadioSeg labelledBy={`${id}-theme`} value={cur.theme} onChange={(theme) => change({ theme })} items={[
-          { id: 'graphite', label: 'Graphite (default)', icon: <span className="theme-chip" aria-hidden="true" /> }, { id: 'light', label: 'Light', icon: <Sun size={13} /> }, { id: 'dark', label: 'Dark', icon: <Moon size={13} /> }, { id: 'system', label: 'System', icon: <Monitor size={13} /> },
+          { id: 'light', label: 'Light', icon: <Sun size={13} /> }, { id: 'dark', label: 'Dark', icon: <Moon size={13} /> }, { id: 'system', label: 'System', icon: <Monitor size={13} /> },
         ]} />
         <span className="lbl">Accent</span>
         <Swatches label="Accent colour" value={cur.accent} onChange={(accent) => change({ accent })}

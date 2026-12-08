@@ -161,14 +161,13 @@ describe('SettingsPage', () => {
     expect(await screen.findByText(/Couldn't save appearance/)).toBeInTheDocument();
   });
 
-  it('lists Graphite (default) first and applies graphite and silver', async () => {
+  it('offers only Light, Dark and System themes, with Silver as the first accent', async () => {
     routes['PUT /api/settings'] = () => ({ status: 200, json: base });
     mount(base, 'general');
     const themes = screen.getByRole('radiogroup', { name: /Theme/ });
-    expect(Array.from(themes.querySelectorAll('[role=radio]')).map((r) => r.textContent?.trim())).toEqual(['Graphite (default)', 'Light', 'Dark', 'System']);
-    expect(themes.querySelector('.theme-chip')).not.toBeNull();
-    fireEvent.click(screen.getByRole('radio', { name: /Graphite/ }));
-    expect(html.getAttribute('data-theme')).toBe('graphite');
+    expect(Array.from(themes.querySelectorAll('[role=radio]')).map((r) => r.textContent?.trim())).toEqual(['Light', 'Dark', 'System']);
+    const accents = screen.getByRole('radiogroup', { name: /Accent/ });
+    expect(accents.querySelector('[role=radio]')?.getAttribute('aria-label')).toBe('Silver');
     fireEvent.click(screen.getByRole('radio', { name: 'Silver' }));
     expect(html.getAttribute('data-accent')).toBe('silver');
   });

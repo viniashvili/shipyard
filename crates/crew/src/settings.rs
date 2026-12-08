@@ -46,10 +46,11 @@ impl FromStr for LibraryMode {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
-    Graphite,
     Light,
     Dark,
+    // "graphite" was briefly a theme; settings saved with it load as System.
+    #[default]
+    #[serde(alias = "graphite")]
     System,
 }
 
@@ -266,7 +267,7 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         out.skip_stages = stages;
     }
     if let Some(v) = obj.get("theme") {
-        out.theme = en(v, "theme must be one of graphite, light, dark, system")?;
+        out.theme = en(v, "theme must be one of light, dark, system")?;
     }
     if let Some(v) = obj.get("accent") {
         out.accent = en(v, "accent must be one of silver, blue, violet, green, orange, rose")?;
@@ -430,7 +431,7 @@ mod tests {
         assert_eq!(
             json,
             json!({"libraryMode": "starter", "onboardingCompleted": false, "defaultWorkflow": "auto", "models": {}, "skipStages": [],
-                   "theme": "graphite", "accent": "silver", "density": "comfortable", "fontSize": "medium", "reducedMotion": false,
+                   "theme": "system", "accent": "silver", "density": "comfortable", "fontSize": "medium", "reducedMotion": false,
                    "defaultModel": null, "maxParallelRuns": 6, "confirmDestructive": true, "landingPage": "runs", "chatModel": null})
         );
         let _ = fs::remove_dir_all(&h);
@@ -610,7 +611,6 @@ mod tests {
         assert_eq!(apply_patch(f.clone(), &json!({"skipStages": ["design", "review"]})).unwrap().skip_stages, ["design", "review"]);
         assert_eq!(apply_patch(f.clone(), &json!({"theme": "dark"})).unwrap().theme, Theme::Dark);
         assert_eq!(apply_patch(f.clone(), &json!({"accent": "rose"})).unwrap().accent, Accent::Rose);
-        assert_eq!(apply_patch(f.clone(), &json!({"theme": "graphite"})).unwrap().theme, Theme::Graphite);
         assert_eq!(apply_patch(f.clone(), &json!({"accent": "silver"})).unwrap().accent, Accent::Silver);
         assert_eq!(apply_patch(f.clone(), &json!({"density": "compact"})).unwrap().density, Density::Compact);
         assert_eq!(apply_patch(f.clone(), &json!({"fontSize": "large"})).unwrap().font_size, FontSize::Large);
@@ -687,22 +687,15 @@ mod tests {
     }
 
     #[test]
-    fn graphite_and_silver_are_defaults_round_trip_and_errors_name_them() {
+    fn system_and_silver_are_defaults_and_old_graphite_loads_as_system() {
         let h = home("graphite");
         let d = FRESH();
-        assert_eq!((d.theme, d.accent), (Theme::Graphite, Accent::Silver));
-        fs::write(settings_file(&h), r#"{"libraryMode":"starter","onboardingCompleted":true}"#).unwrap();
+        assert_eq!((d.theme, d.accent), (Theme::System, Accent::Silver));
+        fs::write(settings_file(&h), r#"{"libraryMode":"starter","onboardingCompleted":true,"theme":"graphite","accent":"rose"}"#).unwrap();
         let s = resolve_in(&h);
-        assert_eq!((s.theme, s.accent), (Theme::Graphite, Accent::Silver));
-        update_in(&h, &json!({"theme": "dark", "accent": "rose"})).unwrap();
-        let s = update_in(&h, &json!({"theme": "graphite", "accent": "silver"})).unwrap();
-        assert_eq!(resolve_in(&h), s);
-        let v = serde_json::to_value(&s).unwrap();
-        assert_eq!((v["theme"].as_str(), v["accent"].as_str()), (Some("graphite"), Some("silver")));
+        assert_eq!((s.theme, s.accent), (Theme::System, Accent::Rose));
         let t = update_in(&h, &json!({"theme": "purple"})).unwrap_err().to_string();
-        assert!(t.contains("graphite"), "{t}");
-        let a = update_in(&h, &json!({"accent": "pink"})).unwrap_err().to_string();
-        assert!(a.contains("silver"), "{a}");
+        assert!(t.contains("light, dark, system"), "{t}");
         let _ = fs::remove_dir_all(&h);
     }
 

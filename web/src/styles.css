@@ -41,7 +41,7 @@
   --accent-soft: rgba(199, 202, 209, 0.16);
   --accent-hover: #e1e3e8;
   --on-accent: #0b0b0c;
-  --swatch-silver: #c7cad1; --swatch-graphite: #17171a;
+  --swatch-silver: #c7cad1;
   --swatch-blue: #3b82f6; --swatch-violet: #8b5cf6; --swatch-green: #22b45e; --swatch-orange: #f08a24; --swatch-rose: #f0507a;
   --pad-y: 6px; --pad-x: 10px; --gap: 16px; --pad-page: 22px; --pad-row: 11px; --pad-btn-y: 6px; --pad-card: 16px;
   --fs-base: 13.5px;
@@ -270,7 +270,6 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 
 .seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 3px; background: var(--tint-xs); border: 1px solid var(--line); border-radius: var(--radius); }
 .seg button { font: inherit; font-family: var(--display); font-size: 12.5px; font-weight: 500; color: var(--text-2); background: none; border: none; border-radius: calc(var(--radius) - 1px); padding: 4px 12px; cursor: pointer; white-space: nowrap; }
-.seg .theme-chip { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; border-radius: 3px; background: linear-gradient(135deg, var(--swatch-graphite) 55%, var(--swatch-silver) 55%); box-shadow: inset 0 0 0 1px var(--line-2); }
 .seg button:hover { color: var(--text); }
 .seg button.active { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
 
@@ -774,7 +773,6 @@ html[data-font-size='small'] { --fs-base: 12.5px; }
 html[data-font-size='medium'] { --fs-base: 13.5px; }
 html[data-font-size='large'] { --fs-base: 15px; }
 
-html[data-theme='graphite'] { color-scheme: dark; } /* graphite is the :root palette; dark shares it */
 html[data-accent='silver'] { --accent: #c7cad1; --accent-soft: rgba(199, 202, 209, 0.16); --accent-hover: #e1e3e8; --on-accent: #0b0b0c; }
 html[data-accent='blue'] { --accent: #6ea8ff; --accent-soft: rgba(110, 168, 255, 0.16); --accent-hover: #9cc3ff; --on-accent: #0b0b0c; }
 html[data-accent='violet'] { --accent: #a78bfa; --accent-soft: rgba(167, 139, 250, 0.16); --accent-hover: #c4b5fd; --on-accent: #0b0b0c; }

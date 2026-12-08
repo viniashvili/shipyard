@@ -43,22 +43,12 @@ describe('appearance', () => {
     expect(attr('data-accent')).toBe('silver');
   });
 
-  it('defaults to graphite/silver and accepts them', () => {
-    expect(DEFAULT_APPEARANCE).toMatchObject({ theme: 'graphite', accent: 'silver' });
+  it('defaults to system/silver and drops the removed graphite theme', () => {
+    expect(DEFAULT_APPEARANCE).toMatchObject({ theme: 'system', accent: 'silver' });
     for (const x of [{}, null, { theme: 'purple', accent: 'pink' }]) expect(normalizeAppearance(x)).toEqual(DEFAULT_APPEARANCE);
-    expect(normalizeAppearance({ theme: 'graphite', accent: 'silver' })).toMatchObject({ theme: 'graphite', accent: 'silver' });
+    expect(normalizeAppearance({ theme: 'graphite', accent: 'rose' })).toMatchObject({ theme: 'system', accent: 'rose' });
     for (const theme of ['light', 'dark', 'system'] as const) expect(normalizeAppearance({ theme }).theme).toBe(theme);
     expect(normalizeAppearance({ accent: 'blue' }).accent).toBe('blue');
-  });
-
-  it('graphite is applied directly with no system listener', () => {
-    applyAppearance({ theme: 'system' });
-    expect(systemListenerCount()).toBe(1);
-    applyAppearance({ theme: 'graphite' });
-    expect(attr('data-theme')).toBe('graphite');
-    expect(systemListenerCount()).toBe(0);
-    setSystemDark(true);
-    expect(attr('data-theme')).toBe('graphite');
   });
 
   it('round-trips through the cache', () => {
@@ -76,7 +66,6 @@ describe('appearance', () => {
   it('ignores invalid cached JSON and missing browser APIs', () => {
     localStorage.setItem(APPEARANCE_CACHE_KEY, '{nope');
     expect(() => applyCachedAppearance()).not.toThrow();
-    expect(attr('data-theme')).toBe('graphite');
     expect(attr('data-accent')).toBe('silver');
     const mm = window.matchMedia;
     // @ts-expect-error simulate a missing matchMedia

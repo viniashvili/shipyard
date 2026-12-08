@@ -1,14 +1,14 @@
-export type Theme = 'graphite' | 'light' | 'dark' | 'system';
+export type Theme = 'light' | 'dark' | 'system';
 export type Accent = 'silver' | 'blue' | 'violet' | 'green' | 'orange' | 'rose';
 export type Density = 'comfortable' | 'compact';
 export type FontSize = 'small' | 'medium' | 'large';
 export interface Appearance { theme: Theme; accent: Accent; density: Density; fontSize: FontSize; reducedMotion: boolean }
 
 export const ACCENTS: readonly Accent[] = ['silver', 'blue', 'violet', 'green', 'orange', 'rose'];
-export const DEFAULT_APPEARANCE: Appearance = { theme: 'graphite', accent: 'silver', density: 'comfortable', fontSize: 'medium', reducedMotion: false };
+export const DEFAULT_APPEARANCE: Appearance = { theme: 'system', accent: 'silver', density: 'comfortable', fontSize: 'medium', reducedMotion: false };
 export const APPEARANCE_CACHE_KEY = 'shipyard.appearance';
 
-const THEMES: readonly Theme[] = ['graphite', 'light', 'dark', 'system'];
+const THEMES: readonly Theme[] = ['light', 'dark', 'system'];
 const DENSITIES: readonly Density[] = ['comfortable', 'compact'];
 const FONT_SIZES: readonly FontSize[] = ['small', 'medium', 'large'];
 const DARK_QUERY = '(prefers-color-scheme: dark)';
