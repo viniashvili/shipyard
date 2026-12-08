@@ -1,0 +1,39 @@
+# Maintainer: viniashvili
+# Builds from the surrounding checkout: cd packaging/arch && makepkg -si
+pkgname=shipyard-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Desktop app and CLI that run coding agents through a spec-to-verify pipeline'
+arch=(x86_64 aarch64)
+url='https://github.com/viniashvili/shipyard'
+license=(MIT)
+depends=(webkit2gtk-4.1 gtk3 libayatana-appindicator openssl git)
+makedepends=(rust nodejs npm base-devel librsvg xdotool pkgconf)
+optdepends=('chromium: browser for `shipyard browser`'
+            'google-chrome: browser for `shipyard browser`')
+options=(!lto !strip)
+source=()
+sha256sums=()
+
+_root="$startdir/../.."
+
+build() {
+  cd "$_root"
+  npm ci
+  npx tauri build --no-bundle
+}
+
+package() {
+  cd "$_root"
+  install -Dm755 target/release/shipyard-desktop "$pkgdir/usr/bin/shipyard-desktop"
+  install -Dm755 target/release/shipyard "$pkgdir/usr/bin/shipyard"
+  install -d "$pkgdir/usr/lib/Shipyard/web"
+  cp -r library "$pkgdir/usr/lib/Shipyard/library"
+  cp -r web/dist "$pkgdir/usr/lib/Shipyard/web/dist"
+  install -Dm644 "$startdir/shipyard.desktop" "$pkgdir/usr/share/applications/shipyard.desktop"
+  for s in 32 128 256 512; do
+    install -Dm644 "src-tauri/icons/${s}x${s}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/shipyard-desktop.png"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

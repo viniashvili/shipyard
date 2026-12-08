@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Shipyard
+Comment=Run coding agents through a spec-to-verify pipeline
+Exec=shipyard-desktop
+Icon=shipyard-desktop
+Categories=Development;
+Terminal=false
+StartupWMClass=shipyard-desktop
