@@ -14,7 +14,7 @@ use crate::claude::{self, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::library::{self, ParsedWorkflow};
 use crate::models;
-use crate::projects;
+use crate::system_agents;
 use crate::types::{AgentDef, Project, WorkflowDef};
 
 pub const DEFAULT_MODEL: &str = "sonnet";
@@ -37,7 +37,7 @@ pub struct GenerateRequest {
     #[serde(default)]
     pub description: String,
     pub project_id: Option<String>,
-    /// Model alias for the drafting call; overrides the project's lead model and the default.
+    /// Model alias for the drafting call; overrides the resolved chat model.
     pub model: Option<String>,
 }
 
@@ -49,7 +49,7 @@ pub struct ReviseRequest {
     #[serde(default)]
     pub instruction: String,
     pub project_id: Option<String>,
-    /// Model alias for the revising call; overrides the project's lead model and the default.
+    /// Model alias for the revising call; overrides the resolved chat model.
     pub model: Option<String>,
 }
 
@@ -140,14 +140,14 @@ pub fn validate_model(m: Option<&str>) -> Result<Option<String>> {
 
 /// `model` is an already validated override (see `validate_model`).
 pub fn context_for(kind: GenKind, project: Option<&Project>, model_override: Option<String>) -> GenContext {
-    let (model, agents, existing) = match project {
+    let (agents, existing) = match project {
         Some(p) => {
             let agents = library::load_project_agents(p);
             let existing = match kind {
                 GenKind::Agent => agents.keys().cloned().collect(),
                 GenKind::Workflow => library::load_project_workflows(p).0.keys().cloned().collect(),
             };
-            (library::lead_model(p, &projects::load_config(p)), agents, existing)
+            (agents, existing)
         }
         None => {
             let agents = library::load_agents(None);
@@ -155,11 +155,11 @@ pub fn context_for(kind: GenKind, project: Option<&Project>, model_override: Opt
                 GenKind::Agent => agents.keys().cloned().collect(),
                 GenKind::Workflow => library::load_workflows(None).0.keys().cloned().collect(),
             };
-            (DEFAULT_MODEL.to_string(), agents, existing)
+            (agents, existing)
         }
     };
     GenContext {
-        model: model_override.unwrap_or(model),
+        model: model_override.unwrap_or_else(|| system_agents::chat_model(project, None)),
         agents: agents.values().map(|a| AvailableAgent { name: a.name.clone(), description: a.description.clone() }).collect(),
         existing,
     }
@@ -563,8 +563,32 @@ mod tests {
         }
         assert_eq!(model_seen(GenKind::Agent, None, None).await, DEFAULT_MODEL);
         assert_eq!(DEFAULT_MODEL, "sonnet");
-        let lead = library::lead_model(&p, &projects::load_config(&p));
-        assert_eq!(model_seen(GenKind::Agent, Some(&p), None).await, lead);
+        assert_eq!(model_seen(GenKind::Agent, Some(&p), None).await, "sonnet");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn context_model_follows_the_chat_model_resolution() {
+        let (dir, p) = tmp_project();
+        let model = |project: Option<&Project>, o: Option<&str>| context_for(GenKind::Agent, project, o.map(String::from)).model;
+        let mut st = crate::settings::Settings::new(crate::settings::LibraryMode::Full, true);
+        crate::settings::with_settings(st.clone(), || assert_eq!(model(None, None), "sonnet"));
+        st.default_model = Some("opus".into());
+        crate::settings::with_settings(st.clone(), || assert_eq!(model(None, None), "opus"));
+        st.models.insert("lead".into(), "custom-lead".into());
+        crate::settings::with_settings(st.clone(), || assert_eq!(model(None, None), "custom-lead"));
+        st.chat_model = Some("haiku".into());
+        crate::settings::with_settings(st.clone(), || {
+            assert_eq!(model(None, None), "haiku");
+            assert_eq!(model(Some(&p), None), "haiku");
+            assert_eq!(model(None, Some("opus")), "opus", "per-call model wins");
+            let cfg = std::path::Path::new(&p.path).join(".orchestrator");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("config.yaml"), "models: {lead: opus}\n").unwrap();
+            assert_eq!(model(Some(&p), None), "opus", "project models.lead beats the Settings value");
+            assert_eq!(model(Some(&p), Some("sonnet")), "sonnet");
+            assert_eq!(model(None, None), "haiku");
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -836,8 +860,7 @@ mod tests {
         };
         assert_eq!(seen(None, None).await, DEFAULT_MODEL);
         assert_eq!(seen(None, Some("opus")).await, "opus");
-        let lead = library::lead_model(&p, &projects::load_config(&p));
-        assert_eq!(seen(Some(&p), None).await, lead);
+        assert_eq!(seen(Some(&p), None).await, "sonnet");
         assert_eq!(seen(Some(&p), Some("haiku")).await, "haiku");
         let _ = std::fs::remove_dir_all(dir);
     }

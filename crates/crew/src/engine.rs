@@ -20,13 +20,14 @@ use crate::checks::{self, Kind};
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
-use crate::library::{GENERALIST, check_workflow_runnable, generalist_agent, generalist_workflow, lead_agent, lead_model, resolve_model, load_project_agents, load_project_workflows, workflow_missing_agent};
+use crate::library::{GENERALIST, check_workflow_runnable, generalist_agent, generalist_workflow, resolve_model, load_project_agents, load_project_workflows, workflow_missing_agent};
 use crate::models::effective_effort;
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
 use crate::schemas;
 use crate::settings::{self, Settings};
 use crate::store::{SharedRun, Store};
+use crate::system_agents;
 use crate::types::*;
 
 /// Ends a run outright (cancel, broken setup) rather than failing one stage.
@@ -93,6 +94,8 @@ struct InvokeOpts {
     schema: Option<Value>,
     /// Extra environment for this agent only.
     env: Vec<(String, String)>,
+    /// A built-in system agent (triage only). It is not part of `Ctx::agents`.
+    system_agent: Option<AgentDef>,
 }
 
 /// Caps agents across all runs. The limit is read on every wait, so changing the setting applies
@@ -592,15 +595,10 @@ impl Engine {
         let project = get_project(&run.lock().project_id).map_err(|e| StopRun(e.to_string()))?;
         let config = load_config(&project);
         let slots = Arc::new(Semaphore::new(config.max_parallel_agents.unwrap_or(3).max(1) as usize));
-        // The lead is a system role and the generalist is the fallback: neither needs to be enabled.
+        // The generalist is the fallback and needs no enabling. System agents are never in this map.
         let mut agents = load_project_agents(&project);
-        if !agents.contains_key("lead")
-            && let Some(lead) = lead_agent(&project)
-        {
-            agents.insert(lead.name.clone(), lead);
-        }
         if !agents.contains_key(GENERALIST) {
-            agents.insert(GENERALIST.into(), generalist_agent(lead_model(&project, &config)));
+            agents.insert(GENERALIST.into(), generalist_agent(system_agents::chat_model(Some(&project), None)));
         }
         let mut workflows = load_project_workflows(&project).0;
         if !workflows.contains_key(GENERALIST) {
@@ -748,20 +746,6 @@ impl Engine {
             self.update(&ctx.run, |r| r.workflow = requested.clone());
             return Ok(());
         }
-        if !ctx.agents.contains_key("lead") {
-            let chosen = if requested == "auto" {
-                if ctx.workflows.contains_key("feature") { "feature".to_string() } else { candidates[0].name.clone() }
-            } else {
-                requested.clone()
-            };
-            let skip_stages = ctx.workflows.get(&chosen).map(|wf| merge_skip(wf, vec![], &ctx.settings.skip_stages)).unwrap_or_default();
-            self.update(&ctx.run, |r| {
-                r.workflow = chosen.clone();
-                r.triage = Some(Triage { workflow: chosen, skip_stages, reasoning: "no lead agent defined; default workflow used".into() });
-            });
-            return Ok(());
-        }
-
         let list = candidates
             .iter()
             .map(|w| {
@@ -771,23 +755,7 @@ impl Engine {
             .collect::<Vec<_>>()
             .join("\n");
         let names: Vec<String> = candidates.iter().map(|w| w.name.clone()).collect();
-        let res = self
-            .invoke(
-                ctx,
-                InvokeOpts {
-                    agent: "lead".into(),
-                    stage_id: "triage".into(),
-                    task_id: None,
-                    label: "Triage request".into(),
-                    cwd: worktree,
-                    schema: Some(schemas::triage(&names, &optional)),
-                    env: vec![],
-                    prompt: format!(
-                        "# Request\n{prompt}\n\n# Workflows you can choose from\n{list}\n\nPick the workflow and list the optional stages to skip (only ones marked optional). Return structured output."
-                    ),
-                },
-            )
-            .await?;
+        let res = self.invoke(ctx, triage_opts(worktree, schemas::triage(&names, &optional), &prompt, &list)).await?;
         if !res.ok {
             return Err(StopRun(format!("triage failed: {}", res.error.unwrap_or_default())).into());
         }
@@ -803,7 +771,7 @@ impl Engine {
         let reasoning = out.get("reasoning").and_then(Value::as_str).unwrap_or_default().to_string();
         let skip = merge_skip(chosen, skip, &ctx.settings.skip_stages);
         let skipping = if skip.is_empty() { String::new() } else { format!(", skipping {}", skip.join(", ")) };
-        self.info(&ctx.run_id, format!("Lead chose workflow \"{}\"{skipping}. {reasoning}", chosen.name));
+        self.info(&ctx.run_id, format!("Triage chose workflow \"{}\"{skipping}. {reasoning}", chosen.name));
         self.update(&ctx.run, |r| {
             r.workflow = chosen.name.clone();
             r.triage = Some(Triage { workflow: chosen.name.clone(), skip_stages: skip, reasoning });
@@ -815,10 +783,7 @@ impl Engine {
 
     async fn agent_stage(self: &Arc<Self>, ctx: &Arc<Ctx>, def: &StageDef) -> Result<()> {
         let agent = def.agent.clone().unwrap_or_default();
-        let mut implementers: Vec<&AgentDef> = ctx.agents.values().filter(|a| a.name != "lead" && a.name != GENERALIST).collect();
-        if implementers.is_empty() {
-            implementers = ctx.agents.values().filter(|a| a.name == GENERALIST).collect();
-        }
+        let implementers = implementers_of(&ctx.agents);
         let schema = match def.output {
             Some(OutputKind::Criteria) => Some(schemas::criteria()),
             Some(OutputKind::Tasks) => Some(schemas::tasks(&implementers.iter().map(|a| a.name.clone()).collect::<Vec<_>>())),
@@ -851,6 +816,7 @@ impl Engine {
                         prompt: self.stage_prompt(ctx, Some(def), extra),
                         schema: schema.clone(),
                         env: vec![],
+                        system_agent: None,
                     },
                 )
                 .await?;
@@ -1029,6 +995,7 @@ impl Engine {
                             prompt: self.stage_prompt(&ctx, None, extra),
                             schema: None,
                             env: vec![],
+                            system_agent: None,
                         },
                     )
                     .await?;
@@ -1091,6 +1058,7 @@ impl Engine {
                     cwd: run_worktree.to_path_buf(),
                     schema: None,
                     env: vec![],
+                    system_agent: None,
                     prompt: self.stage_prompt(
                         ctx,
                         None,
@@ -1238,6 +1206,7 @@ impl Engine {
                         cwd: worktree.clone(),
                         schema: None,
                         env: vec![],
+                        system_agent: None,
                         prompt: self.stage_prompt(
                             ctx,
                             None,
@@ -1417,6 +1386,7 @@ impl Engine {
                 cwd: worktree.to_path_buf(),
                 schema: Some(schemas::verdict()),
                 env: plan.env.clone(),
+                system_agent: None,
                 prompt: self.stage_prompt(ctx, Some(def), vec![prompt]),
             };
             async move {
@@ -1570,12 +1540,24 @@ impl Engine {
             self.info(&ctx.run_id, format!("agent \"{}\" isn't enabled; using the default generalist for this step", o.agent));
             o.agent = GENERALIST.into();
         }
-        let agent = resolve_agent(&ctx.agents, &o.agent)?;
+        if o.system_agent.is_none() && stage_uses_system_name(&ctx.agents, &o.agent) {
+            self.info(&ctx.run_id, format!("stage \"{}\" names a built-in role that can't run stages; using the default generalist for this step", o.stage_id));
+            o.agent = GENERALIST.into();
+        }
+        let agent = match &o.system_agent {
+            Some(def) => def.clone(),
+            None => resolve_agent(&ctx.agents, &o.agent)?,
+        };
+        let display = if o.system_agent.is_some() { "Triage".to_string() } else { agent.name.clone() };
         if let Some((_, msg)) = self.stop_reason.lock().get(&ctx.run_id).cloned() {
             return Err(StopRun(msg).into());
         }
         let run_override = ctx.run.lock().model_override.clone();
-        let model = resolve_model(run_override.as_deref(), ctx.config.models.as_ref(), &ctx.settings.models, &agent.name, agent.model.as_deref(), ctx.settings.default_model.as_deref());
+        let model = if o.system_agent.is_some() {
+            triage_model(run_override.as_deref(), ctx.config.models.as_ref(), &ctx.settings)
+        } else {
+            resolve_model(run_override.as_deref(), ctx.config.models.as_ref(), &ctx.settings.models, &agent.name, agent.model.as_deref(), ctx.settings.default_model.as_deref())
+        };
         let claude_effort = effective_effort(&model, agent.effort.as_deref());
 
         let run_permit = ctx.slots.clone().acquire_owned().await?;
@@ -1605,11 +1587,11 @@ impl Engine {
             });
             id
         });
-        self.store.log(&ctx.run_id, Some(&inv_id), LogKind::Info, format!("{} ({model}{}) started: {}", agent.name, claude_effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default(), o.label));
+        self.store.log(&ctx.run_id, Some(&inv_id), LogKind::Info, format!("{} ({model}{}) started: {}", display, claude_effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default(), o.label));
 
         let on_activity: claude::ActivityFn = {
             let engine = self.clone();
-            let (run, run_id, inv_id, name) = (ctx.run.clone(), ctx.run_id.clone(), inv_id.clone(), agent.name.clone());
+            let (run, run_id, inv_id, name) = (ctx.run.clone(), ctx.run_id.clone(), inv_id.clone(), display.clone());
             Arc::new(move |kind, text: String| {
                 let log_kind = if kind == ActivityKind::Tool { LogKind::Tool } else { LogKind::Text };
                 engine.store.log(&run_id, Some(&inv_id), log_kind, text.clone());
@@ -1668,9 +1650,9 @@ impl Engine {
             }
         });
         let (kind, text) = if res.ok {
-            (LogKind::Result, format!("{} finished", agent.name))
+            (LogKind::Result, format!("{} finished", display))
         } else {
-            (LogKind::Error, format!("{} failed: {}", agent.name, res.error.clone().unwrap_or_default()))
+            (LogKind::Error, format!("{} failed: {}", display, res.error.clone().unwrap_or_default()))
         };
         self.store.log(&ctx.run_id, Some(&inv_id), kind, text);
 
@@ -1683,6 +1665,44 @@ impl Engine {
 
 // ---------------------------------------------------------------- helpers
 
+/// Agents that may take tasks: everything except the synthetic generalist, which is the fallback when
+/// nothing else is enabled. System agents are never in `agents`.
+fn implementers_of(agents: &IndexMap<String, AgentDef>) -> Vec<&AgentDef> {
+    let real: Vec<&AgentDef> = agents.values().filter(|a| a.name != GENERALIST).collect();
+    if real.is_empty() { agents.values().filter(|a| a.name == GENERALIST).collect() } else { real }
+}
+
+/// A workflow stage naming `harbormaster` or `pilot` with no user agent of that name can't run them.
+fn stage_uses_system_name(agents: &IndexMap<String, AgentDef>, agent: &str) -> bool {
+    !agents.contains_key(agent) && system_agents::is_system_agent(agent)
+}
+
+/// Triage model: the run's own override, else the chat model resolution (project `models.lead`, Settings).
+fn triage_model(run_override: Option<&str>, project_models: Option<&IndexMap<String, String>>, settings: &Settings) -> String {
+    run_override
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| system_agents::resolve_chat_model(None, project_models, settings))
+}
+
+/// The triage invocation: always the built-in pilot, whatever user agents exist.
+fn triage_opts(cwd: PathBuf, schema: Value, prompt: &str, workflow_list: &str) -> InvokeOpts {
+    InvokeOpts {
+        agent: system_agents::PILOT.into(),
+        stage_id: "triage".into(),
+        task_id: None,
+        label: "Triage request".into(),
+        cwd,
+        schema: Some(schema),
+        env: vec![],
+        prompt: format!(
+            "# Request\n{prompt}\n\n# Workflows you can choose from\n{workflow_list}\n\nPick the workflow and list the optional stages to skip (only ones marked optional). Return structured output."
+        ),
+        system_agent: Some(system_agents::pilot()),
+    }
+}
+
 /// The workflow a new run asks for: non-empty explicit, else non-empty project default, else the settings
 /// default when it is not "auto" and `usable`, else "auto".
 pub(crate) fn resolve_requested_workflow(explicit: Option<String>, project: Option<String>, settings: &str, usable: impl Fn(&str) -> bool) -> String {
@@ -1693,10 +1713,10 @@ pub(crate) fn resolve_requested_workflow(explicit: Option<String>, project: Opti
         .unwrap_or_else(|| "auto".into())
 }
 
-/// The lead's skip list plus the settings' skip list, limited to `wf`'s optional stages. Lead order first, no duplicates.
-pub(crate) fn merge_skip(wf: &WorkflowDef, lead_skip: Vec<String>, settings_skip: &[String]) -> Vec<String> {
+/// Triage's skip list plus the settings' skip list, limited to `wf`'s optional stages. Triage order first, no duplicates.
+pub(crate) fn merge_skip(wf: &WorkflowDef, triage_skip: Vec<String>, settings_skip: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for id in lead_skip.iter().chain(settings_skip) {
+    for id in triage_skip.iter().chain(settings_skip) {
         if wf.stages.iter().any(|s| s.id == *id && s.is_optional()) && !out.contains(id) {
             out.push(id.clone());
         }
@@ -1966,14 +1986,14 @@ fn resolve_agent(agents: &IndexMap<String, AgentDef>, name: &str) -> Result<Agen
 }
 
 enum Pick<'a> {
-    /// Workflows the lead may choose from (exactly one for an explicit request).
+    /// Workflows triage may choose from (exactly one for an explicit request).
     Candidates(Vec<&'a WorkflowDef>),
     /// Nothing runnable is enabled: run the synthesized generalist. `reason` says why.
     Generalist { reason: String },
 }
 
 /// Choose the workflows a run may use. `workflows` are the enabled ones plus the synthetic generalist;
-/// `project_agents` are the enabled agents without the lead/generalist extras.
+/// `project_agents` are the enabled agents without the generalist extra.
 fn pick_candidates<'a>(workflows: &'a IndexMap<String, WorkflowDef>, project_agents: &IndexMap<String, AgentDef>, requested: &str) -> std::result::Result<Pick<'a>, String> {
     let synthetic = |w: &WorkflowDef| w.name == GENERALIST && w.path.is_empty();
     if requested != "auto" {
@@ -2675,5 +2695,84 @@ mod tests {
         let out = Some(json!({ "tasks": [{ "id": "a", "title": "a", "description": "d", "agent": "engineer", "dependsOn": [] }] }));
         let problems = apply_tasks(&mut r, &agents(&[]), &out, None);
         assert!(problems.iter().any(|p| p.contains("uses unknown agent \"engineer\"")), "{problems:?}");
+    }
+
+    #[test]
+    fn old_runs_with_a_lead_triage_still_load_and_round_trip() {
+        let mut j = run_json();
+        j["stages"] = json!([{ "id": "triage", "type": "agent", "agent": "lead", "status": "done" }]);
+        j["invocations"] = json!([{
+            "id": "triage-1", "agent": "lead", "model": "haiku", "stageId": "triage", "label": "Triage request",
+            "status": "done", "startedAt": "t"
+        }]);
+        j["triage"] = json!({ "workflow": "feature", "skipStages": [], "reasoning": "no lead agent defined; default workflow used" });
+        let r: Run = serde_json::from_value(j).unwrap();
+        assert_eq!(r.invocations[0].agent, "lead");
+        assert_eq!(r.stages[0].agent.as_deref(), Some("lead"));
+        let back = serde_json::to_value(&r).unwrap();
+        assert_eq!(back["invocations"][0]["agent"], "lead");
+        assert_eq!(back["stages"][0]["agent"], "lead");
+        assert_eq!(back["triage"]["reasoning"], "no lead agent defined; default workflow used");
+    }
+
+    #[test]
+    fn triage_always_invokes_the_builtin_pilot() {
+        let o = triage_opts(PathBuf::from("/wt"), json!({}), "do it", "- **feature**");
+        assert_eq!((o.agent.as_str(), o.stage_id.as_str()), (system_agents::PILOT, "triage"));
+        let sys = o.system_agent.expect("system agent");
+        assert_eq!(sys.prompt, system_agents::pilot().prompt);
+        assert!(o.prompt.contains("# Request\ndo it") && o.prompt.contains("- **feature**"));
+    }
+
+    #[test]
+    fn triage_model_resolves_run_override_then_chat_model() {
+        let mut st = Settings::new(settings::LibraryMode::Full, true);
+        let proj = IndexMap::from([("lead".to_string(), "opus".to_string())]);
+        assert_eq!(triage_model(Some("haiku"), Some(&proj), &st), "haiku");
+        assert_eq!(triage_model(Some("  "), Some(&proj), &st), "opus");
+        assert_eq!(triage_model(None, None, &st), "sonnet");
+        st.chat_model = Some("haiku".into());
+        assert_eq!(triage_model(None, None, &st), "haiku");
+        assert_eq!(triage_model(None, Some(&proj), &st), "opus");
+    }
+
+    #[test]
+    fn pilot_is_never_an_implementer_and_a_user_lead_is_ordinary() {
+        let mut a = agents(&["lead", "engineer", "pilot"]);
+        a.insert(GENERALIST.into(), def(GENERALIST));
+        let names: Vec<&str> = implementers_of(&a).iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["lead", "engineer", "pilot"], "user agents with these names are ordinary");
+        let only_fallback = agents(&[]);
+        assert!(implementers_of(&only_fallback).is_empty());
+        let mut g = agents(&[]);
+        g.insert(GENERALIST.into(), def(GENERALIST));
+        assert_eq!(implementers_of(&g).len(), 1);
+        // the system agents themselves are never added to ctx.agents
+        assert!(!a.contains_key(system_agents::HARBORMASTER));
+    }
+
+    #[test]
+    fn workflow_stage_naming_a_system_agent_falls_back_to_the_generalist() {
+        let a = agents(&["engineer"]);
+        assert!(stage_uses_system_name(&a, "pilot") && stage_uses_system_name(&a, "harbormaster"));
+        assert!(!stage_uses_system_name(&a, "engineer") && !stage_uses_system_name(&a, "ghost"));
+        assert!(!stage_uses_system_name(&agents(&["pilot"]), "pilot"), "a user agent of that name runs normally");
+    }
+
+    #[test]
+    fn workflows_that_used_lead_stages_with_pilot_are_candidates() {
+        let w = wfs(vec![workflow("triaged", "pilot", Some("harbormaster")), workflow("plain", "engineer", None)]);
+        let a = agents(&["engineer"]);
+        match pick_candidates(&w, &a, "auto").unwrap() {
+            Pick::Candidates(c) => assert_eq!(c.len(), 2),
+            Pick::Generalist { reason } => panic!("{reason}"),
+        }
+        assert!(matches!(pick_candidates(&w, &agents(&[]), "triaged"), Ok(Pick::Candidates(c)) if c.len() == 1));
+    }
+
+    #[test]
+    fn nothing_runnable_falls_back_to_the_generalist_without_triage() {
+        let w = wfs(vec![workflow("needs", "ghost", None)]);
+        assert!(matches!(pick_candidates(&w, &agents(&[]), "auto"), Ok(Pick::Generalist { .. })));
     }
 }
