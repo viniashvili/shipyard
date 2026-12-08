@@ -65,7 +65,7 @@ export function AgentsPanel() {
         <div className="empty">
           <Bot size={28} className="muted" />
           <h2>No agents working right now</h2>
-          <p className="hint">Start a task or ask the assistant in a project chat — agents show up here while they work.</p>
+          <p className="hint">Ask the assistant in a project chat — agents show up here while they work.</p>
         </div>
       ) : (
         <AgentRows rows={rows} showProject />

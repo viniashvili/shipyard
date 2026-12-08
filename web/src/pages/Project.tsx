@@ -3,7 +3,7 @@ import { FolderOpen } from 'lucide-react';
 import { api, navigate, useFetch } from '../api.ts';
 import { Action, ErrorNote, Tabs } from '../components.tsx';
 import { useUi } from '../ui.tsx';
-import { NewTaskButton, Topbar } from '../App.tsx';
+import { NewChatButton, Topbar } from '../App.tsx';
 import { DockBanner, Kanban } from './Board.tsx';
 import { ProjectDefs } from './ProjectDefs.tsx';
 import { ChatTab } from './Chat.tsx';
@@ -35,7 +35,7 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
         actions={
           <>
             <Tabs<Tab> value={current} onChange={(t) => navigate(`/projects/${id}${t === 'chat' ? '' : `/${t}`}`)} tabs={TABS} />
-            <NewTaskButton projectId={id} />
+            <NewChatButton projectId={id} />
           </>
         }
       />

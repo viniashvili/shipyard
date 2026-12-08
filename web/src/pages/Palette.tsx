@@ -4,12 +4,14 @@ import { api, navigate, type ChatSummary } from '../api.ts';
 import { StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
+import { useNewChat } from './Chat.tsx';
 import { compactErrorText, requestCompact } from './ChatContext.tsx';
 
 interface Item { group: string; label: string; detail?: string; keywords?: string; icon: ReactNode; run: () => void | Promise<void> }
 
 export function Palette({ onClose }: { onClose: () => void }) {
   const ui = useUi();
+  const newChat = useNewChat();
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const [actionErr, setActionErr] = useState<string>();
@@ -28,7 +30,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
 
   const items = useMemo(() => {
     const all: Item[] = [
-      { group: 'Actions', label: 'New task', icon: <Plus size={15} />, run: () => ui.newTask() },
+      { group: 'Actions', label: 'New chat', icon: <MessageSquare size={15} />, run: () => newChat() },
       { group: 'Actions', label: 'Add project', icon: <Plus size={15} />, run: () => ui.addProject() },
       { group: 'Go to', label: 'Board', icon: <LayoutGrid size={15} />, run: () => navigate('/') },
       { group: 'Go to', label: 'Agents', icon: <Bot size={15} />, run: () => navigate('/agents') },

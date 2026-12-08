@@ -5,7 +5,6 @@ export interface Ui {
   projects: ProjectRow[];
   runs: Run[];
   reloadProjects: () => void;
-  newTask: (projectId?: string) => void;
   addProject: () => void;
   openPalette: () => void;
   toggleNav: () => void;

@@ -5,7 +5,7 @@ import { navigate, type Run } from '../api.ts';
 import { DryDock, ago } from '../components.tsx';
 import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
-import { NewTaskButton, Topbar } from '../App.tsx';
+import { NewChatButton, Topbar } from '../App.tsx';
 import { firstLine, shortId } from '../util.ts';
 
 const COLUMNS = [
@@ -19,7 +19,7 @@ export function BoardPage() {
   const ui = useUi();
   return (
     <>
-      <Topbar icon={<LayoutGrid size={17} className="muted" />} title="Board" sub="all projects" actions={<NewTaskButton />} />
+      <Topbar icon={<LayoutGrid size={17} className="muted" />} title="Board" sub="all projects" actions={<NewChatButton />} />
       <div className="scroll">
         {ui.projects.length ? <>
             {!ui.runs.length && <DockBanner />}
@@ -35,7 +35,7 @@ export function DockBanner({ projectId }: { projectId?: string }) {
     <div className="dock-banner">
       <DryDock size="sm" />
       <span>Nothing on the slipway yet.</span>
-      <NewTaskButton projectId={projectId} />
+      <NewChatButton projectId={projectId} />
     </div>
   );
 }
