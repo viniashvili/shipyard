@@ -505,7 +505,7 @@ button.task-row:hover { background: var(--tint-xs); }
 .diff-pre span.hunk { color: var(--text-3); }
 .timeline { display: flex; flex-direction: column; gap: 14px; max-width: 920px; width: 100%; margin: 0 auto; padding: 26px 24px 80px; }
 .run-files { margin-top: -4px; }
-.timeline > .bubble.prompt { max-height: 132px; overflow: auto; max-width: none; width: 100%; align-self: stretch; margin-bottom: 10px; }
+.timeline > .bubble.prompt { margin-bottom: 10px; }
 .call { padding: 2px 0 2px 14px; border-left: 2px solid var(--line); }
 .call.done { border-left-color: color-mix(in srgb, var(--green) 55%, transparent); }
 .call.running { border-left-color: var(--amber); }

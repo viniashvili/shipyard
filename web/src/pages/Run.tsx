@@ -28,9 +28,6 @@ export function RunPage({ id }: { id: string }) {
   const lib = useFetch<Library>(run ? `/library?project=${run.projectId}` : null, [run?.projectId]);
   const artifacts = useFetch<{ name: string; size: number }[]>(`/runs/${id}/artifacts`, [run?.updatedAt]);
   const [open, setOpen] = useState<string>();
-  // The simple view is the default; details (pipeline, every step, criteria, agents, logs) are one click away.
-  const [details, setDetailsState] = useState(() => { try { return localStorage.getItem('shipyard.runDetails') === '1'; } catch { return false; } });
-  const setDetails = (v: boolean) => { setDetailsState(v); try { localStorage.setItem('shipyard.runDetails', v ? '1' : '0'); } catch { /* storage unavailable */ } };
   const [, tick] = useState(0);
   const running = useRunningAgents().filter((r) => r.run.id === id);
 
@@ -137,90 +134,8 @@ export function RunPage({ id }: { id: string }) {
         }
       />
       <div className="scroll">
-        {!details ? (
           <Timeline key={run.id} run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} criteriaStage={criteriaAfter}
-            onOpen={setOpen} onDetails={() => setDetails(true)} />
-        ) : (
-        <div className="run-layout">
-        <aside className="agents-side" aria-label="Agents and artifacts">
-          <SideColumn run={run} running={running} files={files} onOpen={setOpen} />
-        </aside>
-        <div className="convo">
-          <div className="bubble">{unfence(run.prompt)}</div>
-          <div className="meta-line">
-            <span>Workflow <b>{run.workflow || `${run.requestedWorkflow}…`}</b></span>
-            <span><GitBranch size={12} style={{ verticalAlign: -1 }} /> <span className="mono">{run.branch}</span></span>
-            <span>from <span className="mono">{run.baseBranch}@{run.baseCommit.slice(0, 7)}</span></span>
-            {run.modelOverride && <span>all agents on <b>{run.modelOverride}</b></span>}
-          </div>
-          <Pipeline run={run} defOf={defOf} />
-          {run.baseDirty && <div className="note warn">Your project had uncommitted changes when this started — they aren't part of this run.</div>}
-
-          {run.triage ? (
-            <p className="say">
-              Picked the <b>{run.triage.workflow}</b> workflow{run.triage.skipStages.length ? <>, skipping {run.triage.skipStages.join(' and ')}</> : null}.{' '}
-              <span className="muted">{run.triage.reasoning}</span>
-            </p>
-          ) : !run.stages.length && run.status === 'running' ? (
-            <p className="say row"><StatusIcon status="running" /> The assistant is reading the request and choosing a workflow…</p>
-          ) : null}
-
-          {renderStages(original, originalRun, true)}
-
-          {groups.map((g) => (
-            <div key={g.n} className="stack" style={{ gap: 18 }}>
-              {g.info && (
-                <>
-                  <div className="bubble">{g.info.message}</div>
-                  <div className="meta-line"><span>Follow-up {g.n} · {ago(g.info.createdAt)}</span></div>
-                  {g.info.route && <RouteNote route={g.info.route} chosen={!!g.info.requestedSize} workflow={run.workflow} />}
-                </>
-              )}
-              {renderStages(g.stages, g.run, false)}
-            </div>
-          ))}
-
-          {run.status === 'completed' && (
-            <div className="block">
-              <div className="block-head">
-                <StatusIcon status="done" size={18} />
-                <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
-              </div>
-              <div className="block-body say">
-                {run.criteria.length > 0 && (() => {
-                  const unverified = run.criteria.filter((c) => c.reviewed === 'auto').map((c) => c.id);
-                  return unverified.length
-                    ? <>{run.criteria.length - unverified.length} of {run.criteria.length} criteria verified; <b>not verified: {unverified.join(', ')}</b> — check those before merging. </>
-                    : <>All {run.criteria.length} acceptance criteria verified. </>;
-                })()}
-                The work is on <span className="mono">{run.branch}</span>
-                {run.merged ? '.' : ' — check the changed files below and merge when you\'re happy.'}
-              </div>
-            </div>
-          )}
-          {run.error && ['failed', 'cancelled', 'interrupted'].includes(run.status) && (
-            <div className="block bad">
-              <div className="block-head">
-                <StatusIcon status={run.status === 'interrupted' ? 'interrupted' : 'failed'} size={18} />
-                <span className="title">{run.status === 'interrupted' ? 'Interrupted' : run.status === 'cancelled' ? 'Stopped' : 'Stopped with a problem'}</span>
-              </div>
-              <div className="block-body">
-                <p className="say" style={{ margin: 0 }}>{run.error}</p>
-                <p className="hint" style={{ marginTop: 8 }}>
-                  Resume picks up from the first unfinished stage or task{nextUp ? <> (<b>{stageTitle(nextUp.id)}</b>); Skip moves past it</> : null}. A follow-up message also
-                  continues the run, with your message passed to that stage; say “skip it” in the message to move past it instead.
-                </p>
-              </div>
-            </div>
-          )}
-
-          <FollowUpBox run={run} />
-
-          <Details run={run} events={events.data ?? []} />
-          <button className="btn ghost small" onClick={() => setDetails(false)}>Hide details</button>
-        </div>
-        </div>
-        )}
+            onOpen={setOpen} />
       </div>
       {open && <ArtifactModal runId={id} name={open} version={run.updatedAt} onClose={() => setOpen(undefined)} />}
     </>
@@ -231,9 +146,9 @@ export function RunPage({ id }: { id: string }) {
 
 /** The run page by default: the prompt, then each agent call in order (live while it runs, its output once done),
  *  acceptance criteria folded in, one card for what needs you, and the reply box. */
-function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen, onDetails }: {
+function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }: {
   run: Run; current?: StageState; defOf: (sid: string) => StageDef | undefined; files: string[]; events: LogEvent[];
-  criteriaStage?: string; onOpen: (f: string) => void; onDetails: () => void;
+  criteriaStage?: string; onOpen: (f: string) => void;
 }) {
   const invs = run.invocations;
   const firstOfFollowUp = new Map<number, string>();
@@ -309,7 +224,6 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen, o
         </div>
       )}
       <FollowUpBox run={run} />
-      <button className="btn ghost small simple-details" onClick={onDetails}>Pipeline view</button>
     </div>
   );
 }
