@@ -503,9 +503,23 @@ button.task-row:hover { background: var(--tint-xs); }
 .diff-pre span.add { color: var(--green-fg); }
 .diff-pre span.del { color: var(--red-fg); }
 .diff-pre span.hunk { color: var(--text-3); }
-.simple-run { max-width: 860px; margin: 0 auto; padding: 22px 22px 40px; display: flex; flex-direction: column; gap: 16px; }
+.timeline { display: flex; flex-direction: column; gap: 14px; }
+.timeline > .bubble.prompt { max-height: 132px; overflow: auto; }
+.call { padding: 2px 0 2px 14px; border-left: 2px solid var(--line); }
+.call.running { border-left-color: var(--run); }
+.call.failed, .call.cancelled { border-left-color: color-mix(in srgb, var(--red) 55%, transparent); }
+.call-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.call-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.call-activity { margin-top: 6px; font-size: 12.5px; color: var(--run-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-out { margin-top: 6px; color: var(--text-2); font-size: 13px; }
+.call-out.bad { color: var(--red-fg); }
+.ac-box { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.ac-box > summary { cursor: pointer; font-size: 13px; font-weight: 560; list-style: none; }
+.ac-box > summary::-webkit-details-marker { display: none; }
+.ac-box > summary::before { content: '▸ '; color: var(--text-3); }
+.ac-box[open] > summary::before { content: '▾ '; }
+.ac-box[open] > summary { margin-bottom: 10px; }
 .simple-details { align-self: flex-start; }
-.simple-run > .bubble { max-height: 132px; overflow: auto; }
 .team-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }

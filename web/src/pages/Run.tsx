@@ -138,7 +138,12 @@ export function RunPage({ id }: { id: string }) {
       />
       <div className="scroll">
         {!details ? (
-          <SimpleRun run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} onDetails={() => setDetails(true)} />
+          <div className="run-layout">
+            <aside className="agents-side" aria-label="Agents and artifacts">
+              <SideColumn run={run} running={running} files={files} onOpen={setOpen} />
+            </aside>
+            <Timeline run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} criteriaStage={criteriaAfter} onDetails={() => setDetails(true)} />
+          </div>
         ) : (
         <div className="run-layout">
         <aside className="agents-side" aria-label="Agents and artifacts">
@@ -228,69 +233,103 @@ export function RunPage({ id }: { id: string }) {
 
 // ---------------------------------------------------------------- simple view
 
-/** The run page by default: the request, one card for what is happening or what needs you, the result, and the reply box. */
-function SimpleRun({ run, current, defOf, files, events, onDetails }: {
-  run: Run; current?: StageState; defOf: (sid: string) => StageDef | undefined; files: string[]; events: LogEvent[]; onDetails: () => void;
+/** The run page by default: the prompt, then each agent call in order (live while it runs, its output once done),
+ *  acceptance criteria folded in, one card for what needs you, and the reply box. */
+function Timeline({ run, current, defOf, files, events, criteriaStage, onDetails }: {
+  run: Run; current?: StageState; defOf: (sid: string) => StageDef | undefined; files: string[]; events: LogEvent[];
+  criteriaStage?: string; onDetails: () => void;
 }) {
-  const done = run.stages.filter((s) => s.status === 'done' || s.status === 'skipped').length;
-  const total = run.stages.length;
-  const checks = run.criteria.length;
-  const passed = run.criteria.filter((c) => c.status === 'pass').length;
+  const invs = run.invocations;
+  const firstOfFollowUp = new Map<number, string>();
+  for (const i of invs) {
+    const n = followUpOf(i.stageId);
+    if (n !== undefined && !firstOfFollowUp.has(n)) firstOfFollowUp.set(n, i.id);
+  }
+  const acAfter = criteriaStage ? [...invs].reverse().find((i) => i.stageId === criteriaStage)?.id : undefined;
+  const pendingFollowUps = (run.followUps ?? []).filter((f) => !firstOfFollowUp.has(f.n));
+  const working = run.status === 'running' || run.status === 'queued';
   const waitingVerify = current?.status === 'awaiting_approval' && current.type === 'verify';
   const produced = current ? (defOf(current.id)?.produces ?? []).filter((f) => files.includes(f)) : [];
-  let card;
-  if (run.status === 'awaiting_approval' && current) {
-    card = (
-      <div className="block needs">
-        <div className="block-head"><StatusIcon status="awaiting_approval" size={18} /><span className="title">Needs you</span></div>
-        <div className="block-body stack">{waitingVerify ? <ReviewGate run={run} /> : <Approval run={run} st={current} file={produced[0]} />}</div>
-      </div>
-    );
-  } else if (run.status === 'running' || run.status === 'queued') {
-    card = (
-      <div className="block">
-        <div className="block-head">
-          <StatusIcon status="running" size={18} />
-          <span className="title">Working{current ? ` · ${title(current.id)}` : ''}</span>
-          {total > 0 && <span className="aside">step {Math.min(done + 1, total)} of {total}</span>}
-        </div>
-        <div className="block-body">
-          <p className="say" style={{ margin: 0 }}>{run.activity ? run.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Starting…'}</p>
-          <p className="hint" style={{ marginBottom: 0 }}>You'll get a notice when it needs you or is done. You can leave this page.</p>
-        </div>
-      </div>
-    );
-  } else if (run.status === 'completed') {
-    card = (
-      <div className="block">
-        <div className="block-head">
-          <StatusIcon status="done" size={18} />
-          <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
-          {checks > 0 && <span className="aside">{passed} of {checks} checks passed</span>}
-        </div>
-        <div className="block-body say">
-          {run.merged ? 'Done. Ask for more below if you need it.' : <>Look at the changes below, then <b>Accept & merge</b> at the top. Not right? Say what to change below.</>}
-        </div>
-      </div>
-    );
-  } else {
-    card = (
-      <div className="block bad">
-        <div className="block-head"><StatusIcon status="failed" size={18} /><span className="title">{run.status === 'cancelled' ? 'Stopped' : 'Stopped with a problem'}</span></div>
-        <div className="block-body">
-          {run.error && <p className="say" style={{ margin: 0 }}>{run.error.split('\n')[0]}</p>}
-          <p className="hint" style={{ marginBottom: 0 }}>Press <b>Resume</b> at the top to continue, or say below how to continue.</p>
-        </div>
-      </div>
-    );
-  }
+  const checks = run.criteria.length;
+  const passed = run.criteria.filter((c) => c.status === 'pass').length;
+  const followUpBubble = (n: number) => {
+    const f = run.followUps?.find((x) => x.n === n);
+    return f ? <div className="bubble">{f.message}</div> : null;
+  };
+
   return (
-    <div className="simple-run">
-      <div className="bubble">{unfence(run.prompt)}</div>
-      {card}
+    <div className="convo timeline">
+      <div className="bubble prompt">{unfence(run.prompt)}</div>
+      {invs.map((inv) => {
+        const n = followUpOf(inv.stageId);
+        return (
+          <div key={inv.id} className="stack" style={{ gap: 14 }}>
+            {n !== undefined && firstOfFollowUp.get(n) === inv.id && followUpBubble(n)}
+            <Call inv={inv} />
+            {inv.id === acAfter && checks > 0 && (
+              <details className="ac-box">
+                <summary>Acceptance criteria <span className="muted">· {checks} {passed ? `· ${passed} passed` : ''}</span></summary>
+                <Criteria run={run} />
+              </details>
+            )}
+          </div>
+        );
+      })}
+      {pendingFollowUps.map((f) => <div key={f.n}>{followUpBubble(f.n)}</div>)}
+      {working && !invs.some((i) => i.status === 'running') && <p className="muted row" style={{ gap: 8, margin: 0 }}><StatusIcon status="running" size={13} /> Working…</p>}
+
+      {run.status === 'awaiting_approval' && current && (
+        <div className="block needs">
+          <div className="block-head"><StatusIcon status="awaiting_approval" size={18} /><span className="title">Needs you</span></div>
+          <div className="block-body stack">{waitingVerify ? <ReviewGate run={run} /> : <Approval run={run} st={current} file={produced[0]} />}</div>
+        </div>
+      )}
+      {run.status === 'completed' && (
+        <div className="block">
+          <div className="block-head">
+            <StatusIcon status="done" size={18} />
+            <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
+            {checks > 0 && <span className="aside">{passed} of {checks} checks passed</span>}
+          </div>
+          {!run.merged && <div className="block-body say">Look at the changes, then <b>Accept & merge</b> at the top. Not right? Say what to change below.</div>}
+        </div>
+      )}
       {run.status === 'completed' && !run.merged && <Details run={run} events={events} />}
+      {['failed', 'cancelled', 'interrupted'].includes(run.status) && (
+        <div className="block bad">
+          <div className="block-head"><StatusIcon status="failed" size={18} /><span className="title">{run.status === 'cancelled' ? 'Stopped' : 'Stopped with a problem'}</span></div>
+          <div className="block-body">
+            {run.error && <p className="say" style={{ margin: 0 }}>{run.error.split('\n')[0]}</p>}
+            <p className="hint" style={{ marginBottom: 0 }}>Press <b>Resume</b> at the top to continue, or say below how to continue.</p>
+          </div>
+        </div>
+      )}
       <FollowUpBox run={run} />
-      <button className="btn ghost small simple-details" onClick={onDetails}>Show details (steps, checks, agents, logs)</button>
+      <button className="btn ghost small simple-details" onClick={onDetails}>Pipeline view</button>
+    </div>
+  );
+}
+
+/** One agent call: who and what; while running, what it's doing; once done, what it said. */
+function Call({ inv }: { inv: Run['invocations'][number] }) {
+  const running = inv.status === 'running';
+  return (
+    <div className={`call ${inv.status}`}>
+      <div className="call-head">
+        <AgentIcon name={inv.agent} stageId={inv.stageId} />
+        <b>{agentLabel(inv.agent, inv.stageId) ?? inv.agent}</b>
+        <span className="muted call-label">{inv.label}</span>
+        <span className="spacer" />
+        {(running || inv.status === 'failed') && <StatusIcon status={inv.status} size={13} />}
+        <span className="muted small">{duration(inv.startedAt, inv.endedAt)}</span>
+      </div>
+      {running ? (
+        <div className="call-activity">{inv.activity ? inv.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Thinking…'}</div>
+      ) : inv.status !== 'done' && inv.error ? (
+        <div className="call-out bad">{inv.error.split('\n')[0]}</div>
+      ) : inv.summary ? (
+        <div className="call-out"><Collapsible text={inv.summary} /></div>
+      ) : null}
     </div>
   );
 }
