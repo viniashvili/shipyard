@@ -5,9 +5,10 @@ import {
   type ChatMessage, type ChatSummary, type Library, type Proposal, type ToolUse,
 } from '../api.ts';
 import { Action, ErrorNote, Link, Markdown, ago } from '../components.tsx';
-import { AgentIcon, StatusIcon } from '../icons.tsx';
+import { StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
+import { CHAT_MODELS, modelLabel, settingsChatModel } from '../models.ts';
 import { RunCard } from './RunCard.tsx';
 import { COMPACT_HINT, CompactButton, CompactedDivider, ContextMeter, HandoffChip, HandoffDialog } from './ChatContext.tsx';
 
@@ -33,7 +34,7 @@ function upsertMessage(list: ChatMessage[], m: ChatMessage) {
 const shorten = (s: string, n = 80) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** Create an empty chat in a project (shared by the chat tab, "New chat" buttons and the palette). */
-export const createChat = (projectId: string) => api<ChatSummary>('POST', `/projects/${projectId}/chats`, {});
+export const createChat = (projectId: string, model?: string) => api<ChatSummary>('POST', `/projects/${projectId}/chats`, model ? { model } : {});
 
 /**
  * "New chat" entry point: a fresh chat in `projectId`, else in the project with the latest run
@@ -84,8 +85,8 @@ export function ChatTab({ projectId, chatId }: { projectId: string; chatId?: str
   const current = chats?.find((c) => c.id === selected);
   const open = (id: string) => { setDrawer(false); navigate(`/projects/${projectId}/chat/${id}`); };
 
-  const create = async () => {
-    const c = await createChat(projectId);
+  const create = async (model?: string) => {
+    const c = await createChat(projectId, model);
     setChats((l) => upsertChat(l ?? [], c));
     return c;
   };
@@ -202,7 +203,7 @@ function ChatList({ projectId, chats, error, selected, busy, open, onPick, onNew
 // ---------------------------------------------------------------- pane
 function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCreate, onCreated, onToggleList }: {
   projectId: string; chatId?: string; summary?: ChatSummary; streamingList: boolean;
-  onSummary: (c: ChatSummary) => void; onCreate: () => Promise<ChatSummary>; onCreated: (id: string) => void; onToggleList: () => void;
+  onSummary: (c: ChatSummary) => void; onCreate: (model?: string) => Promise<ChatSummary>; onCreated: (id: string) => void; onToggleList: () => void;
 }) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === projectId);
@@ -220,6 +221,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
   const [hint, setHint] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const compacting = !!summary?.compacting;
+  const [pendingModel, setPendingModel] = useState<string | null>(null);
   const [newBelow, setNewBelow] = useState(false);
   const thread = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -311,7 +313,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
     stick.current = true;
     try {
       let id = chatId;
-      if (!id) id = (await onCreate()).id;
+      if (!id) id = (await onCreate(pendingModel ?? undefined)).id;
       const r = await api<{ message: ChatMessage }>('POST', `/projects/${projectId}/chats/${id}/messages`, { text: value });
       setMessages((l) => upsertMessage(l, r.message));
       setPending((p) => p.slice(1));
@@ -357,11 +359,20 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
     for (let i = idx - 1; i >= 0; i--) if (messages[i].kind === 'user') return (messages[i] as Extract<ChatMessage, { kind: 'user' }>).text;
     return undefined;
   };
+  const chooseModel = async (model: string | null) => {
+    setComposerErr(undefined);
+    if (!chatId || !summary) { setPendingModel(model); return; }
+    const before = summary;
+    onSummary({ ...summary, model });
+    try { onSummary(await api<ChatSummary>('PATCH', base, { model })); }
+    catch (e) { onSummary(before); setComposerErr((e as Error).message); }
+  };
   const patchMessage = (m: ChatMessage) => setMessages((l) => upsertMessage(l, m));
   const hasDraftContent = !!draft && (!!draft.text || draft.tools.length > 0);
   const empty = loaded && !messages.length && !pending.length && !streaming;
   const title = summary?.title ?? 'New chat';
   const disabled = project && !project.exists;
+  const emptyLibrary = !!lib.data && lib.data.agents.length === 0 && lib.data.workflows.length === 0;
 
   return (
     <section className="chat-pane">
@@ -376,14 +387,16 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
           {error && <div className="stack"><ErrorNote error={error} /><div><button className="btn small" onClick={reload}>Retry</button></div></div>}
           {empty && (
             <div className="empty chat-empty">
-              <AgentIcon name="lead" size="lg" />
+              <MessageSquare size={28} className="muted" aria-hidden />
               <h2>Chat about {project?.name ?? 'this project'}</h2>
               <p className="hint">The assistant can answer questions, look through the repo and propose tasks. Nothing starts until you press Start.</p>
-              {lib.data && lib.data.agents.length === 0 && (
-                <p className="hint">No agents yet — tasks will run with the default assistant. <Link to={`/projects/${projectId}/agents/definitions`}>Add agents in Definitions</Link>.</p>
+              {emptyLibrary && (
+                <div className="note info" role="status">
+                  Your library is empty, so chat can't propose runs yet. Create an agent or workflow first, for example with Generate with AI, in <Link to={`/projects/${projectId}/agents/definitions`}>Definitions</Link>.
+                </div>
               )}
               <div className="row wrap" style={{ justifyContent: 'center' }}>
-                {SUGGESTIONS.map((s) => (
+                {(emptyLibrary ? SUGGESTIONS.slice(0, 2) : SUGGESTIONS).map((s) => (
                   <button key={s} className="chip" onClick={() => { setText(s); input.current?.focus(); }}>{s}</button>
                 ))}
               </div>
@@ -450,6 +463,11 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
             {(hint || compacting) && <span className="action-error">{compacting ? COMPACT_HINT : HINT_BUSY}</span>}
             {composerErr && <span className="action-error">{composerErr}</span>}
             <span className="spacer" />
+            <ChatModelPicker
+              value={chatId ? summary?.model ?? null : pendingModel}
+              defaultModel={summary?.effectiveModel ?? settingsChatModel(ui.settings ?? {})}
+              disabled={!loaded || compacting || !!disabled} streaming={streaming} onChange={chooseModel}
+            />
             <ContextMeter tokens={summary?.contextTokens} window={summary?.contextWindow} busy={streaming || compacting} />
             <CompactButton
               projectId={projectId} chatId={chatId} summary={summary} streaming={streaming} disabled={!!disabled}
@@ -477,8 +495,26 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
   );
 }
 
+const CHAT_MODEL_LABELS: Record<string, string> = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
+
+/** Per-chat model choice. Empty value = follow the project/Settings model. */
+export function ChatModelPicker({ value, defaultModel, disabled, streaming, onChange }: {
+  value: string | null; defaultModel: string; disabled: boolean; streaming?: boolean; onChange: (m: string | null) => void;
+}) {
+  return (
+    <select
+      className="chat-model-select" aria-label="Chat model" value={value ?? ''} disabled={disabled}
+      title={streaming ? 'Applies to the next message' : 'Model for this chat'}
+      onChange={(e) => onChange(e.target.value || null)}
+    >
+      <option value="">{`Default (${modelLabel(defaultModel)})`}</option>
+      {CHAT_MODELS.map((m) => <option key={m} value={m}>{CHAT_MODEL_LABELS[m]}</option>)}
+    </select>
+  );
+}
+
 /**
- * The lead proposes runs mid-reply, so a proposal is stored before the reply text it belongs to.
+ * The assistant proposes runs mid-reply, so a proposal is stored before the reply text it belongs to.
  * Show each turn's proposals after the assistant's reply, so the card follows its explanation.
  */
 function inTurnOrder<M extends { kind: string }>(messages: M[]): { m: M; i: number }[] {
@@ -492,7 +528,7 @@ function inTurnOrder<M extends { kind: string }>(messages: M[]): { m: M; i: numb
   return [...out, ...held];
 }
 
-/** The lead's own tools read better as actions. */
+/** The assistant's own tools read better as actions. */
 const TOOL_LABELS: Record<string, string> = {
   mcp__shipyard__propose_run: 'Proposed a run',
   mcp__shipyard__propose_follow_up: 'Proposed a follow-up',

@@ -80,6 +80,8 @@ export interface Settings {
   maxParallelRuns: number;
   confirmDestructive: boolean;
   landingPage: LandingPage;
+  /** Model for chat, run triage and Generate with AI: opus, sonnet or haiku; null = follow the fallback. */
+  chatModel?: string | null;
 }
 export type LandingPage = 'runs' | 'chat' | 'last';
 export type ModePreview = Record<LibraryMode, { agents: string[]; workflows: string[] }>;
@@ -104,7 +106,7 @@ export interface ProjectConfig {
   previewCommand?: string;
   /** Path prefixes that count as UI; browser checks only run when a change touches them. */
   uiPaths?: string[];
-  /** Start the lead's chat proposals immediately. Absent = false. */
+  /** Start the assistant's chat proposals immediately. Absent = false. */
   chatAutoStart?: boolean;
 }
 
@@ -248,6 +250,10 @@ export interface ChatSummary {
   contextWindow?: number | null;
   handoffAt?: string | null;
   compacting?: boolean;
+  /** The model picked for this chat; null/absent = default. */
+  model?: string | null;
+  /** Server-resolved model alias for the next turn. */
+  effectiveModel?: string;
 }
 
 export interface ToolUse {

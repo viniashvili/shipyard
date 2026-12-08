@@ -12,12 +12,12 @@ const base: Settings = {
   defaultModel: null, maxParallelRuns: 6, confirmDestructive: true, landingPage: 'runs',
 };
 const modes = {
-  empty: { agents: ['lead'], workflows: [] },
-  starter: { agents: ['lead', 'engineer', 'reviewer'], workflows: ['quick', 'bugfix', 'feature'] },
-  full: { agents: ['lead', 'engineer', 'reviewer', 'architect', 'designer'], workflows: ['quick', 'bugfix', 'feature', 'full-build'] },
+  empty: { agents: [], workflows: [] },
+  starter: { agents: ['engineer', 'reviewer'], workflows: ['quick', 'bugfix', 'feature'] },
+  full: { agents: ['engineer', 'reviewer', 'architect', 'designer'], workflows: ['quick', 'bugfix', 'feature', 'full-build'] },
 };
 const library = {
-  agents: ['lead', 'engineer', 'reviewer'].map((name) => ({ name, description: '', tools: [], prompt: '', source: 'builtin', path: '', overrides: [] })),
+  agents: ['engineer', 'reviewer'].map((name) => ({ name, description: '', tools: [], prompt: '', source: 'builtin', path: '', overrides: [] })),
   workflows: ['quick', 'bugfix', 'feature'].map((name) => ({ name, description: '', stages: [], source: 'builtin', path: '', overrides: [], raw: '' })),
   errors: [],
 };
@@ -63,9 +63,9 @@ describe('SettingsPage', () => {
   it('renders the workspace group with mode counts, and the group nav', async () => {
     mount();
     for (const n of ['Built-in agents and workflows', 'New runs', 'Models']) expect(screen.getByRole('heading', { name: n })).toBeInTheDocument();
-    expect(await screen.findByText('1 agent · 0 workflows')).toBeInTheDocument();
-    expect(screen.getByText('3 agents · 3 workflows')).toBeInTheDocument();
-    expect(screen.getByText('5 agents · 4 workflows')).toBeInTheDocument();
+    expect(await screen.findByText('0 agents · 0 workflows')).toBeInTheDocument();
+    expect(screen.getByText('2 agents · 3 workflows')).toBeInTheDocument();
+    expect(screen.getByText('4 agents · 4 workflows')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: 'Settings groups' });
     expect(Array.from(nav.querySelectorAll('a')).map((a) => a.textContent)).toEqual(['General', 'Workspace', 'Connections']);
@@ -188,7 +188,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(btn).not.toBeDisabled());
     fireEvent.click(btn);
     await waitFor(() => expect(puts()).toHaveLength(1));
-    expect(puts()[0].body).toEqual({ models: { architect: 'opus', lead: 'haiku', engineer: 'haiku', reviewer: 'haiku' } });
+    expect(puts()[0].body).toEqual({ models: { architect: 'opus', engineer: 'haiku', reviewer: 'haiku' } });
   });
 
   it('warns about a hidden default workflow without clearing it', async () => {
@@ -243,5 +243,42 @@ describe('SettingsPage', () => {
     expect(container.querySelector('.settings-body')).toBe(scroll);
     expect(scroll.scrollTo).toHaveBeenCalledWith({ top: 0 });
     expect(container.querySelector('.conn-list')).not.toBeNull();
+  });
+
+  it('saves the chat model, clears it with Default, and reverts on error', async () => {
+    mount();
+    const sel = await screen.findByLabelText('Chat model');
+    fireEvent.change(sel, { target: { value: 'haiku' } });
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0].body).toEqual({ chatModel: 'haiku' });
+    fireEvent.change(sel, { target: { value: '' } });
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(puts()[1].body).toEqual({ chatModel: null });
+    routes['PUT /api/settings'] = () => ({ status: 400, json: { error: 'nope' } });
+    fireEvent.change(sel, { target: { value: 'opus' } });
+    expect(await screen.findByText(/Couldn't save/)).toBeInTheDocument();
+    expect((sel as HTMLSelectElement).value).toBe('');
+  });
+
+  it('hints which model chat will use, including the models.lead-only case', async () => {
+    mount({ ...base, chatModel: 'haiku' });
+    expect(await screen.findByText(/Chat will use Haiku 4.5\./)).toBeInTheDocument();
+    expect(screen.getByLabelText('Chat model')).toHaveAccessibleDescription(/Chat will use Haiku 4.5/);
+  });
+
+  it('uses the legacy models.lead value for the hint without showing a lead row or warning', async () => {
+    mount({ ...base, models: { lead: 'opus' } });
+    expect(await screen.findByText(/Chat will use Opus 5.5\./)).toBeInTheDocument();
+    expect((screen.getByLabelText('Chat model') as HTMLSelectElement).value).toBe('');
+    await screen.findByLabelText('engineer');
+    expect(screen.queryByLabelText('lead')).toBeNull();
+    expect(screen.queryByText(/saved but unused/)).toBeNull();
+  });
+
+  it('empty mode card shows nothing built in', async () => {
+    mount({ ...base, libraryMode: 'empty' });
+    expect(await screen.findByText('0 agents · 0 workflows')).toBeInTheDocument();
+    expect(screen.getByText('Nothing built in.')).toBeInTheDocument();
+    expect(screen.queryByText(/lead/i)).toBeNull();
   });
 });
