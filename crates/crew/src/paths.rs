@@ -15,20 +15,34 @@ pub fn set_app_root(dir: PathBuf) {
     let _ = ROOT.set(dir);
 }
 
-/// Where `library/` and `web/dist` live: `ORCH_APP_ROOT` if set; the app bundle's
-/// `Contents/Resources` when running from inside `Shipyard.app` (the `shipyard` installed by the app);
-/// otherwise the repository this binary was built from.
+/// Directories that may hold the bundled `library/` and `web/dist`, relative to the executable, best first.
+pub fn bundled_root_candidates(exe: &Path, os: &str) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else { return Vec::new() };
+    if os == "macos" {
+        return dir.parent().map(|c| vec![c.join("Resources")]).unwrap_or_default();
+    }
+    let mut out = Vec::new();
+    if let Some(up) = dir.parent() {
+        out.push(up.join("lib").join("Shipyard"));
+    }
+    out.push(dir.to_path_buf());
+    out.push(PathBuf::from("/usr/lib/Shipyard"));
+    out
+}
+
+fn first_with_library(cands: Vec<PathBuf>) -> Option<PathBuf> {
+    cands.into_iter().find(|c| c.join("library").is_dir())
+}
+
+/// Where `library/` and `web/dist` live: `ORCH_APP_ROOT` if set; the app's bundled resources when running
+/// from an installed app (macOS `Contents/Resources`, Linux `lib/Shipyard` or next to the executable; the
+/// `shipyard` CLI is usually a symlink into it); otherwise the repository this binary was built from.
 pub fn app_root() -> &'static Path {
     ROOT.get_or_init(|| {
         if let Some(p) = std::env::var_os("ORCH_APP_ROOT") {
             return PathBuf::from(p);
         }
-        // `shipyard` is usually a symlink into the bundle: resolve it to find Contents/Resources.
-        let bundled = std::env::current_exe()
-            .and_then(|e| e.canonicalize())
-            .ok()
-            .and_then(|e| Some(e.parent()?.parent()?.join("Resources")))
-            .filter(|r| r.join("library").is_dir());
+        let bundled = std::env::current_exe().and_then(|e| e.canonicalize()).ok().and_then(|e| first_with_library(bundled_root_candidates(&e, std::env::consts::OS)));
         bundled.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap_or_else(|_| PathBuf::from(".")))
     })
 }
@@ -45,8 +59,12 @@ pub fn orch_home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| match std::env::var_os("ORCH_HOME") {
         Some(p) => PathBuf::from(p),
-        None => dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".agents-orchestrator"),
+        None => default_orch_home(&dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))),
     })
+}
+
+fn default_orch_home(home: &Path) -> PathBuf {
+    home.join(".agents-orchestrator")
 }
 
 pub fn global_library() -> PathBuf {
@@ -127,4 +145,62 @@ pub fn clip(s: &str, n: usize) -> String {
     let mut out: String = s.chars().take(n).collect();
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("shipyard-paths-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn resolve(exe: &Path, os: &str) -> Option<PathBuf> {
+        first_with_library(bundled_root_candidates(exe, os))
+    }
+
+    #[test]
+    fn linux_deb_layout() {
+        let t = tmp("deb");
+        fs::create_dir_all(t.join("usr/bin")).unwrap();
+        fs::create_dir_all(t.join("usr/lib/Shipyard/library")).unwrap();
+        assert_eq!(resolve(&t.join("usr/bin/shipyard"), "linux"), Some(t.join("usr/lib/Shipyard")));
+        let _ = fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn linux_next_to_exe() {
+        let t = tmp("beside");
+        fs::create_dir_all(t.join("app/library")).unwrap();
+        assert_eq!(resolve(&t.join("app/shipyard"), "linux"), Some(t.join("app")));
+        let _ = fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn macos_bundle_layout() {
+        let t = tmp("mac");
+        fs::create_dir_all(t.join("Contents/Resources/library")).unwrap();
+        assert_eq!(bundled_root_candidates(&t.join("Contents/MacOS/x"), "macos"), vec![t.join("Contents/Resources")]);
+        assert_eq!(resolve(&t.join("Contents/MacOS/x"), "macos"), Some(t.join("Contents/Resources")));
+        let _ = fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn first_candidate_with_library_wins() {
+        let t = tmp("first");
+        fs::create_dir_all(t.join("b/library")).unwrap();
+        fs::create_dir_all(t.join("c/library")).unwrap();
+        assert_eq!(first_with_library(vec![t.join("a"), t.join("b"), t.join("c")]), Some(t.join("b")));
+        assert_eq!(first_with_library(vec![t.join("a")]), None);
+        let _ = fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn default_home_unchanged() {
+        assert!(default_orch_home(Path::new("/h/u")).ends_with(".agents-orchestrator"));
+        assert_eq!(default_orch_home(Path::new("/h/u")), PathBuf::from("/h/u/.agents-orchestrator"));
+    }
 }
