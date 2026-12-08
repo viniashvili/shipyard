@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { api, navigate, useFetch } from '../api.ts';
-import { Action, ErrorNote, Tabs } from '../components.tsx';
+import { Action, ErrorNote, RadioSeg, Tabs } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { NewChatButton, Topbar } from '../App.tsx';
 import { DockBanner, Kanban } from './Board.tsx';
@@ -10,13 +10,23 @@ import { SkillsPage } from './Skills.tsx';
 import { ChatTab } from './Chat.tsx';
 import { CompactSettings, DEFAULT_COMPACT_THRESHOLD } from './ChatCompactSettings.tsx';
 
-type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'skills' | 'settings';
-const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['skills', 'Skills'], ['settings', 'Settings']];
+type Tab = 'chat' | 'board' | 'team' | 'settings';
+const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['team', 'Team'], ['settings', 'Settings']];
+/** The Team tab's sections; each keeps its own URL (/projects/<id>/agents, …). */
+type Section = 'agents' | 'workflows' | 'skills';
+const SECTIONS: { id: Section; label: string }[] = [{ id: 'agents', label: 'Agents' }, { id: 'workflows', label: 'Workflows' }, { id: 'skills', label: 'Skills' }];
+
+const SECTION_HINT: Record<Section, string> = {
+  agents: 'Who is on the team: each agent\'s role, instructions, tools and model.',
+  workflows: 'In which order the team works, and where it stops for you. The defaults are fine to start.',
+  skills: 'Extra know-how agents can use, like design guidelines.',
+};
 
 export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === id);
-  const current = (TABS.some(([t]) => t === tab) ? tab : 'chat') as Tab;
+  const section = (SECTIONS.some((x) => x.id === tab) ? tab : tab === 'team' ? 'agents' : undefined) as Section | undefined;
+  const current = (section ? 'team' : TABS.some(([t]) => t === tab) ? tab : 'chat') as Tab;
 
   if (!project) {
     return (
@@ -35,7 +45,7 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
         sub={<span className="mono">{project.path}</span>}
         actions={
           <>
-            <Tabs<Tab> value={current} onChange={(t) => navigate(`/projects/${id}${t === 'chat' ? '' : `/${t}`}`)} tabs={TABS} />
+            <Tabs<Tab> value={current} onChange={(t) => navigate(`/projects/${id}${t === 'chat' ? '' : t === 'team' ? '/agents' : `/${t}`}`)} tabs={TABS} />
             <NewChatButton projectId={id} />
           </>
         }
@@ -54,9 +64,17 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
             <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />
           </>
         )}
-        {current === 'agents' && <div className="page"><ProjectDefs kind="agents" projectId={id} /></div>}
-        {current === 'workflows' && <div className="page"><ProjectDefs kind="workflows" projectId={id} /></div>}
-        {current === 'skills' && <div className="page"><SkillsPage key={id} projectId={id} /></div>}
+        {current === 'team' && section && (
+          <div className="page">
+            <div className="team-switch">
+              <RadioSeg<Section> label="Team" value={section} items={SECTIONS} onChange={(v) => navigate(`/projects/${id}/${v}`)} />
+              <span className="hint">{SECTION_HINT[section]}</span>
+            </div>
+            {section === 'agents' && <ProjectDefs kind="agents" projectId={id} />}
+            {section === 'workflows' && <ProjectDefs kind="workflows" projectId={id} />}
+            {section === 'skills' && <SkillsPage key={id} projectId={id} />}
+          </div>
+        )}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
       </div>
       )}
