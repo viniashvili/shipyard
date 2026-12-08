@@ -528,7 +528,6 @@ button.task-row:hover { background: var(--tint-xs); }
 .ac-box[open] > summary::before { content: '▾ '; }
 .ac-box[open] > summary { margin-bottom: 10px; }
 .simple-details { align-self: flex-start; }
-.lib-intro { margin: 0 0 14px; }
 .split.lib > .card { background: color-mix(in srgb, var(--card) 55%, transparent); border-color: var(--line); backdrop-filter: blur(12px); }
 .def-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 .def-card {
