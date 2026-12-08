@@ -13,7 +13,8 @@ context: |
     cargo run -q -p shipyard-cli -- serve &           # then http://127.0.0.1:4399
   Register a scratch project with: curl -X POST localhost:4399/api/projects -H 'content-type: application/json'
   -d '{"path":"<a temp git repo>","initGit":true}'. Real agent runs and chat messages cost money: use
-  "modelOverride":"haiku" for runs and set models: {lead: haiku} in the scratch project's config for chats.
+  "modelOverride":"haiku" for runs and set models: {lead: haiku} in the scratch project's config (it sets the chat and triage model;
+  Settings > Chat model does the same globally).
   Check the UI with headless Chrome against port 4399. Stop the server when done.
   src-tauri needs its bundled CLI to compile; test with `cargo test -p crew`, not the whole workspace.
 

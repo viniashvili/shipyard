@@ -142,6 +142,10 @@ pub struct Settings {
     pub confirm_destructive: bool,
     #[serde(default)]
     pub landing_page: Landing,
+    /// Model for chat, triage and Generate/Edit with AI (opus, sonnet or haiku). Null: fall back to
+    /// `models.lead`, then `defaultModel`.
+    #[serde(default)]
+    pub chat_model: Option<String>,
 }
 
 impl Settings {
@@ -161,6 +165,7 @@ impl Settings {
             max_parallel_runs: DEFAULT_MAX_PARALLEL,
             confirm_destructive: true,
             landing_page: Landing::default(),
+            chat_model: None,
         }
     }
 }
@@ -196,7 +201,7 @@ pub fn resolve_in(home: &Path) -> Settings {
 
 /// Validate a partial JSON body and return the merged settings. Writes nothing.
 pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
-    const KEYS: [&str; 14] = [
+    const KEYS: [&str; 15] = [
         "libraryMode",
         "onboardingCompleted",
         "defaultWorkflow",
@@ -211,6 +216,7 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         "maxParallelRuns",
         "confirmDestructive",
         "landingPage",
+        "chatModel",
     ];
     let bad = |msg: &str| coded("BAD_REQUEST", msg);
     let obj = patch
@@ -291,6 +297,14 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
     }
     if let Some(v) = obj.get("landingPage") {
         out.landing_page = en(v, "landingPage must be one of runs, chat, last")?;
+    }
+    if let Some(v) = obj.get("chatModel") {
+        let msg = "chatModel must be one of opus, sonnet, haiku, or null to clear it";
+        out.chat_model = match v {
+            Value::Null => None,
+            Value::String(m) => Some(crate::system_agents::normalize_chat_model(m).ok_or_else(|| bad(msg))?),
+            _ => return Err(bad(msg)),
+        };
     }
     Ok(out)
 }
@@ -403,7 +417,7 @@ mod tests {
         Settings::new(LibraryMode::Full, true)
     }
 
-    const NOTHING: &str = "nothing to update: send one or more of libraryMode, onboardingCompleted, defaultWorkflow, models, skipStages, theme, accent, density, fontSize, reducedMotion, defaultModel, maxParallelRuns, confirmDestructive, landingPage";
+    const NOTHING: &str = "nothing to update: send one or more of libraryMode, onboardingCompleted, defaultWorkflow, models, skipStages, theme, accent, density, fontSize, reducedMotion, defaultModel, maxParallelRuns, confirmDestructive, landingPage, chatModel";
 
     #[test]
     fn fresh_home_is_starter_and_only_settings_json_is_written() {
@@ -417,7 +431,7 @@ mod tests {
             json,
             json!({"libraryMode": "starter", "onboardingCompleted": false, "defaultWorkflow": "auto", "models": {}, "skipStages": [],
                    "theme": "graphite", "accent": "silver", "density": "comfortable", "fontSize": "medium", "reducedMotion": false,
-                   "defaultModel": null, "maxParallelRuns": 6, "confirmDestructive": true, "landingPage": "runs"})
+                   "defaultModel": null, "maxParallelRuns": 6, "confirmDestructive": true, "landingPage": "runs", "chatModel": null})
         );
         let _ = fs::remove_dir_all(&h);
     }
@@ -613,6 +627,26 @@ mod tests {
     }
 
     #[test]
+    fn chat_model_accepts_aliases_and_null_and_old_files_load() {
+        let h = home("chatmodel");
+        assert_eq!(update_in(&h, &json!({"chatModel": " Haiku "})).unwrap().chat_model.as_deref(), Some("haiku"));
+        assert_eq!(resolve_in(&h).chat_model.as_deref(), Some("haiku"));
+        assert_eq!(update_in(&h, &json!({"chatModel": "opus"})).unwrap().chat_model.as_deref(), Some("opus"));
+        assert_eq!(update_in(&h, &json!({"chatModel": null})).unwrap().chat_model, None);
+        assert_eq!(update_in(&h, &json!({"chatModel": "sonnet"})).unwrap().chat_model.as_deref(), Some("sonnet"));
+        // an old settings.json: models.lead and no chatModel
+        fs::write(
+            settings_file(&h),
+            r#"{"libraryMode":"full","onboardingCompleted":true,"models":{"lead":"haiku"}}"#,
+        )
+        .unwrap();
+        let s = resolve_in(&h);
+        assert_eq!((s.chat_model.clone(), s.models.get("lead").map(String::as_str)), (None, Some("haiku")));
+        assert_eq!(crate::system_agents::resolve_chat_model(None, None, &s), "haiku");
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
     fn every_invalid_value_is_bad_request_and_leaves_the_file_identical() {
         let h = home("invalid");
         update_in(&h, &json!({"theme": "dark", "models": {"lead": "haiku"}})).unwrap();
@@ -638,6 +672,11 @@ mod tests {
             json!({"defaultWorkflow": "   "}),
             json!({"defaultWorkflow": 5}),
             json!({"theme": "light", "accent": "pink"}),
+            json!({"chatModel": "gpt-4"}),
+            json!({"chatModel": ""}),
+            json!({"chatModel": 5}),
+            json!({"chatModel": ["opus"]}),
+            json!({"chatModel": "haiku", "theme": "purple"}),
         ];
         for b in bad {
             assert!(bad_request(update_in(&h, &b)), "{b}");

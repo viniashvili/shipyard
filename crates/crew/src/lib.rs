@@ -20,4 +20,5 @@ pub mod schemas;
 pub mod server;
 pub mod settings;
 pub mod store;
+pub mod system_agents;
 pub mod types;

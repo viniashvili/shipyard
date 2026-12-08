@@ -1,5 +1,5 @@
 import {
-  Bot, CircleCheck, CircleDashed, CircleDot, CircleX, ClipboardList, Crown, FlaskConical, GitMerge, LoaderCircle,
+  Bot, Compass, CircleCheck, CircleDashed, CircleDot, CircleX, ClipboardList, Crown, FlaskConical, GitMerge, LoaderCircle,
   Monitor, Network, Palette, PauseCircle, ScanEye, Server, Wrench, CircleSlash, Eye, type LucideIcon,
 } from 'lucide-react';
 import type { Run } from './api.ts';
@@ -25,8 +25,14 @@ export function agentStyle(name?: string): [LucideIcon, string] {
   return [Bot, FALLBACK[h % FALLBACK.length]];
 }
 
-export function AgentIcon({ name, size = 'md' }: { name?: string; size?: 'md' | 'lg' }) {
-  const [Icon, color] = agentStyle(name);
+/** Triage is done by a built-in system agent (stored as 'pilot', or 'lead' in old runs); show the step, never the agent name. */
+export const TRIAGE_LABEL = 'Triage';
+export const agentLabel = (agent?: string, stageId?: string) => (stageId === 'triage' ? TRIAGE_LABEL : agent);
+
+export function AgentIcon({ name, size = 'md', stageId }: { name?: string; size?: 'md' | 'lg'; stageId?: string }) {
+  const triage = stageId === 'triage';
+  const [Icon, color]: [LucideIcon, string] = triage ? [Compass, 'var(--text-2)'] : agentStyle(name);
+  if (triage) name = TRIAGE_LABEL;
   return (
     <span className={`agent-ico ${size === 'lg' ? 'lg' : ''}`} style={{ background: `color-mix(in srgb, ${color} 13%, transparent)`, color }} title={name}>
       <Icon size={size === 'lg' ? 16 : 13} strokeWidth={2.2} />

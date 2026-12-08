@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, Split, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
 import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration } from '../components.tsx';
-import { AgentIcon, StatusIcon, runState, toneOf } from '../icons.tsx';
+import { AgentIcon, StatusIcon, agentLabel, runState, toneOf } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { AgentRows, useRunningAgents, type Row } from './Agents.tsx';
@@ -93,7 +93,7 @@ export function RunPage({ id }: { id: string }) {
   return (
     <>
       <Topbar
-        icon={current?.agent ? <AgentIcon name={current.agent} /> : <StatusIcon status={run.merged ? 'done' : run.status} size={17} />}
+        icon={current?.agent ? <AgentIcon name={current.agent} stageId={current.id} /> : <StatusIcon status={run.merged ? 'done' : run.status} size={17} />}
         title={firstLine(run.prompt)}
         sub={project?.name}
         actions={
@@ -223,7 +223,7 @@ function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional
                 {state === 'failed' && <X size={11} aria-hidden className="hull-glyph" />}
                 {st.id}
               </span>
-              <span className="hull-agent">{st.agent ?? '—'}{state === 'awaiting' ? ' · inspection' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
+              <span className="hull-agent">{agentLabel(st.agent, st.id) ?? '—'}{state === 'awaiting' ? ' · inspection' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
               <span className="sr-only">{HULL_WORD[state]}</span>
             </li>
           );
@@ -248,10 +248,10 @@ function StageBlock({ run, st, def, files, events, onOpen }: {
   return (
     <div className={`block ${awaiting ? 'needs' : st.status === 'failed' ? 'bad' : ''}`}>
       <div className="block-head">
-        {isVerify ? <span className="agent-ico lg ok"><ShieldCheck size={16} /></span> : <AgentIcon name={st.agent} size="lg" />}
+        {isVerify ? <span className="agent-ico lg ok"><ShieldCheck size={16} /></span> : <AgentIcon name={st.agent} size="lg" stageId={st.id} />}
         <div>
           <div className="title">{followUpOf(st.id) !== undefined ? stageTitle(st.id) : isVerify ? 'Verification' : title(st.id)}</div>
-          <div className="muted small">{st.agent}{isVerify && def?.fixAgent ? ` · fixes by ${def.fixAgent}` : ''}</div>
+          <div className="muted small">{agentLabel(st.agent, st.id)}{isVerify && def?.fixAgent ? ` · fixes by ${def.fixAgent}` : ''}</div>
         </div>
         <span className="aside">
           {isVerify && st.iterations ? <span>round {st.iterations}{def?.maxIterations ? ` of ${def.maxIterations}` : ''}</span> : null}
@@ -340,7 +340,7 @@ function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }
     <div className="stack">
       <div className="gate-head"><span className="badge tone-warn">Inspection</span></div>
       <p className="say" style={{ margin: 0 }}>
-        Held for inspection. Approve to continue, or tell the {st.agent ?? 'agent'} what to change and it will redo this step.
+        Held for inspection. Approve to continue, or tell the {agentLabel(st.agent, st.id) ?? 'agent'} what to change and it will redo this step.
       </p>
       {doc && <div className="doc-preview"><div className="doc-name">{file}</div><Markdown source={doc} /></div>}
       {plan && (
@@ -609,9 +609,9 @@ function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[];
           <div className="block" role="list">
             {past.map((i) => (
               <div key={i.id} role="listitem" className="call-row" title={i.error ?? i.summary ?? ''}>
-                <AgentIcon name={i.agent} />
+                <AgentIcon name={i.agent} stageId={i.stageId} />
                 <div style={{ minWidth: 0 }}>
-                  <div className="name">{i.agent}</div>
+                  <div className="name">{agentLabel(i.agent, i.stageId)}</div>
                   <div className="sub">{i.label}</div>
                 </div>
                 <div className="call-meta">

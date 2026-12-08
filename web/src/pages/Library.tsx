@@ -15,7 +15,7 @@ const MODE_NAME: Record<LibraryMode, string> = { starter: 'Starter', full: 'Full
 const MODE_HINT: Record<LibraryMode, string> = {
   starter: 'Showing Quick, Bugfix and Feature and the agents they need. Your own definitions are always shown.',
   full: 'Showing every built-in agent and workflow. Your own definitions are always shown.',
-  empty: 'Hiding built-in agents and workflows, except lead, which Shipyard always needs. Your own definitions are always shown.',
+  empty: 'Hiding all built-in agents and workflows. Your own definitions are always shown.',
 };
 
 /** Lives outside LibraryEditor so it keeps focus when the lists reload. */

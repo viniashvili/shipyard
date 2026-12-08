@@ -4,8 +4,9 @@ import { api, ApiError, type AgentDef, type WorkflowDef } from '../api.ts';
 import type { GenerateResult, GeneratedAgent, ReviseRequest } from '../types.ts';
 import { Modal } from '../components.tsx';
 import { diffLines, diffList, type DiffLine } from '../diff.ts';
-import { MODELS, saveModel, storedModel, type GenModel } from '../generateModel.ts';
-import { modelLabel } from '../models.ts';
+import { MODELS, modelField, saveModel, storedModel, type GenChoice } from '../generateModel.ts';
+import { useUi } from '../ui.tsx';
+import { modelLabel, settingsChatModel } from '../models.ts';
 
 const MAX_INSTRUCTION = 4000;
 const COLLAPSE_OVER = 6;
@@ -51,7 +52,8 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
   const name = current.name;
   const [phase, setPhase] = useState<'prompt' | 'preview'>('prompt');
   const [text, setText] = useState('');
-  const [model, setModel] = useState<GenModel>(storedModel);
+  const [model, setModel] = useState<GenChoice>(storedModel);
+  const settings = useUi()?.settings;
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result>();
@@ -74,7 +76,7 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
     setStatus('loading');
     setError('');
     try {
-      const body: ReviseRequest = { kind, name, instruction, projectId, model };
+      const body: ReviseRequest = { kind, name, instruction, projectId, ...modelField(model) };
       const r = await api<GenerateResult>('POST', '/library/revise', body, ctl.signal);
       if (ctl.signal.aborted) return;
       setResult(r as Result);
@@ -152,8 +154,9 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
           <p className="hint">The AI sees the current definition and proposes a full replacement. Nothing is saved until you apply it.</p>
           {dirty && <p className="note warn">AI edits the saved version. Unsaved changes in the form are not included.</p>}
           <div className="row">
-            <select aria-label="Model" value={model} disabled={loading}
-              onChange={(e) => { const m = e.target.value as GenModel; setModel(m); saveModel(m); }}>
+            <select aria-label="Model" title="Uses your Chat model setting" value={model} disabled={loading}
+              onChange={(e) => { const m = e.target.value as GenChoice; setModel(m); saveModel(m); }}>
+              <option value="default">{`Default (${modelLabel(settingsChatModel(settings ?? {}))})`}</option>
               {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
             <button type="button" className="btn light" disabled={!canGenerate} onClick={generate}>

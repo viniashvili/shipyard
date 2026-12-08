@@ -6,7 +6,7 @@ import { Logo } from '../Logo.tsx';
 const OPTIONS: { value: LibraryMode; title: string; badge?: string; text: string }[] = [
   { value: 'starter', title: 'Starter', badge: 'Recommended', text: 'Quick, Bugfix and Feature workflows and the agents they need. A small set that covers most day-to-day work.' },
   { value: 'full', title: 'Full', text: 'Everything Shipyard ships with: all built-in agents and workflows.' },
-  { value: 'empty', title: 'None', text: 'Start clean. No built-in agents or workflows are shown, apart from the lead agent Shipyard needs to triage and chat. You can generate your own agents and workflows with AI in the Library.' },
+  { value: 'empty', title: 'None', text: 'Start clean. No built-in agents or workflows are shown. You can generate your own agents and workflows with AI in the Library.' },
 ];
 
 /** First-launch gate: pick which built-in definitions to show. Nothing is deleted; it's a visibility setting. */

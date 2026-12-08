@@ -3,7 +3,7 @@ import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { api, navigate, useLastActions, type Run } from '../api.ts';
 import { ApprovalControls } from '../components.tsx';
-import { AgentIcon, StatusIcon, runState } from '../icons.tsx';
+import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
 
@@ -72,8 +72,8 @@ export function RunCard({ runId }: { runId: string }) {
           <div className="stack" style={{ gap: 6 }}>
             {running.map((inv) => (
               <div key={inv.id} className="run-card-agent">
-                <AgentIcon name={inv.agent} />
-                <span className="run-card-role">{inv.agent}</span>
+                <AgentIcon name={inv.agent} stageId={inv.stageId} />
+                <span className="run-card-role">{agentLabel(inv.agent, inv.stageId)}</span>
                 <span className="run-card-act mono">
                   {shorten(last[inv.id] ?? (running.length === 1 ? run.activity : undefined) ?? inv.label ?? 'Working…')}
                 </span>

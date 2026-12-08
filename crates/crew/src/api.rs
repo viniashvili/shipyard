@@ -26,6 +26,7 @@ use crate::library::{self, AgentInput, DefKind};
 use crate::paths::web_dist;
 use crate::projects;
 use crate::settings;
+use crate::system_agents;
 use crate::types::{Layer, Project};
 
 /// Native features only the desktop app can provide (folder picker, opening links).
@@ -111,7 +112,7 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/library/{kind}/add", post(library_add))
         .route("/projects/{id}/library/{kind}/remove", post(library_remove))
         .route("/projects/{id}/chats", get(list_chats).post(create_chat))
-        .route("/projects/{id}/chats/{chat}", get(get_chat).patch(rename_chat).delete(delete_chat))
+        .route("/projects/{id}/chats/{chat}", get(get_chat).patch(update_chat).delete(delete_chat))
         .route("/projects/{id}/chats/{chat}/messages", post(send_message))
         .route("/projects/{id}/chats/{chat}/stop", post(stop_chat))
         .route("/projects/{id}/chats/{chat}/compact", post(compact_chat))
@@ -294,14 +295,30 @@ async fn list_chats(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> 
     Ok(Json(Value::Array(s.chats.list(&id).iter().map(chat::summary).collect())))
 }
 
-#[derive(Deserialize, Default)]
-struct CreateChat {
-    title: Option<String>,
+const BAD_CHAT_MODEL: &str = "model must be one of opus, sonnet, haiku, or null";
+
+/// A chat model from a request body: null clears, a valid alias is normalized, anything else is a 400.
+fn chat_model_value(v: &Value) -> anyhow::Result<Option<String>> {
+    match v {
+        Value::Null => Ok(None),
+        Value::String(m) => system_agents::normalize_chat_model(m).map(Some).ok_or_else(|| coded("BAD_REQUEST", BAD_CHAT_MODEL)),
+        _ => Err(coded("BAD_REQUEST", BAD_CHAT_MODEL)),
+    }
 }
 
-async fn create_chat(State(s): State<AppState>, UrlPath(id): UrlPath<String>, body: Option<Json<CreateChat>>) -> ApiResult {
+async fn create_chat(State(s): State<AppState>, UrlPath(id): UrlPath<String>, body: Option<Json<Value>>) -> ApiResult {
     let project = projects::get_project(&id)?;
-    let meta = s.chats.create(&project, body.and_then(|b| b.0.title)).await?;
+    let body = body.map(|b| b.0).unwrap_or(Value::Null);
+    let model = match body.get("model") {
+        Some(v) => chat_model_value(v)?,
+        None => None,
+    };
+    let title = match body.get("title") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) => Some(t.clone()),
+        Some(_) => return Err(coded("BAD_REQUEST", "title must be a string").into()),
+    };
+    let meta = s.chats.create(&project, title, model).await?;
     Ok(Json(chat::summary(&meta)))
 }
 
@@ -310,14 +327,26 @@ async fn get_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(Strin
     Ok(Json(json!({ "chat": chat::summary(&meta), "messages": messages })))
 }
 
-#[derive(Deserialize)]
-struct TitleBody {
-    #[serde(default)]
-    title: String,
-}
-
-async fn rename_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>, Json(b): Json<TitleBody>) -> ApiResult {
-    Ok(Json(chat::summary(&s.chats.rename(&id, &chat, &b.title)?)))
+/// PATCH {title?, model?}: `model: null` clears the chat's model, a missing `model` leaves it alone.
+/// Everything is validated before anything changes.
+async fn update_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>, Json(b): Json<Value>) -> ApiResult {
+    let model = b.get("model").map(chat_model_value).transpose()?;
+    let title = match b.get("title") {
+        None => None,
+        Some(Value::String(t)) => Some(t.clone()),
+        Some(_) => return Err(coded("BAD_REQUEST", "title must be a string").into()),
+    };
+    if model.is_none() && title.is_none() {
+        return Err(coded("BAD_REQUEST", "send title and/or model").into());
+    }
+    let mut meta = s.chats.get(&id, &chat)?.0;
+    if let Some(t) = title {
+        meta = s.chats.rename(&id, &chat, &t)?;
+    }
+    if let Some(m) = model {
+        meta = s.chats.set_model(&id, &chat, m)?;
+    }
+    Ok(Json(chat::summary(&meta)))
 }
 
 async fn delete_chat(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(String, String)>) -> ApiResult {
@@ -701,5 +730,41 @@ async fn feed(mut socket: WebSocket, s: AppState) {
                 _ => {}
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn state() -> AppState {
+        let engine = Engine::new(Arc::new(Store::new()));
+        AppState { chats: ChatManager::new(engine.clone(), 4399), engine, desktop: None }
+    }
+
+    fn is_bad_request(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<Coded>().map(|c| c.code) == Some("BAD_REQUEST")
+    }
+
+    #[test]
+    fn chat_model_values() {
+        assert_eq!(chat_model_value(&json!(null)).unwrap(), None);
+        assert_eq!(chat_model_value(&json!(" Haiku ")).unwrap().as_deref(), Some("haiku"));
+        for bad in [json!("gpt-4"), json!(""), json!(3), json!(["opus"]), json!({})] {
+            assert!(is_bad_request(&chat_model_value(&bad).unwrap_err()), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn patch_chat_validates_before_touching_anything() {
+        for body in [json!({"model": "gpt-4"}), json!({"model": 5}), json!({}), json!({"other": 1}), json!({"title": 5}), json!({"title": "ok", "model": "bad"})] {
+            let r = update_chat(State(state()), UrlPath(("p".into(), "c".into())), Json(body.clone())).await;
+            let e = r.err().unwrap_or_else(|| panic!("{body} should fail")).0;
+            assert!(is_bad_request(&e), "{body}: {e}");
+        }
+        // a valid body reaches the chat lookup (unknown chat), not a validation error
+        let e = update_chat(State(state()), UrlPath(("p".into(), "nope".into())), Json(json!({"model": null}))).await.err().unwrap().0;
+        assert_eq!(e.downcast_ref::<Coded>().map(|c| c.code), Some("NOT_FOUND"));
     }
 }

@@ -1,6 +1,6 @@
 # Shipyard
 
-A local web platform for running a team of role-based AI agents (lead, product manager,
+A local web platform for running a team of role-based AI agents (product manager,
 designer, architect, backend/frontend engineers, integrator, tester, reviewer) on **any
 project on your machine**. You give it a request; it routes the request through a fixed
 pipeline, runs independent work in parallel, verifies every acceptance criterion with
@@ -54,7 +54,7 @@ Or add the folder in the UI: **Projects → +** (the desktop app has a native fo
 ## How a run works
 
 ```
-request → lead (picks workflow, skips optional stages)
+request → triage (picks workflow, skips optional stages)
         → product-manager → spec.md + AC-1…AC-n          ⏸ your approval
         → designer (optional)
         → architect → architecture.md + task plan        ⏸ your approval
@@ -82,7 +82,7 @@ re-check or reset them, and **Undo** reopens one. Then **Complete verification**
 **Cancel** stops all agents; **Resume** continues a failed, cancelled or interrupted run from the
 first unfinished stage or task.
 
-## Chat with the lead
+## Chat with the assistant
 
 Opening a project lands on its **Chat** tab (tabs: Chat | Board | Agents | Workflows | Settings).
 The chat list is on the left (new chat, rename, delete); the newest chat is first and is titled from
@@ -90,15 +90,17 @@ its first message. Type a message and press **⌘↵** to send; **Stop** appears
 and kills the process (partial text is kept, the chat stays usable). Tool activity such as
 `Read: src/auth.ts` is shown collapsed inline. Cost is shown per message and per chat.
 
-The lead runs as a Claude Code session in the project root with read-only tools (Read, Glob, Grep).
-Each chat keeps its Claude session id and resumes it on every message, so the lead remembers earlier
+The built-in assistant runs as a Claude Code session in the project root with read-only tools (Read, Glob, Grep).
+It is part of the app: it is not in your library, you cannot edit or disable it, and it works even when your
+library is empty (it then asks you to create an agent or workflow first, e.g. with Generate with AI).
+Each chat keeps its Claude session id and resumes it on every message, so the assistant remembers earlier
 messages, also after restarting the app. Chats are stored in `<project>/.orchestrator/chats/<id>/`
 (`meta.json`, `messages.jsonl`) and git-excluded like runs.
 
 - **Questions** are answered from the code; nothing is started.
 - **Changes** become a **proposal** card: editable prompt, workflow dropdown, an **Economy** checkbox
   (all agents on Haiku), and **Start** / **Dismiss**. Nothing starts and nothing costs money until you
-  press Start. For a change to an existing run the lead proposes a **follow-up** instead.
+  press Start. For a change to an existing run the assistant proposes a **follow-up** instead.
   To skip the confirmation, set `chatAutoStart: true` in `<project>/.orchestrator/config.yaml`
   (default `false`; also a toggle in Settings).
 - A started proposal becomes a live **run card**: title, workflow, current stage, agents working now
@@ -106,14 +108,22 @@ messages, also after restarting the app. Chats are stored in `<project>/.orchest
   has **Approve** and **Send back** (with feedback). Clicking the card opens the run page; the run also
   appears on the Board.
 
-The lead reaches Shipyard through a minimal MCP endpoint, `POST /mcp` on `127.0.0.1` (local requests only,
+The assistant reaches Shipyard through a minimal MCP endpoint, `POST /mcp` on `127.0.0.1` (local requests only,
 403 otherwise), with exactly four tools: `list_runs`, `get_run`, `propose_run`, `propose_follow_up`.
 Triage (workflow `auto`) does not use MCP.
+
+### Chat model
+
+Chat, automatic triage and Generate / Edit with AI share one model, resolved in this order: the chat's own
+model picker (chat only) > the project's `models.lead` in `config.yaml` > **Settings → Workspace defaults →
+Chat model** (`chatModel` in `settings.json`: `opus`, `sonnet` or `haiku`) > `models.lead` in settings >
+the default model > `sonnet`. A run's `modelOverride` (Economy) also applies to its triage. Settings shows
+which model chat will use.
 
 ## Follow-ups
 
 A completed, failed or cancelled run can be continued with a new message, on the same branch and
-worktree: from the lead in chat, or from the message box at the bottom of the run page (⌘↵).
+worktree: from the assistant in chat, or from the message box at the bottom of the run page (⌘↵).
 It is rejected while the run is executing. A follow-up appends stages to the run:
 
 ```
@@ -181,7 +191,7 @@ stages:
 | `produces` | files that must exist in the artifacts dir afterwards, or the stage retries/fails |
 | `output` | structured output: `criteria` (acceptance criteria), `tasks` (task plan), `verdict` |
 | `approval` | pause for your approval after this stage |
-| `optional` | the lead may skip it; mandatory stages can never be skipped |
+| `optional` | automatic triage may skip it; mandatory stages can never be skipped |
 | `instructions` | extra text for this step |
 
 **Per-project settings** live in `<project>/.orchestrator/config.yaml`: project notes every agent
@@ -212,16 +222,17 @@ The WebSocket additionally carries `{type:"chat", chatId, projectId, event}` (ev
 
 ## Verifying cheaply
 
-Use Haiku to keep cost low: set `models: {lead: haiku}` in `<project>/.orchestrator/config.yaml` for chat,
-and tick **Economy** on proposals (or `shipyard run … --economy`) for runs.
+Use Haiku to keep cost low: set **Settings → Workspace defaults → Chat model** to Haiku (or pick Haiku in the
+chat's model picker, or set `models: {lead: haiku}` in `<project>/.orchestrator/config.yaml`; that key is the
+project's chat and triage model), and tick **Economy** on proposals (or `shipyard run … --economy`) for runs.
 
-1. **Question:** ask the lead about the code; it answers with file references and no run appears.
+1. **Question:** ask the assistant about the code; it answers with file references and no run appears.
 2. **Change:** ask for a change; a proposal card appears; Start; watch the run card, approve gates from
    the chat; the run completes.
 3. **Follow-up on a completed run:** send a message on its run page; new criteria are appended, all are
    re-verified, commits land on the same branch, `merged` resets.
 4. **Follow-up on a failed run:** send a hint; it continues on the same branch and can complete.
-5. **Persistence:** quit and reopen the app; chats and messages are there and the lead remembers earlier ones.
+5. **Persistence:** quit and reopen the app; chats and messages are there and the assistant remembers earlier ones.
 6. **Parallel agents:** run `feature` on a task with two independent parts; the Agents panel shows two
    rows with live actions during fan-out.
 7. **Stop:** press Stop while a reply streams; the process dies and the next message works.
@@ -269,7 +280,7 @@ The most agents running at once across all runs is a Settings option (Workspace 
 | `crates/crew/src/schemas.rs` | structured-output schemas that make handoffs checkable |
 | `crates/crew/src/library.rs` | layered agent/workflow loading and validation |
 | `crates/crew/src/git.rs` | worktrees, commits, merges |
-| `crates/crew/src/chat.rs`, `mcp.rs` | project chat sessions, proposals, and the MCP endpoint for the lead |
+| `crates/crew/src/chat.rs`, `mcp.rs` | project chat sessions, proposals, and the MCP endpoint for the assistant |
 | `crates/crew/src/api.rs` | REST API + WebSocket live feed + static UI (axum) |
 | `crates/crew/src/types.rs` | data model; `web/src/types.ts` mirrors it for the UI |
 | `crates/shipyard-cli/` | CLI (`shipyard`), including `shipyard serve` |
