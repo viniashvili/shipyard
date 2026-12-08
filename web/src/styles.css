@@ -373,7 +373,6 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .block-row:last-child { border-bottom: none; }
 .block-row:hover { background: var(--tint-xs); }
 .block-row .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.block-row .sub { color: var(--text-3); font-family: var(--mono); font-size: 11.5px; }
 .block-row .who { color: var(--text-2); font-size: 12.5px; }
 .block-row .state { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 550; min-width: 96px; justify-content: flex-end; }
 .block-detail { grid-column: 2 / -1; padding-top: 8px; color: var(--text-2); font-size: 12.5px; cursor: auto; }
