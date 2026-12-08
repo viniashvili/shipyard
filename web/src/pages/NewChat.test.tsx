@@ -40,13 +40,10 @@ const withUi = (u: Ui, el: React.ReactElement) => render(<UiContext.Provider val
 const chatPosts = () => calls.filter((c) => /^POST \/api\/projects\/\w+\/chats$/.test(c.key)).map((c) => c.key);
 
 describe('New chat entry points', () => {
-  it('Board shows New chat and no New task; creates a chat in the most recent project', async () => {
+  it('Board has neither New task nor New chat in its top bar', () => {
     withUi(ui(), <BoardPage />);
-    expect(screen.queryByLabelText('New task')).toBeNull();
     expect(screen.queryByText(/new task/i)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-    await waitFor(() => expect(window.location.pathname).toBe('/projects/b/chat/c1'));
-    expect(chatPosts()).toEqual(['POST /api/projects/b/chats']);
+    expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
   });
 
   it('Board with no projects opens Add project and creates no chat', async () => {

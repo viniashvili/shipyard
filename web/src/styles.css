@@ -869,4 +869,3 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .native-menu button { text-align: left; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; cursor: default; }
 .native-menu button:hover:not(:disabled), .native-menu button:focus-visible { background: var(--accent, #3b82f6); color: #fff; outline: none; }
 .native-menu button:disabled { opacity: 0.4; }
-.chat-model-select { height: 26px; font-size: 12px; padding: 0 6px; width: auto; max-width: 100%; }

@@ -37,40 +37,12 @@ afterEach(() => vi.unstubAllGlobals());
 
 const ui = { projects: [{ id: 'p', name: 'P', path: '/p', exists: true }], runs: [], settings: { chatModel: 'haiku', models: {}, defaultModel: null }, setSettings: () => {} } as unknown as Ui;
 const mount = () => render(<UiContext.Provider value={ui}><ChatTab projectId="p" chatId="c1" /></UiContext.Provider>);
-const patches = () => calls.filter((c) => c.key.startsWith('PATCH'));
 
-describe('chat model picker', () => {
-  it('shows the server default, PATCHes a choice and clears it', async () => {
+describe('chat composer', () => {
+  it('has no model picker: chat always uses the built-in agent and its configured model', async () => {
     mount();
-    const sel = (await screen.findByLabelText('Chat model')) as HTMLSelectElement;
-    await waitFor(() => expect(sel).not.toBeDisabled());
-    expect(screen.getByRole('option', { name: 'Default (Sonnet 5.5)' })).toBeInTheDocument();
-    fireEvent.change(sel, { target: { value: 'haiku' } });
-    await waitFor(() => expect(patches()).toHaveLength(1));
-    expect(patches()[0].body).toEqual({ model: 'haiku' });
-    await waitFor(() => expect(sel.value).toBe('haiku'));
-    fireEvent.change(sel, { target: { value: '' } });
-    await waitFor(() => expect(patches()).toHaveLength(2));
-    expect(patches()[1].body).toEqual({ model: null });
-  });
-
-  it('takes the value from summary.model and reverts with an error on failure', async () => {
-    chat.model = 'opus';
-    routes['PATCH /api/projects/p/chats/c1'] = () => ({ status: 400, json: { error: 'bad model' } });
-    mount();
-    const sel = (await screen.findByLabelText('Chat model')) as HTMLSelectElement;
-    await waitFor(() => expect(sel.value).toBe('opus'));
-    fireEvent.change(sel, { target: { value: 'haiku' } });
-    expect(await screen.findByText(/bad model/)).toBeInTheDocument();
-    expect(sel.value).toBe('opus');
-  });
-
-  it('is disabled while compacting', async () => {
-    chat.compacting = true;
-    mount();
-    const sel = await screen.findByLabelText('Chat model');
-    await waitFor(() => expect(screen.getByLabelText('Message')).toBeInTheDocument());
-    expect(sel).toBeDisabled();
+    await screen.findByLabelText('Send');
+    expect(screen.queryByLabelText('Chat model')).toBeNull();
   });
 
   it('shows the empty-library note only when both lists are empty', async () => {

@@ -388,7 +388,7 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
         </select>
       </div>
       <p className="hint" id={`${id}-chat-hint`}>
-        Used by chat, run triage and Generate with AI. Chat will use {modelLabel(settingsChatModel({ ...settings, chatModel: chatValue || null }))}. A project's own chat model, or a model picked inside a chat, takes priority.
+        Used by chat, run triage and Generate with AI. Chat will use {modelLabel(settingsChatModel({ ...settings, chatModel: chatValue || null }))}. A project's own chat model takes priority.
       </p>
       <div className="model-row">
         <label htmlFor={`${id}-fb`}>Fallback model</label>
