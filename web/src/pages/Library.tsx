@@ -294,7 +294,8 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
   const [custom, setCustom] = useState(() => !modelInfo(init?.model ?? 'sonnet'));
   const [effort, setEffort] = useState(init?.effort ?? '');
   const [effortNote, setEffortNote] = useState('');
-  const [tools, setTools] = useState<string[]>(init?.tools ?? PRESETS[1][1]);
+  const [tools, setTools] = useState<string[]>(init?.tools ?? TOOLS);
+  const [pickTools, setPickTools] = useState(false);
   const [toolDraft, setToolDraft] = useState('');
   const [prompt, setPrompt] = useState(init?.prompt ?? '');
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -308,7 +309,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
 
   const snapshot = JSON.stringify([name, description, model, effort, tools, prompt]);
   // a generated form is compared against a blank new one, so it starts dirty
-  const initial = useRef(generated && !agent && !prefill ? JSON.stringify(['', '', 'sonnet', '', PRESETS[1][1], '']) : snapshot);
+  const initial = useRef(generated && !agent && !prefill ? JSON.stringify(['', '', 'sonnet', '', TOOLS, '']) : snapshot);
   useEffect(() => { if (generated) form.current?.querySelector<HTMLElement>('input')?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = snapshot !== initial.current;
   useEffect(() => onDirty?.(dirty), [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -407,6 +408,13 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
 
       <fieldset className="group">
         <legend>Tools</legend>
+        {/* All tools is the default; the chips only show when you choose to restrict them. */}
+        <div className="row wrap tools-summary">
+          <span>{TOOLS.every((t) => tools.includes(t)) ? 'Tools: all' : `Tools: custom (${tools.length})`}</span>
+          <button type="button" className="btn ghost small" onClick={() => setPickTools(!pickTools)}>{pickTools ? 'Done' : 'Choose tools'}</button>
+          {!TOOLS.every((t) => tools.includes(t)) && <button type="button" className="btn ghost small" onClick={() => setTools([...TOOLS, ...extraTools])}>Use all</button>}
+        </div>
+        {pickTools && <>
         <div className="row wrap">
           {PRESETS.map(([label, set]) => (
             <button key={label} type="button" className="btn small" onClick={() => setTools([...set, ...extraTools])}>{label}</button>
@@ -428,6 +436,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
         <input aria-label="Add custom tool" placeholder="Add custom tool, e.g. mcp__github__create_issue (Enter)" value={toolDraft}
           onChange={(e) => setToolDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomTool(); } }} onBlur={addCustomTool} />
+        </>}
         {tools.length === 0 && <p className="note warn">No tools selected: this agent can only reply with text.</p>}
       </fieldset>
 

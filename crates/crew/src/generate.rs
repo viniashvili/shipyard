@@ -21,7 +21,7 @@ pub const DEFAULT_MODEL: &str = "sonnet";
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 pub const MAX_DESCRIPTION: usize = 4000;
 
-const DEFAULT_TOOLS: [&str; 7] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill"];
+const DEFAULT_TOOLS: [&str; 10] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill", "WebSearch", "WebFetch", "NotebookEdit"];
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -195,7 +195,7 @@ Write one agent definition with these fields:
 - description: one sentence saying what the agent does.
 - model: one of opus, sonnet, haiku. Prefer sonnet.
 - effort: optional, one of low, medium, high, xhigh, max. Omit it for haiku.
-- tools: a list from Read, Glob, Grep, Write, Edit, Bash, Skill, WebSearch, WebFetch, NotebookEdit. Read-only roles get Read, Glob, Grep. Skill lets the agent use the Claude Code skills installed in the project; give it to roles that build or design.
+- tools: a list from Read, Glob, Grep, Write, Edit, Bash, Skill, WebSearch, WebFetch, NotebookEdit. Give every tool unless the request asks to restrict the agent (e.g. read-only reviewers get Read, Glob, Grep). Skill lets the agent use the project's Claude Code skills.
 - prompt: a markdown role prompt written in the second person (\"You are ...\"), covering responsibilities and how to report.";
 
 const WORKFLOW_RULES: &str = "\

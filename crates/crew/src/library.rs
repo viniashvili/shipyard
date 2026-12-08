@@ -19,7 +19,7 @@ use crate::system_agents::is_system_agent;
 use crate::types::{AgentDef, Layer, OutputKind, Project, ProjectConfig, StageDef, StageType, WorkflowDef};
 
 /// Tools of an agent file without a `tools` list, and of the generalist. `Skill` = the project's installed Claude Code skills.
-const DEFAULT_TOOLS: [&str; 7] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill"];
+const DEFAULT_TOOLS: [&str; 10] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill", "WebSearch", "WebFetch", "NotebookEdit"];
 
 fn layer_dirs(project_path: Option<&str>) -> Vec<(Layer, PathBuf)> {
     let mut dirs = vec![(Layer::Builtin, builtin_library()), (Layer::Global, global_library())];

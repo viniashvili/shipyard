@@ -544,15 +544,17 @@ button.task-row:hover { background: var(--tint-xs); }
 .def-card.new { align-items: center; justify-content: center; flex-direction: row; gap: 8px; color: var(--text-2); border-style: dashed; }
 @media (prefers-reduced-motion: reduce) { .def-card { transition: none; } .def-card:hover { transform: none; } }
 /* Soft dialog: the edit/customize dialog, translucent and minimal. */
-.dialog.soft { background: color-mix(in srgb, var(--card) 78%, transparent); backdrop-filter: blur(18px) saturate(1.1); border-color: var(--line); border-radius: 14px; box-shadow: 0 24px 60px var(--shadow); }
+.dialog.soft { background: color-mix(in srgb, var(--card) 96%, transparent); backdrop-filter: blur(18px) saturate(1.1); border-color: var(--line); border-radius: 14px; box-shadow: 0 24px 60px var(--shadow); }
 .dialog.soft .dialog-head { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 15px; border-bottom-color: transparent; padding-bottom: 6px; }
 .dialog.soft .dialog-body { gap: 16px; }
 .dialog.soft .edit-how { border-bottom: none; padding-bottom: 0; }
 .dialog.soft .group { border: none; padding: 0; gap: 10px; }
-.dialog.soft .group > legend { padding: 0 0 6px; font-size: 12px; text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--text-2); }
+.dialog.soft .group > legend { display: none; }
+.dialog.soft .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
+.tools-summary { align-items: center; gap: 8px; font-size: 13px; }
 .dialog.soft input, .dialog.soft select, .dialog.soft textarea { background: var(--tint-xs); border-color: var(--line); }
 .dialog.soft .gen-box.plain { border: none; padding: 0; }
-.dialog.soft .form-foot { border-top: 1px solid var(--line); padding-top: 12px; background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(10px); }
+.dialog.soft .form-foot { border-top: 1px solid var(--line); padding-top: 12px; padding-bottom: 16px; margin-bottom: -16px; background: var(--card); }
 .dialog.soft .seg button.active { background: var(--tint-hover); box-shadow: none; }
 .team-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
