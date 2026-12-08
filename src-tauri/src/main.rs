@@ -116,7 +116,7 @@ fn main() {
                 .center()
                 .title_bar_style(TitleBarStyle::Overlay)
                 .hidden_title(true)
-                .traffic_light_position(LogicalPosition::new(18.0, 22.0))
+                .traffic_light_position(LogicalPosition::new(18.0, 16.0))
                 .transparent(true)
                 .effects(EffectsBuilder::new().effect(Effect::UnderWindowBackground).state(EffectState::Active).build())
                 .initialization_script(INIT_SCRIPT)
