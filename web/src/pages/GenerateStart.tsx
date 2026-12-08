@@ -2,7 +2,9 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../api.ts';
 import type { GenerateResult } from '../types.ts';
-import { MODELS, saveModel, storedModel, type GenModel } from '../generateModel.ts';
+import { MODELS, modelField, saveModel, storedModel, type GenChoice } from '../generateModel.ts';
+import { modelLabel, settingsChatModel } from '../models.ts';
+import { useUi } from '../ui.tsx';
 
 /** Start phase of "new agent / workflow": describe it for the model, or go straight to the blank form. Persists nothing. */
 export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel }: {
@@ -13,7 +15,8 @@ export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState('');
-  const [model, setModel] = useState<GenModel>(storedModel);
+  const [model, setModel] = useState<GenChoice>(storedModel);
+  const settings = useUi()?.settings;
   const abort = useRef<AbortController | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const loading = status === 'loading';
@@ -31,7 +34,7 @@ export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel
     setStatus('loading');
     setError('');
     try {
-      const r = await api<GenerateResult>('POST', '/library/generate', { kind, description: text, projectId, model }, ctl.signal);
+      const r = await api<GenerateResult>('POST', '/library/generate', { kind, description: text, projectId, ...modelField(model) }, ctl.signal);
       if (ctl.signal.aborted) return;
       onGenerated(r);
     } catch (e) {
@@ -58,12 +61,13 @@ export function GenerateStart({ kind, projectId, onGenerated, onManual, onCancel
           onChange={(e) => setDescription(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } }} />
         <div className="row">
-          <select aria-label="Model" value={model} disabled={loading}
+          <select aria-label="Model" title="Uses your Chat model setting" value={model} disabled={loading}
             onChange={(e) => {
-              const m = e.target.value as GenModel;
+              const m = e.target.value as GenChoice;
               setModel(m);
               saveModel(m);
             }}>
+            <option value="default">{`Default (${modelLabel(settingsChatModel(settings ?? {}))})`}</option>
             {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
           <button type="button" className="btn light" disabled={!description.trim() || loading} onClick={generate}>

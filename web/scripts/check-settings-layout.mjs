@@ -27,7 +27,7 @@ const settings = {
   density: 'comfortable', fontSize: 'medium', reducedMotion: false, defaultModel: null, maxParallelRuns: 6, confirmDestructive: true, landingPage: 'runs',
 };
 const connections = { claude: { installed: true, version: '2.0.1', authenticated: true, authMethod: 'cli_login' }, github: { ghInstalled: true, authenticated: true, source: 'gh', account: 'octo' } };
-const modes = { empty: { agents: ['lead'], workflows: [] }, starter: { agents: ['lead', 'engineer'], workflows: ['quick', 'bugfix'] }, full: { agents: ['lead', 'engineer', 'reviewer'], workflows: ['quick', 'bugfix', 'feature'] } };
+const modes = { empty: { agents: [], workflows: [] }, starter: { agents: ['engineer'], workflows: ['quick', 'bugfix'] }, full: { agents: ['engineer', 'reviewer'], workflows: ['quick', 'bugfix', 'feature'] } };
 const library = { agents: [], workflows: [], errors: [] };
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.svg': 'image/svg+xml', '.png': 'image/png' };
 

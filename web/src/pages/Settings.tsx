@@ -5,7 +5,7 @@ import {
   type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings, type SkippableStage,
 } from '../api.ts';
 import { Link, RadioSeg, Swatches, toast } from '../components.tsx';
-import { MODELS, modelLabel } from '../models.ts';
+import { CHAT_MODELS, MODELS, modelLabel, settingsChatModel } from '../models.ts';
 import { applyAppearance, normalizeAppearance, ACCENTS } from '../appearance.ts';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
@@ -173,7 +173,7 @@ export function SettingsPage({ group: param }: { group?: string }) {
 // ---------------------------------------------------------------- workspace
 
 const MODES: { value: LibraryMode; title: string; text: string }[] = [
-  { value: 'empty', title: 'None', text: 'Lead agent only. No built-in workflows.' },
+  { value: 'empty', title: 'None', text: 'No built-in agents or workflows. Only your own definitions.' },
   { value: 'starter', title: 'Minimal', text: 'Quick, Bugfix and Feature workflows and the agents they use.' },
   { value: 'full', title: 'Full build', text: 'Every built-in agent and workflow.' },
 ];
@@ -229,6 +229,7 @@ function LibrarySection({ settings, modes }: { settings: Settings; modes: Return
                   {p && (
                     <details>
                       <summary>What's included</summary>
+                      {p.agents.length === 0 && p.workflows.length === 0 && <p className="hint">Nothing built in.</p>}
                       <div className="chips">{p.agents.map((a) => <code key={`a-${a}`}>{a}</code>)}</div>
                       {p.workflows.length > 0 && <div className="chips">{p.workflows.map((w) => <code key={`w-${w}`}>{w}</code>)}</div>}
                     </details>
@@ -325,11 +326,13 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
   const latestModels = useRef(settings.models);
   latestModels.current = pendingModels ?? settings.models;
   const models = pendingModels ?? settings.models;
+  const [pendingChat, setPendingChat] = useState<string>();
+  const chatValue = pendingChat ?? settings.chatModel ?? '';
   const fallback = pendingDefault ?? settings.defaultModel ?? '';
 
   const agents = lib.data?.agents ?? [];
   const agentNames = new Set(agents.map((a) => a.name));
-  const hiddenModels = lib.data ? Object.keys(models).filter((k) => !agentNames.has(k)) : [];
+  const hiddenModels = lib.data ? Object.keys(models).filter((k) => k !== 'lead' && !agentNames.has(k)) : [];
   const allCheap = agents.length > 0 && agents.every((a) => models[a.name] === 'haiku');
 
   const saveModels = (next: Record<string, string>) => {
@@ -353,6 +356,12 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
     setPendingDefault(undefined);
   };
 
+  const chooseChat = async (m: string) => {
+    setPendingChat(m);
+    await sv.save({ chatModel: m || null }, { revert: () => setPendingChat(undefined) });
+    setPendingChat(undefined);
+  };
+
   const options = (cur: string) => {
     const known = !cur || MODELS.some((m) => m.id === cur) || ['opus', 'sonnet', 'haiku'].includes(cur);
     return (
@@ -371,6 +380,16 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
           Model settings for {hiddenModels.join(', ')} are saved but unused in {modeTitle(settings.libraryMode)} mode.
         </div>
       )}
+      <div className="model-row">
+        <label htmlFor={`${id}-chat`}>Chat model</label>
+        <select id={`${id}-chat`} value={chatValue} aria-describedby={`${id}-chat-hint`} onChange={(e) => chooseChat(e.target.value)}>
+          <option value="">Default (follows fallback model)</option>
+          {CHAT_MODELS.map((m) => <option key={m} value={m}>{m === 'haiku' ? 'Haiku (cheap)' : m[0].toUpperCase() + m.slice(1)}</option>)}
+        </select>
+      </div>
+      <p className="hint" id={`${id}-chat-hint`}>
+        Used by chat, run triage and Generate with AI. Chat will use {modelLabel(settingsChatModel({ ...settings, chatModel: chatValue || null }))}. A project's own chat model, or a model picked inside a chat, takes priority.
+      </p>
       <div className="model-row">
         <label htmlFor={`${id}-fb`}>Fallback model</label>
         <select id={`${id}-fb`} value={fallback} onChange={(e) => chooseFallback(e.target.value)}>
