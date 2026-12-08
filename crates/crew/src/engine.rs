@@ -20,7 +20,7 @@ use crate::checks::{self, Kind};
 use crate::claude::{self, ActivityKind, AgentCall, AgentResult};
 use crate::error::coded;
 use crate::git::{self, MergeResult};
-use crate::library::{GENERALIST, check_workflow_runnable, is_partial, generalist_agent, generalist_workflow, resolve_model, load_project_agents, load_project_workflows, workflow_missing_agent};
+use crate::library::{GENERALIST, SKILL_SETUP, add_code_workflows, check_workflow_runnable, is_partial, generalist_agent, resolve_model, load_project_agents, load_project_workflows, workflow_missing_agent};
 use crate::models::effective_effort;
 use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
@@ -488,9 +488,7 @@ impl Engine {
         let run = self.store.get(run_id)?;
         let project = get_project(&run.lock().project_id)?;
         let mut workflows = load_project_workflows(&project).0;
-        if !workflows.contains_key(GENERALIST) {
-            workflows.insert(GENERALIST.into(), generalist_workflow());
-        }
+        add_code_workflows(&mut workflows);
         self.update(&run, |r| {
             resumable(r.status)?;
             let st = r.stages.iter().find(|s| s.id == stage_id).ok_or_else(|| anyhow!("unknown stage \"{stage_id}\""))?;
@@ -658,9 +656,7 @@ impl Engine {
             agents.insert(GENERALIST.into(), generalist_agent(system_agents::chat_model(Some(&project), None)));
         }
         let mut workflows = load_project_workflows(&project).0;
-        if !workflows.contains_key(GENERALIST) {
-            workflows.insert(GENERALIST.into(), generalist_workflow());
-        }
+        add_code_workflows(&mut workflows);
         Ok(Ctx {
             run_id: run_id.to_string(),
             agents,
@@ -2416,7 +2412,7 @@ enum Pick<'a> {
 /// Choose the workflows a run may use. `workflows` are the enabled ones plus the synthetic generalist;
 /// `project_agents` are the enabled agents without the generalist extra.
 fn pick_candidates<'a>(workflows: &'a IndexMap<String, WorkflowDef>, project_agents: &IndexMap<String, AgentDef>, requested: &str) -> std::result::Result<Pick<'a>, String> {
-    let synthetic = |w: &WorkflowDef| w.name == GENERALIST && w.path.is_empty();
+    let synthetic = |w: &WorkflowDef| (w.name == GENERALIST || w.name == SKILL_SETUP) && w.path.is_empty();
     if requested != "auto" {
         let wf = workflows.get(requested).ok_or_else(|| format!("workflow \"{requested}\" no longer exists"))?;
         if is_partial(wf) {
@@ -3305,7 +3301,7 @@ mod tests {
 
     fn wfs(list: Vec<WorkflowDef>) -> IndexMap<String, WorkflowDef> {
         let mut m: IndexMap<String, WorkflowDef> = list.into_iter().map(|w| (w.name.clone(), w)).collect();
-        m.insert(GENERALIST.into(), generalist_workflow());
+        m.insert(GENERALIST.into(), crate::library::generalist_workflow());
         m
     }
 
@@ -3342,6 +3338,25 @@ mod tests {
         match pick_candidates(&w, &a, "auto").unwrap() {
             Pick::Generalist { reason } => assert_eq!(reason, "feature needs tester, fix needs reviewer"),
             Pick::Candidates(_) => panic!("expected generalist"),
+        }
+    }
+
+    #[test]
+    fn skill_setup_runs_only_when_asked_for() {
+        let mut w = wfs(vec![workflow("quick", "engineer", None)]);
+        add_code_workflows(&mut w);
+        let a = agents(&["engineer", GENERALIST]);
+        match pick_candidates(&w, &a, "auto").unwrap() {
+            Pick::Candidates(c) => assert_eq!(c.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["quick"]),
+            Pick::Generalist { .. } => panic!("expected candidates"),
+        }
+        match pick_candidates(&w, &a, SKILL_SETUP).unwrap() {
+            Pick::Candidates(c) => {
+                let st = &c[0].stages[0];
+                assert_eq!((c[0].name.as_str(), st.agent.as_deref(), st.approval), (SKILL_SETUP, Some(GENERALIST), Some(true)));
+                assert_eq!(st.produces.as_deref(), Some(&["setup.md".to_string()][..]));
+            }
+            Pick::Generalist { .. } => panic!("expected the setup workflow"),
         }
     }
 

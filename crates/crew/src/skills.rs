@@ -32,6 +32,8 @@ pub struct SkillInfo {
     pub linked: bool,
     /// Files that can run: scripts or executables.
     pub scripts: Vec<String>,
+    /// Its instructions mention a setup step or project files it relies on (see `has_setup`).
+    pub setup: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -44,6 +46,7 @@ pub struct FoundSkill {
     pub scripts: Vec<String>,
     /// A skill of this name is already installed in the project.
     pub exists: bool,
+    pub setup: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -173,9 +176,9 @@ fn list_in(dir: &Path) -> Vec<SkillInfo> {
         .filter(|e| e.path().join("SKILL.md").is_file())
         .filter_map(|e| {
             let p = e.path();
-            let (_, description, _) = read_skill(&p)?;
+            let (_, description, raw) = read_skill(&p)?;
             let name = e.file_name().to_string_lossy().to_string();
-            Some(SkillInfo { linked: p.is_symlink(), scripts: files_of(&p).1, name, description })
+            Some(SkillInfo { linked: p.is_symlink(), scripts: files_of(&p).1, setup: has_setup(&raw), name, description })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -213,6 +216,59 @@ fn find_skills(root: &Path) -> Vec<(String, PathBuf)> {
     found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| score(&a.1).cmp(&score(&b.1))));
     found.dedup_by(|b, a| a.0 == b.0);
     found
+}
+
+/// Whether a skill likely needs preparing per project before it works well: its SKILL.md talks about a setup or
+/// init step, or about project context files it reads. A hint for the UI only; "Set up" works on any skill.
+pub fn has_setup(skill_md: &str) -> bool {
+    let t = skill_md.to_lowercase();
+    ["set up", "setup", " init", "/init", "initiali", "onboard", "product.md", "design.md", "context file", "config file"].iter().any(|k| t.contains(k))
+}
+
+/// The project paths of an installed skill: its `.claude/skills` entry and, for an `npx skills` link, the folder it points to.
+fn skill_paths(project: &Path, name: &str) -> Vec<String> {
+    let mut paths = vec![format!("{SKILLS_DIR}/{name}")];
+    if skills_dir(project).join(name).is_symlink() && project.join(AGENTS_SKILLS_DIR).join(name).is_dir() {
+        paths.push(format!("{AGENTS_SKILLS_DIR}/{name}"));
+    }
+    paths
+}
+
+/// A run works on a copy of the last commit, so a skill must be committed, as it is now, to reach the agents.
+/// With `commit`, commit just its files; otherwise refuse with code NOT_COMMITTED.
+pub async fn ensure_committed(project: &Path, name: &str, commit: bool) -> Result<()> {
+    if name.is_empty() || name.contains('/') || name.contains("..") || !skills_dir(project).join(name).join("SKILL.md").is_file() {
+        return Err(coded("NOT_FOUND", format!("no skill named \"{name}\" in this project")));
+    }
+    let paths = skill_paths(project, name);
+    let mut status = vec!["status", "--porcelain", "--"];
+    status.extend(paths.iter().map(String::as_str));
+    let pending = !git::git(project, &status, false).await?.stdout.trim().is_empty();
+    if !pending {
+        return Ok(());
+    }
+    if !commit {
+        return Err(coded("NOT_COMMITTED", format!("{name} isn't committed, so a run can't see it")));
+    }
+    git::commit_paths(project, &paths, &format!("Add skill {name}")).await?;
+    Ok(())
+}
+
+/// The request for a skill-setup run.
+pub fn setup_request(name: &str) -> String {
+    format!(
+        "Set up the skill `{name}` for this project.\nIt is installed in `.claude/skills/{name}`.\n\n\
+         1. Read its SKILL.md and the reference files it points to. Find what it needs before its other commands work well: \
+         a setup or init step, project context files it reads (for example PRODUCT.md or DESIGN.md), or config files.\n\
+         2. Do that setup yourself. Nobody is available to answer questions during this step, so work out everything you can \
+         from the code, README, docs, styles and existing notes. Where the skill would normally ask the project's owner something \
+         you can't tell from the project (who the users are, the brand, what to avoid), write your best draft and put an \
+         \"Open questions\" section at the top of that file.\n\
+         3. Create or update only the files the setup needs. Don't change application code, tests or the skill itself. \
+         If the skill needs no setup, change nothing and say so.\n\
+         4. Write setup.md in the artifacts directory: the files you created or changed and why, then the open questions, \
+         numbered, so the owner can answer them by number."
+    )
 }
 
 fn previews_root() -> PathBuf {
@@ -279,7 +335,7 @@ pub async fn preview(project: &Path, input: &str) -> Result<Preview> {
                 let (_, description, raw) = read_skill(path)?;
                 let (files, scripts) = files_of(path);
                 let exists = installed.join(name).exists() || installed.join(name).is_symlink();
-                Some(FoundSkill { name: name.clone(), description, skill_md: clip(&raw, 20_000), files, scripts, exists })
+                Some(FoundSkill { name: name.clone(), description, setup: has_setup(&raw), skill_md: clip(&raw, 20_000), files, scripts, exists })
             })
             .collect();
         let meta = PreviewMeta {
@@ -528,6 +584,28 @@ mod tests {
         let lock = fs::read_to_string(project.join("skills-lock.json")).unwrap();
         assert!(!lock.contains("animate") && lock.contains("other"), "{lock}");
         assert!(!git::is_dirty(&project).await.unwrap(), "link, folder and lock change are all committed");
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn setup_hint_and_request() {
+        assert!(has_setup("Run /impeccable init once per project; it writes PRODUCT.md"));
+        assert!(!has_setup("Animate things with springs."));
+        let r = setup_request("impeccable");
+        assert!(r.contains(".claude/skills/impeccable") && r.contains("Open questions") && r.contains("setup.md"));
+    }
+
+    #[tokio::test]
+    async fn setup_needs_the_skill_committed() {
+        let project = repo("commit").await;
+        skill(&project.join(".claude/skills/tidy"), "tidy", "t");
+        let e = ensure_committed(&project, "tidy", false).await.unwrap_err().to_string();
+        assert!(e.contains("isn't committed"), "{e}");
+        ensure_committed(&project, "tidy", true).await.unwrap();
+        assert!(ensure_committed(&project, "tidy", false).await.is_ok(), "committed now");
+        fs::write(project.join(".claude/skills/tidy/SKILL.md"), "---\nname: tidy\n---\nchanged").unwrap();
+        assert!(ensure_committed(&project, "tidy", false).await.is_err(), "a changed skill counts as uncommitted");
+        assert!(ensure_committed(&project, "ghost", true).await.unwrap_err().to_string().contains("no skill"));
         let _ = fs::remove_dir_all(&project);
     }
 

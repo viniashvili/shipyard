@@ -125,6 +125,7 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/skills/preview", post(preview_skills))
         .route("/projects/{id}/skills/install", post(install_skills))
         .route("/projects/{id}/skills/{name}", delete(remove_skill))
+        .route("/projects/{id}/skills/{name}/setup", post(setup_skill))
         .route("/projects/{id}/agents/{name}/allow-skills", post(allow_skills))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/reset", post(reset_settings))
@@ -309,6 +310,23 @@ struct CommitQuery {
 async fn remove_skill(UrlPath((id, name)): UrlPath<(String, String)>, Query(q): Query<CommitQuery>) -> ApiResult {
     let project = projects::get_project(&id)?;
     to_json(skills::remove(Path::new(&project.path), &name, q.commit).await?)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SetupBody {
+    /// Commit the skill first if it isn't (a run only sees committed files).
+    #[serde(default)]
+    commit_skill: bool,
+}
+
+/// Start a run in which an agent prepares the skill for this project, held for the user's approval.
+async fn setup_skill(State(s): State<AppState>, UrlPath((id, name)): UrlPath<(String, String)>, body: Option<Json<SetupBody>>) -> ApiResult {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    let project = projects::get_project(&id)?;
+    skills::ensure_committed(Path::new(&project.path), &name, b.commit_skill).await?;
+    // Unrelated uncommitted work doesn't matter here: the run only needs the committed skill and code.
+    to_json(s.engine.create_run(&id, &skills::setup_request(&name), Some(library::SKILL_SETUP.into()), None, Some("ignore")).await?)
 }
 
 /// Give an agent the `Skill` tool: edits the project's own definition, or makes a project copy of a library one.

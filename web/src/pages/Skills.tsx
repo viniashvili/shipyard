@@ -1,14 +1,30 @@
 import { useRef, useState } from 'react';
-import { BookOpen, ChevronRight, Download, FileCode2, Plus, Trash2 } from 'lucide-react';
-import { api, useFetch, type Library } from '../api.ts';
+import { BookOpen, ChevronRight, Download, FileCode2, Plus, Trash2, Wand2 } from 'lucide-react';
+import { ApiError, api, navigate, useFetch, type Library, type Run } from '../api.ts';
 import { Action, DryDock, ErrorNote, Modal, toast } from '../components.tsx';
 
-interface Skill { name: string; description: string; linked: boolean; scripts: string[] }
-interface Found { name: string; description: string; skillMd: string; files: string[]; scripts: string[]; exists: boolean }
+interface Skill { name: string; description: string; linked: boolean; scripts: string[]; setup: boolean }
+interface Found { name: string; description: string; skillMd: string; files: string[]; scripts: string[]; exists: boolean; setup: boolean }
 interface Preview { id: string; source: string; skills: Found[] }
 interface Change { names: string[]; committed: boolean }
 
 const COMMIT_HINT = 'Runs work on a copy of your last commit, so a skill that isn\'t committed won\'t reach the agents.';
+
+/** Start a setup run for an installed skill and open it. A skill that isn't committed is committed first, after asking. */
+async function setUp(projectId: string, name: string) {
+  const start = (commitSkill: boolean) => api<Run>('POST', `/projects/${projectId}/skills/${name}/setup`, { commitSkill });
+  let run: Run;
+  try {
+    run = await start(false);
+  } catch (e) {
+    if (!(e instanceof ApiError && e.code === 'NOT_COMMITTED')) throw e;
+    if (!window.confirm(`${name} isn't committed, so a run can't see it. Commit just the skill's files and continue?`)) return;
+    run = await start(true);
+  }
+  navigate(`/runs/${run.id}`);
+}
+
+const SETUP_TIP = 'An agent prepares what this skill needs in the project (e.g. context files) from your code, lists what it can\'t know as questions, and waits for your approval.';
 
 /** Claude Code skills installed in the project (.claude/skills): list, add from a repo or folder, remove. */
 export function SkillsPage({ projectId }: { projectId: string }) {
@@ -73,7 +89,11 @@ export function SkillsPage({ projectId }: { projectId: string }) {
                 </div>
                 <div className="skill-desc" title={s.description}>{s.description || <span className="muted">No description.</span>}</div>
               </div>
-              <button className="tool-btn icon danger" data-tip="Remove" aria-label={`Remove ${s.name}`} onClick={() => setRemoving(s)}><Trash2 size={14} /></button>
+              <div className="toolbar">
+                <Action small kind={s.setup ? 'secondary' : 'ghost'} onRun={() => setUp(projectId, s.name)}><span title={SETUP_TIP} className="row" style={{ gap: 6 }}><Wand2 size={13} /> Set up</span></Action>
+                <span className="divider" aria-hidden />
+                <button className="tool-btn icon danger" data-tip="Remove" aria-label={`Remove ${s.name}`} onClick={() => setRemoving(s)}><Trash2 size={14} /></button>
+              </div>
             </li>
           ))}
         </ul>
@@ -122,6 +142,8 @@ function AddSkill({ projectId, personal, onClose, onDone }: { projectId: string;
   const [commit, setCommit] = useState(true);
   const [busy, setBusy] = useState<'find' | 'install'>();
   const [err, setErr] = useState<string>();
+  /** After installing: the installed skills, to offer setting them up. */
+  const [done, setDone] = useState<{ names: string[]; committed: boolean }>();
   const input = useRef<HTMLInputElement>(null);
 
   const find = async (src = source) => {
@@ -143,7 +165,8 @@ function AddSkill({ projectId, personal, onClose, onDone }: { projectId: string;
     try {
       const r = await api<Change>('POST', `/projects/${projectId}/skills/install`, { previewId: preview.id, names: chosen, replace, commit });
       toast({ text: `Installed ${r.names.join(', ')}${r.committed ? ' and committed' : ''}` });
-      onDone();
+      const needs = preview.skills.filter((s) => r.names.includes(s.name) && s.setup).map((s) => s.name);
+      if (needs.length) { setDone({ names: needs, committed: r.committed }); setBusy(undefined); } else onDone();
     } catch (e) { setErr((e as Error).message); setBusy(undefined); }
   };
 
@@ -151,6 +174,29 @@ function AddSkill({ projectId, personal, onClose, onDone }: { projectId: string;
   const clash = picked.filter((s) => s.exists).map((s) => s.name);
   const scripts = picked.filter((s) => s.scripts.length);
   const toggle = (n: string) => setChosen((c) => (c.includes(n) ? c.filter((x) => x !== n) : [...c, n]));
+
+  if (done) {
+    return (
+      <Modal title="Set it up?" onClose={onDone} footer={
+        <>
+          <span className="spacer" />
+          <button className="btn" onClick={onDone}>Later</button>
+          {done.names.map((n) => (
+            <Action key={n} kind="primary" onRun={async () => { await setUp(projectId, n); onDone(); }}><Wand2 size={14} /> Set up {n}</Action>
+          ))}
+        </>
+      }>
+        <p className="say" style={{ margin: 0 }}>
+          {done.names.join(', ')} {done.names.length === 1 ? 'has' : 'have'} a setup step: {done.names.length === 1 ? 'it works' : 'they work'} best once the project has the context files {done.names.length === 1 ? 'it reads' : 'they read'}.
+        </p>
+        <p className="hint" style={{ margin: 0 }}>
+          Set up starts a short run: an agent prepares those files from your code, lists what it can't know as questions, and waits for your
+          approval. Answer the questions with <b>Send back</b>; launching the run commits the files. You can also do this later from the Skills tab.
+        </p>
+        {!done.committed && <p className="note info" style={{ margin: 0 }}>The skill isn't committed yet; Set up will ask to commit it first.</p>}
+      </Modal>
+    );
+  }
 
   return (
     <Modal wide title="Add a skill" onClose={() => !busy && onClose()} initialFocus={input} footer={

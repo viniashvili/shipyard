@@ -15,6 +15,10 @@ interface RunDiff { stat: string; patch: string; files?: ChangedFile[] }
 type DetailTab = 'files' | 'log';
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
 const FU_STAGE = /^follow-up-(\d+)-(.+)$/;
+/** Workflows that exist only in the server's code, so the library doesn't list them. */
+const CODE_WORKFLOWS: Record<string, { stages: StageDef[] }> = {
+  'skill-setup': { stages: [{ id: 'setup', type: 'agent', agent: 'generalist', produces: ['setup.md'], approval: true } as StageDef] },
+};
 const followUpOf = (stageId: string) => { const m = FU_STAGE.exec(stageId); return m ? Number(m[1]) : undefined; };
 /** "follow-up-2-spec" → "Follow-up 2 · Spec"; other ids as before. */
 const stageTitle = (id: string) => { const m = FU_STAGE.exec(id); return m ? `Follow-up ${m[1]} · ${title(m[2])}` : title(id); };
@@ -45,7 +49,7 @@ export function RunPage({ id }: { id: string }) {
   if (!run) return <><Topbar title="Run" /><div className="page muted">Loading…</div></>;
 
   const project = ui.projects.find((p) => p.id === run.projectId);
-  const wf = lib.data?.workflows.find((w) => w.name === run.workflow);
+  const wf = lib.data?.workflows.find((w) => w.name === run.workflow) ?? CODE_WORKFLOWS[run.workflow];
   // A full follow-up's stages are the workflow's own, prefixed with follow-up-N-.
   const defOf = (sid: string) => {
     const m = FU_STAGE.exec(sid);
