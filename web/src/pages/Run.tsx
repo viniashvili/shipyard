@@ -1,5 +1,5 @@
 import { resolved } from '../types.ts';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, SendHorizontal, ShieldCheck, SkipForward, Square, Trash2, X } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
 import { Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, Tabs, ago, duration } from '../components.tsx';
@@ -142,7 +142,7 @@ export function RunPage({ id }: { id: string }) {
             <aside className="agents-side" aria-label="Agents and artifacts">
               <SideColumn run={run} running={running} files={files} onOpen={setOpen} />
             </aside>
-            <Timeline run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} criteriaStage={criteriaAfter} onDetails={() => setDetails(true)} />
+            <Timeline key={run.id} run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} criteriaStage={criteriaAfter} onDetails={() => setDetails(true)} />
           </div>
         ) : (
         <div className="run-layout">
@@ -252,6 +252,11 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onDetails
   const produced = current ? (defOf(current.id)?.produces ?? []).filter((f) => files.includes(f)) : [];
   const checks = run.criteria.length;
   const passed = run.criteria.filter((c) => c.status === 'pass').length;
+  // Calls already finished when the page opens start folded; ones running then, or started later, stay open.
+  const foldedAtLoad = useRef<Set<string> | null>(null);
+  if (foldedAtLoad.current === null) foldedAtLoad.current = new Set(invs.filter((i) => i.status !== 'running').map((i) => i.id));
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const isOpen = (id: string) => toggled[id] ?? !foldedAtLoad.current!.has(id);
   const followUpBubble = (n: number) => {
     const f = run.followUps?.find((x) => x.n === n);
     return f ? <div className="bubble">{f.message}</div> : null;
@@ -265,7 +270,7 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onDetails
         return (
           <div key={inv.id} className="stack" style={{ gap: 14 }}>
             {n !== undefined && firstOfFollowUp.get(n) === inv.id && followUpBubble(n)}
-            <Call inv={inv} />
+            <Call inv={inv} open={isOpen(inv.id)} onToggle={() => setToggled((t) => ({ ...t, [inv.id]: !isOpen(inv.id) }))} />
             {inv.id === acAfter && checks > 0 && (
               <details className="ac-box">
                 <summary>Acceptance criteria <span className="muted">· {checks} {passed ? `· ${passed} passed` : ''}</span></summary>
@@ -311,19 +316,20 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onDetails
 }
 
 /** One agent call: who and what; while running, what it's doing; once done, what it said. */
-function Call({ inv }: { inv: Run['invocations'][number] }) {
+function Call({ inv, open, onToggle }: { inv: Run['invocations'][number]; open: boolean; onToggle: () => void }) {
   const running = inv.status === 'running';
   return (
-    <div className={`call ${inv.status}`}>
-      <div className="call-head">
+    <div className={`call ${inv.status}${open ? '' : ' folded'}`}>
+      <button type="button" className="call-head" aria-expanded={open} onClick={onToggle}>
+        <ChevronRight size={13} className={`call-chev${open ? ' rot' : ''}`} aria-hidden />
         <AgentIcon name={inv.agent} stageId={inv.stageId} />
         <b>{agentLabel(inv.agent, inv.stageId) ?? inv.agent}</b>
         <span className="muted call-label">{inv.label}</span>
         <span className="spacer" />
         {(running || inv.status === 'failed') && <StatusIcon status={inv.status} size={13} />}
         <span className="muted small">{duration(inv.startedAt, inv.endedAt)}</span>
-      </div>
-      {running ? (
+      </button>
+      {!open ? null : running ? (
         <div className="call-activity">{inv.activity ? inv.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Thinking…'}</div>
       ) : inv.status !== 'done' && inv.error ? (
         <div className="call-out bad">{inv.error.split('\n')[0]}</div>
