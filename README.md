@@ -11,6 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white" alt="macOS 11+">
+  <img src="https://img.shields.io/badge/Linux-Ubuntu%20%7C%20Arch-111?logo=linux&logoColor=white" alt="Linux: Ubuntu, Arch">
   <img src="https://img.shields.io/badge/Rust-Tauri-111?logo=rust&logoColor=white" alt="Rust + Tauri">
   <img src="https://img.shields.io/badge/agents-Claude%20Code-111?logo=anthropic&logoColor=white" alt="Claude Code">
 </p>
@@ -24,7 +25,7 @@
 - **A real team, not one prompt.** A product manager writes the spec and acceptance criteria. An architect splits the work. Engineers build in parallel. A tester verifies every criterion with evidence.
 - **Nothing lands without proof.** Each criterion passes, gets fixed and re-checked, or comes back to you. You confirm, waive or send it back.
 - **Your working copy stays yours.** Every run works on its own git branch and worktrees. You review the result and press **Launch** to merge it.
-- **Runs on your machine.** A native macOS app with a local server. Agents use your existing Claude Code login.
+- **Runs on your machine.** A native app for macOS and Linux with a local server. Agents use your existing Claude Code login.
 
 <p align="center">
   <img src="docs/screenshots/run.png" alt="A run: agent calls, the pipeline from spec to verify, and verified acceptance criteria">
