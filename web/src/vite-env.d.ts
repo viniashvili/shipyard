@@ -2,5 +2,5 @@
 
 interface Window {
   /** Present only inside the desktop app (see electron/preload.cjs). */
-  orch?: { desktop: true; pickFolder: () => Promise<string | null> };
+  orch?: { desktop: true; platform?: 'linux'; pickFolder: () => Promise<string | null> };
 }
