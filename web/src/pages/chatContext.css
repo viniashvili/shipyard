@@ -16,7 +16,7 @@
 .ctx-divider-sub { font-size: 12px; }
 .ctx-divider.ctx-auto svg { color: var(--amber); }
 .ctx-chip { max-width: 100%; }
-.ctx-handoff-text { width: 100%; min-height: 18em; resize: vertical; }
+.ctx-handoff-text { width: 100%; min-height: 18em; }
 .ctx-over { color: var(--red); }
 .ctx-settings-threshold { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: 28px; }
 .ctx-settings-threshold.ctx-dim { opacity: 0.5; }
