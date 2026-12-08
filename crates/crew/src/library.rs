@@ -43,6 +43,24 @@ fn stem(p: &Path) -> String {
     p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string()
 }
 
+fn is_hidden(file: &Path) -> bool {
+    let (data, _) = frontmatter::parse(&fs::read_to_string(file).unwrap_or_default());
+    data.get(Value::String("hidden".into())).and_then(Value::as_bool) == Some(true)
+}
+
+/// Delete an agent for good from the user's library: built-in agents ship with the app, so this writes a
+/// `hidden: true` file in the global library, which hides the agent of that name everywhere.
+pub fn hide_agent(name: &str) -> Result<PathBuf> {
+    let name = slugify(name);
+    if name.is_empty() {
+        bail!("invalid agent name");
+    }
+    let file = target_dir(Layer::Global, "agents", None)?.join(format!("{name}.md"));
+    fs::create_dir_all(file.parent().expect("has a parent"))?;
+    fs::write(&file, format!("---\nname: {name}\nhidden: true\n---\n"))?;
+    Ok(file)
+}
+
 fn parse_agent(file: &Path, source: Layer) -> Result<AgentDef> {
     Ok(agent_from_markdown(&fs::read_to_string(file)?, file, source))
 }
@@ -427,6 +445,10 @@ pub fn load_agents_in(project_path: Option<&str>, mode: LibraryMode) -> IndexMap
     for (layer, dir) in layer_dirs(project_path) {
         for file in list_files(&dir.join("agents"), &[".md"]) {
             match parse_agent(&file, layer) {
+                // A `hidden: true` file deletes the agent of that name, including a built-in one.
+                Ok(a) if is_hidden(&file) => {
+                    out.shift_remove(&a.name);
+                }
                 Ok(mut a) => {
                     if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&a.name)) {
                         continue;
@@ -1196,6 +1218,17 @@ mod tests {
         let p = generalist_agent("sonnet".into()).prompt;
         assert!(!p.to_lowercase().contains("commit"), "Shipyard commits; agents are told not to");
         assert!(p.contains("Nobody else checks your work") && p.contains("each command you ran"));
+    }
+
+    #[test]
+    fn a_hidden_file_deletes_the_agent_including_a_builtin() {
+        let (dir, _) = project_with_config("hidden", "enabledAgents: [architect]\n");
+        let path = dir.display().to_string();
+        assert!(load_agents_in(Some(&path), LibraryMode::Full).contains_key("architect"));
+        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
+        fs::write(dir.join(".orchestrator/agents/architect.md"), "---\nname: architect\nhidden: true\n---\n").unwrap();
+        assert!(!load_agents_in(Some(&path), LibraryMode::Full).contains_key("architect"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

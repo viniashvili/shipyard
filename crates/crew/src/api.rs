@@ -141,6 +141,7 @@ pub fn router(state: AppState) -> Router {
         .route("/library/revise", post(revise_def))
         .route("/library/agents", put(put_agent))
         .route("/library/agents/{name}", delete(delete_agent))
+        .route("/library/agents/{name}/hide", post(hide_agent))
         .route("/library/agents/{name}/raw", get(agent_raw))
         .route("/library/workflows", put(put_workflow))
         .route("/library/workflows/validate", post(validate_workflow))
@@ -377,6 +378,10 @@ async fn allow_skills(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResu
     let input = AgentInput { name: a.name.clone(), description: a.description.clone(), model: a.model.clone(), effort: a.effort.clone(), tools, prompt: a.prompt.clone() };
     library::save_agent(Layer::Project, &input, Some(&project.path))?;
     Ok(Json(json!({ "ok": true, "copied": a.source != Layer::Project })))
+}
+
+async fn hide_agent(UrlPath(name): UrlPath<String>) -> ApiResult {
+    Ok(Json(json!({ "path": library::hide_agent(&name)?.display().to_string() })))
 }
 
 async fn library_add(UrlPath((id, kind)): UrlPath<(String, String)>, Json(b): Json<NamesBody>) -> ApiResult {

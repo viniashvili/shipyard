@@ -49,7 +49,7 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
         {onDelete && (
           <>
             <span className="spacer" />
-            <button type="button" className="btn ghost small danger" onClick={async () => { if (window.confirm(`Delete your version of ${current.name}?`)) { await onDelete(); onClose(); } }}>Delete</button>
+            <button type="button" className="btn ghost small danger" onClick={async () => { if (window.confirm(kind === 'agent' ? `Delete ${current.name}? Workflows that use it won't run until you add it back.` : `Delete your version of ${current.name}?`)) { await onDelete(); onClose(); } }}>Delete</button>
           </>
         )}
       </div>
