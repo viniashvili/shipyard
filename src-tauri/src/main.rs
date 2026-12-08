@@ -24,6 +24,16 @@ document.addEventListener('click', (e) => {
 }, true);
 "#;
 
+/// Release builds only: keeps the webview's Reload/Back menu and reload/history keys away even
+/// before the UI has loaded (or if it fails to). The UI adds its own Cut/Copy/Paste menu on top.
+const NO_BROWSER_SCRIPT: &str = r#"
+document.addEventListener('contextmenu', (e) => e.preventDefault(), true);
+window.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
+  if (k === 'f5' || (mod && k === 'r') || (e.metaKey && (k === '[' || k === ']')) || (e.altKey && !mod && (k === 'arrowleft' || k === 'arrowright'))) e.preventDefault();
+}, true);
+"#;
+
 /// Apps launched from Finder get a minimal PATH; agents need the user's (claude, git, node, brew…).
 fn adopt_login_shell_path() {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
@@ -109,7 +119,7 @@ fn main() {
             })?;
 
             let url = format!("http://127.0.0.1:{port}").parse()?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("Shipyard")
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(900.0, 600.0)
@@ -119,8 +129,11 @@ fn main() {
                 .traffic_light_position(LogicalPosition::new(18.0, 16.0))
                 .transparent(true)
                 .effects(EffectsBuilder::new().effect(Effect::UnderWindowBackground).state(EffectState::Active).build())
-                .initialization_script(INIT_SCRIPT)
-                .build()?;
+                .initialization_script(INIT_SCRIPT);
+            if !cfg!(debug_assertions) {
+                window = window.initialization_script(NO_BROWSER_SCRIPT);
+            }
+            window.build()?;
             Ok(())
         })
         .build(tauri::generate_context!())
