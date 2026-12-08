@@ -682,10 +682,6 @@ function FollowUpBox({ run }: { run: Run }) {
       </div>
       {err && <span className="action-error">{err}</span>}
       {!enabled && <p className="hint">{FOLLOW_UP_DISABLED[run.status]}</p>}
-      {enabled && (run.status === 'failed' || run.status === 'cancelled') && (
-        <p className="hint">Unfinished stages pick up where they stopped, with your message as a note. Ask to skip one, or ask for something new, and it does that instead.</p>
-      )}
-      {enabled && run.merged && <p className="hint">Follow-ups reopen this run; you'll merge the new commits again.</p>}
     </div>
   );
 }

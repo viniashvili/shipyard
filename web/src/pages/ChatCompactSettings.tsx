@@ -58,9 +58,6 @@ export function CompactSettings({ projectId, enabled, threshold, loaded, onSaved
         <input type="checkbox" role="switch" checked={on} disabled={!loaded} onChange={(e) => toggle(e.target.checked)} />
         <span>
           <b>Auto-compact long chats</b>
-          <span className="hint" style={{ display: 'block' }}>
-            When a chat's context is nearly full, the assistant saves a handoff and starts a fresh context before your next message. Pending run proposals are kept.
-          </span>
         </span>
       </label>
       <div className={`ctx-settings-threshold ${on ? '' : 'ctx-dim'}`}>

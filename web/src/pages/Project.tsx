@@ -1,32 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, FolderOpen } from 'lucide-react';
+import { FolderOpen } from 'lucide-react';
 import { api, navigate, useFetch } from '../api.ts';
 import { Action, ErrorNote, Tabs } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { NewChatButton, Topbar } from '../App.tsx';
 import { DockBanner, Kanban } from './Board.tsx';
 import { ProjectDefs } from './ProjectDefs.tsx';
-import { SkillsPage } from './Skills.tsx';
 import { ChatTab } from './Chat.tsx';
 import { CompactSettings, DEFAULT_COMPACT_THRESHOLD } from './ChatCompactSettings.tsx';
 
-type Tab = 'chat' | 'board' | 'team' | 'settings';
-const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['team', 'Team'], ['settings', 'Settings']];
-/** The Team tab's sections; each keeps its own URL (/projects/<id>/agents, …). */
-type Section = 'agents' | 'workflows' | 'skills';
-const SECTIONS: { id: Section; label: string }[] = [{ id: 'agents', label: 'Agents' }, { id: 'workflows', label: 'Workflows' }, { id: 'skills', label: 'Skills' }];
-
-const SECTION_HINT: Record<Section, string> = {
-  agents: 'Who is on the team: each agent\'s role, instructions, tools and model.',
-  workflows: 'Optional. Shipyard picks a workflow for each task by itself; add one here only if you want a fixed order of steps.',
-  skills: 'Optional. Extra know-how agents can load, like design guidelines.',
-};
+type Tab = 'chat' | 'board' | 'agents' | 'workflows' | 'settings';
+const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['agents', 'Agents'], ['workflows', 'Workflows'], ['settings', 'Settings']];
 
 export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === id);
-  const section = (SECTIONS.some((x) => x.id === tab) ? tab : tab === 'team' ? 'agents' : undefined) as Section | undefined;
-  const current = (section ? 'team' : TABS.some(([t]) => t === tab) ? tab : 'chat') as Tab;
+  const current = (tab === 'team' ? 'agents' : TABS.some(([t]) => t === tab) ? tab : 'chat') as Tab;
 
   if (!project) {
     return (
@@ -45,7 +34,7 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
         sub={<span className="mono">{project.path}</span>}
         actions={
           <>
-            <Tabs<Tab> value={current} onChange={(t) => navigate(`/projects/${id}${t === 'chat' ? '' : t === 'team' ? '/agents' : `/${t}`}`)} tabs={TABS} />
+            <Tabs<Tab> value={current} onChange={(t) => navigate(`/projects/${id}${t === 'chat' ? '' : `/${t}`}`)} tabs={TABS} />
             <NewChatButton projectId={id} />
           </>
         }
@@ -64,22 +53,9 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
             <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />
           </>
         )}
-        {current === 'team' && section && (
+        {(current === 'agents' || current === 'workflows') && (
           <div className="page">
-            <div className="team-switch">
-              {section === 'agents'
-                ? <span className="hint">{SECTION_HINT.agents} Shipyard picks how they work together for each task.</span>
-                : <button className="btn ghost small" onClick={() => navigate(`/projects/${id}/agents`)}><ArrowLeft size={13} /> Agents</button>}
-              <span className="spacer" />
-              <span className="hint">Advanced:</span>
-              {SECTIONS.filter((x) => x.id !== 'agents').map((x) => (
-                <button key={x.id} className={`btn ghost small${section === x.id ? ' on' : ''}`} onClick={() => navigate(`/projects/${id}/${x.id}`)}>{x.label}</button>
-              ))}
-            </div>
-            {section !== 'agents' && <p className="hint" style={{ marginTop: 0 }}>{SECTION_HINT[section]}</p>}
-            {section === 'agents' && <ProjectDefs kind="agents" projectId={id} />}
-            {section === 'workflows' && <ProjectDefs kind="workflows" projectId={id} />}
-            {section === 'skills' && <SkillsPage key={id} projectId={id} />}
+            <ProjectDefs kind={current} projectId={id} />
           </div>
         )}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
@@ -112,7 +88,6 @@ function ChatSettings({ projectId, value, loaded, onSaved, compact }: { projectI
         <input type="checkbox" role="switch" checked={auto} disabled={!loaded} onChange={(e) => toggle(e.target.checked)} />
         <span>
           <b>Start proposals automatically</b>
-          <span className="hint" style={{ display: 'block' }}>When on, the assistant's proposed runs start immediately without asking.</span>
         </span>
       </label>
       <CompactSettings projectId={projectId} enabled={compact.enabled} threshold={compact.threshold} loaded={loaded} onSaved={onSaved} />
@@ -136,7 +111,6 @@ function Settings({ projectId, name, path }: { projectId: string; name: string; 
         compact={{ enabled: !!cfg.data?.chatAutoCompact, threshold: cfg.data?.chatCompactThreshold ?? DEFAULT_COMPACT_THRESHOLD }} />
       <section className="card stack">
         <div className="row"><h2>config.yaml</h2><span className="spacer" /><span className="hint mono">.orchestrator/config.yaml</span></div>
-        <p className="hint">Project notes every agent sees, test command, default workflow, per-agent models and parallelism.</p>
         <textarea className="code" rows={24} value={raw} onChange={(e) => { setRaw(e.target.value); setSaved(false); dirty.current = true; }} spellCheck={false} />
         <div className="row">
           <Action kind="primary" onRun={async () => { await api('PUT', `/projects/${projectId}/config`, { raw }); dirty.current = false; setSaved(true); cfg.reload(); }}>Save</Action>
@@ -145,7 +119,6 @@ function Settings({ projectId, name, path }: { projectId: string; name: string; 
       </section>
       <section className="card stack">
         <h2>Use these agents in Claude Code</h2>
-        <p className="hint">Writes this project's resolved agents to <code>.claude/agents/</code> so you can call them interactively too.</p>
         <div className="row">
           <Action onRun={async () => {
             const r = await api<{ written: string[]; skipped: string[] }>('POST', `/projects/${projectId}/export-claude`, {});

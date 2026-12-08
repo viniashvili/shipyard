@@ -477,34 +477,9 @@ button.task-row:hover { background: var(--tint-xs); }
 .def-tools .chip { flex: none; }
 .def-prompt { height: 340px; overflow: auto; white-space: pre-wrap; margin: 0; }
 .yaml-view { max-height: 65vh; overflow: auto; margin: 0; }
-/* ---------------------------------------------------------------- skills */
 .def-glyph.sm { width: 30px; height: 30px; border-radius: 8px; }
-.skill-list { list-style: none; margin: 0; padding: 4px; display: flex; flex-direction: column; }
-.skill-row { display: flex; align-items: center; gap: 12px; padding: 10px 10px; border-radius: 8px; }
-.skill-row + .skill-row { border-top: 1px solid var(--line); border-radius: 0; }
-.skill-row:hover { background: var(--tint-xs); }
-.skill-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.skill-name { font-weight: 600; font-size: 13.5px; }
-.skill-desc { color: var(--text-3); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.found-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; }
-.found-list > li { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
-.found-list > li.on { border-color: var(--line-2); background: var(--tint-xs); }
-.found-head { display: flex; align-items: center; gap: 10px; }
-.found-head .check { align-items: flex-start; }
-.found-head .check input { margin-top: 3px; }
-.found-body { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
-.found-md { max-height: 260px; overflow: auto; white-space: pre-wrap; margin: 0; }
 .rot { transform: rotate(90deg); }
 .tool-btn.hot { color: var(--text); background: var(--tint); }
-.setup-steps { list-style: none; margin: 0; padding: 0 0 12px; display: flex; gap: 18px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--text-3); }
-.setup-steps li { display: inline-flex; align-items: center; gap: 7px; }
-.setup-steps li span, .setup-steps li svg { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 10.5px; box-shadow: inset 0 0 0 1px var(--line-2); }
-.setup-steps li.now { color: var(--text); font-weight: 560; }
-.setup-steps li.now span { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.setup-steps li.done { color: var(--text-2); }
-.setup-steps li.done svg { padding: 3px; color: var(--green-fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 50%, transparent); }
-.setup-form { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.setup-form textarea { width: 100%; resize: vertical; }
 .diff-pre span.add { color: var(--green-fg); }
 .diff-pre span.del { color: var(--red-fg); }
 .diff-pre span.hunk { color: var(--text-3); }
@@ -561,7 +536,6 @@ button.task-row:hover { background: var(--tint-xs); }
 .dialog.soft .group:last-of-type > .field:last-child textarea { flex: 1; min-height: 120px; resize: none; }
 .dialog.soft .form-foot { position: sticky; bottom: -16px; margin: 0 0 -16px; padding: 12px 0 16px; border-top: 1px solid var(--line); background: var(--card); z-index: 3; }
 .dialog.soft .seg button.active { background: var(--tint-hover); box-shadow: none; }
-.team-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }
 .edit-how .seg .ai { color: var(--violet-fg); }

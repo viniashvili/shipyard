@@ -379,7 +379,6 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
             <div className="empty chat-empty">
               <MessageSquare size={28} className="muted" aria-hidden />
               <h2>Chat about {project?.name ?? 'this project'}</h2>
-              <p className="hint">The assistant can answer questions, look through the repo and propose tasks. Nothing starts until you press Start.</p>
               {emptyLibrary && (
                 <div className="note info" role="status">
                   Your library is empty, so chat can't propose runs yet. Create an agent or workflow first, for example with Generate with AI, in <Link to={`/projects/${projectId}/agents/definitions`}>Definitions</Link>.
@@ -597,7 +596,6 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
           ><Check size={14} /> Start</Action>
           <Action kind="ghost" onRun={async () => { const r = await api<{ message: ChatMessage }>('POST', `${base}/dismiss`); onUpdate(r.message); }}>Dismiss</Action>
         </div>
-        <p className="hint">Nothing starts until you press Start.</p>
       </div>
       {dirty && (
         <Modal title="Your project has uncommitted changes" onClose={() => setDirty(undefined)}

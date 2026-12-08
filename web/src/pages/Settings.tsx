@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Check, Loader2, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Zap } from 'lucide-react';
 import {
   fetchConnections, fetchSettings, saveSettings, testClaude, useFetch,
@@ -70,14 +70,13 @@ function SaveStatus({ s }: { s: ReturnType<typeof useSectionSave> }) {
   );
 }
 
-function Section({ id, title, intro, status, children }: { id: string; title: string; intro: string; status?: ReactNode; children: ReactNode }) {
+function Section({ id, title, status, children }: { id: string; title: string; intro?: string; status?: ReactNode; children: ReactNode }) {
   return (
     <section className="card stack settings-section" aria-labelledby={`${id}-h`}>
       <div className="settings-head">
         <h2 id={`${id}-h`}>{title}</h2>
         {status}
       </div>
-      <p className="hint settings-intro">{intro}</p>
       {children}
     </section>
   );
@@ -208,7 +207,7 @@ function LibrarySection({ settings, modes }: { settings: Settings; modes: Return
   };
 
   return (
-    <Section id={`${id}-lib`} title="Built-in agents and workflows" intro="Choose which built-in definitions are available. Nothing is deleted, and your own agents and workflows are always shown." status={<SaveStatus s={sv} />}>
+    <Section id={`${id}-lib`} title="Built-in agents and workflows" status={<SaveStatus s={sv} />}>
       <fieldset className="settings-fs stack" disabled={!!pendingMode}>
         <legend className="sr-only">Library mode</legend>
         {modes.error && (
@@ -275,7 +274,7 @@ function RunsSection({ settings, lib }: { settings: Settings; lib: LibraryQuery 
   };
 
   return (
-    <Section id={`${id}-runs`} title="New runs" intro="How new runs start when the task or project doesn't say otherwise." status={<SaveStatus s={sv} />}>
+    <Section id={`${id}-runs`} title="New runs" status={<SaveStatus s={sv} />}>
       {hiddenWf && (
         <div className="note warn" role="status">
           Your default workflow “{hiddenWf}” isn't available in {modeTitle(settings.libraryMode)} mode. New runs use Auto-triage until you switch back or pick another.
@@ -298,7 +297,6 @@ function RunsSection({ settings, lib }: { settings: Settings; lib: LibraryQuery 
           {Array.from({ length: 16 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
       </div>
-      <p className="hint">The most agents that run at once across all runs. Others wait their turn. Applies to the next agent that starts.</p>
       <div className="stack">
         <h3>Optional stages</h3>
         {(['design', 'review'] as SkippableStage[]).map((st) => (
@@ -374,7 +372,7 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
   };
 
   return (
-    <Section id={`${id}-models`} title="Models" intro="Applies when neither the run nor the project sets a model." status={<SaveStatus s={sv} />}>
+    <Section id={`${id}-models`} title="Models" status={<SaveStatus s={sv} />}>
       {hiddenModels.length > 0 && (
         <div className="note warn" role="status">
           Model settings for {hiddenModels.join(', ')} are saved but unused in {modeTitle(settings.libraryMode)} mode.
@@ -387,9 +385,7 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
           {CHAT_MODELS.map((m) => <option key={m} value={m}>{m === 'haiku' ? 'Haiku (cheap)' : m[0].toUpperCase() + m.slice(1)}</option>)}
         </select>
       </div>
-      <p className="hint" id={`${id}-chat-hint`}>
-        Used by chat, run triage and Generate with AI. Chat will use {modelLabel(settingsChatModel({ ...settings, chatModel: chatValue || null }))}. A project's own chat model takes priority.
-      </p>
+      <p className="hint" id={`${id}-chat-hint`}>Chat will use {modelLabel(settingsChatModel({ ...settings, chatModel: chatValue || null }))}.</p>
       <div className="model-row">
         <label htmlFor={`${id}-fb`}>Fallback model</label>
         <select id={`${id}-fb`} value={fallback} onChange={(e) => chooseFallback(e.target.value)}>
@@ -397,7 +393,6 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
           {options(fallback)}
         </select>
       </div>
-      <p className="hint">Used by agents that have no model of their own and none set below.</p>
       <div className="row">
         <h3 style={{ flex: 1 }}>Model per role</h3>
         <button type="button" className="btn small" onClick={cheap} disabled={!agents.length || allCheap}><Zap size={13} /> Use cheap models</button>
@@ -439,19 +434,17 @@ function BehaviourSection({ settings }: { settings: Settings }) {
     if (r) clear();
   };
   return (
-    <Section id={`${id}-bh`} title="Behaviour" intro="What the app does when it opens, and when to double-check you." status={<SaveStatus s={sv} />}>
+    <Section id={`${id}-bh`} title="Behaviour" status={<SaveStatus s={sv} />}>
       <div className="settings-row">
         <label htmlFor={`${id}-land`}>Open on</label>
         <select id={`${id}-land`} value={cur.landingPage} onChange={(e) => change({ landingPage: e.target.value as LandingPage })}>
           {LANDING.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
         </select>
       </div>
-      <p className="hint">Where the app starts when you open it. Chat opens the chat of your most recently active project.</p>
       <label className="row switch-row">
         <input type="checkbox" role="switch" checked={cur.confirmDestructive} onChange={(e) => change({ confirmDestructive: e.target.checked })} />
         <span className="stack" style={{ gap: 2 }}>
           <span>Confirm before deleting or stopping a run</span>
-          <span className="hint">Ask first when a run is deleted or all its agents are stopped.</span>
         </span>
       </label>
     </Section>
@@ -482,7 +475,7 @@ function AppearanceSection({ settings }: { settings: Settings }) {
   };
 
   return (
-    <Section id={`${id}-ap`} title="Appearance" intro="Changes apply immediately." status={<SaveStatus s={sv} />}>
+    <Section id={`${id}-ap`} title="Appearance" status={<SaveStatus s={sv} />}>
       <div className="settings-row">
         <span className="lbl" id={`${id}-theme`}>Theme</span>
         <RadioSeg labelledBy={`${id}-theme`} value={cur.theme} onChange={(theme) => change({ theme })} items={[
@@ -504,7 +497,6 @@ function AppearanceSection({ settings }: { settings: Settings }) {
         <input type="checkbox" role="switch" checked={cur.reducedMotion} onChange={(e) => change({ reducedMotion: e.target.checked })} />
         <span className="stack" style={{ gap: 2 }}>
           <span>Reduce motion</span>
-          <span className="hint">Turns off animations and transitions. “System” motion settings are also respected.</span>
         </span>
       </label>
     </Section>
@@ -545,7 +537,7 @@ function ConnectionsSection() {
   const c = data?.claude;
   const g = data?.github;
   return (
-    <Section id={`${id}-cn`} title="Claude and GitHub" intro="Check that Shipyard can reach Claude and GitHub. Status only: nothing secret is shown or stored here."
+    <Section id={`${id}-cn`} title="Claude and GitHub"
       status={<button type="button" className="icon-btn" aria-label="Refresh status" title="Refresh" onClick={load} disabled={loading}><RefreshCw size={14} className={loading ? 'spin' : ''} /></button>}>
       {error && (
         <div className="note bad" role="alert">
@@ -591,7 +583,6 @@ function ConnectionsSection() {
           </div>
           {g.account && <p className="hint">Signed in as {g.account}</p>}
           {!g.ghInstalled && g.source === 'none' && <p className="hint">GitHub CLI (gh) not found.</p>}
-          <p className="hint">Status only. PR and issue features come later.</p>
         </div>
       )}
       </div>

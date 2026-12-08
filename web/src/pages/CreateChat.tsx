@@ -171,7 +171,6 @@ export function CreateChat({ kind, projectId, existingNames, agentNames, onAddAg
               <Pencil size={24} className="muted" aria-hidden />
               <h2>New {noun}</h2>
               {switcher}
-              <p className="hint">Fill in the fields yourself. You can switch to AI any time.</p>
             </div>
             <div className="card create-form">
               {kind === 'agent'
@@ -187,7 +186,6 @@ export function CreateChat({ kind, projectId, existingNames, agentNames, onAddAg
           <Sparkles size={26} className="ai" aria-hidden />
           <h2>New {noun}</h2>
           {switcher}
-          <p className="hint">Describe it and the AI builds and saves it. Keep talking to change it.</p>
           {composer}
           {backBtn}
         </div>

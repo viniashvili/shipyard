@@ -19,7 +19,7 @@ export function BoardPage() {
   const ui = useUi();
   return (
     <>
-      <Topbar icon={<LayoutGrid size={17} className="muted" />} title="Board" sub="all projects" />
+      <Topbar icon={<LayoutGrid size={17} className="muted" />} title="Board" />
       <div className="scroll">
         {ui.projects.length ? <>
             {!ui.runs.length && <DockBanner />}
