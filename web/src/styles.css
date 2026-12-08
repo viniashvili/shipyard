@@ -662,6 +662,11 @@ html.desktop .topbar { user-select: none; }
 html.desktop .drag-strip { display: block; position: absolute; top: 0; left: 0; right: 0; height: 44px; }
 html.desktop .overlay { background: rgba(0, 0, 0, 0.35); }
 
+/* ---------------------------------------------------------------- Linux desktop app (opaque, native title bar) */
+html.linux-app .window { inset: 0; border: none; border-radius: 0; box-shadow: none; }
+html.linux-app .sidebar .brand { display: none; }
+html.linux-app .topbar-logo { display: flex; align-items: center; flex: none; margin-left: 6px; }
+
 /* ---------------------------------------------------------------- criterion review */
 .review-row { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .review-row input { flex: 1; min-width: 200px; padding: 5px 10px; font-size: 12.5px; }

@@ -4,9 +4,8 @@
 use std::sync::Arc;
 
 use crew::api::DesktopHooks;
-use tauri::menu::{Menu, MenuItem, MenuItemKind};
 #[cfg(target_os = "macos")]
-use tauri::menu::PredefinedMenuItem;
+use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 #[cfg(target_os = "macos")]
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 #[cfg(target_os = "macos")]
@@ -159,19 +158,19 @@ fn main() {
             }
         })
         .setup(move |app| {
-            // Standard menu, plus "Install Command Line Tool…" (under the app menu on macOS).
-            let menu = Menu::default(app.handle())?;
-            if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
-                let install = MenuItem::with_id(app, INSTALL_CLI, "Install Command Line Tool…", true, None::<&str>)?;
-                #[cfg(target_os = "macos")]
-                {
+            // macOS: standard menu in the screen's menu bar, plus "Install Command Line Tool…" under the app
+            // menu. Linux gets no menu bar: it would sit inside the window, and the .deb and Arch packages
+            // already put `shipyard` in /usr/bin.
+            #[cfg(target_os = "macos")]
+            {
+                let menu = Menu::default(app.handle())?;
+                if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+                    let install = MenuItem::with_id(app, INSTALL_CLI, "Install Command Line Tool…", true, None::<&str>)?;
                     app_menu.insert(&install, 2)?;
                     app_menu.insert(&PredefinedMenuItem::separator(app)?, 3)?;
                 }
-                #[cfg(not(target_os = "macos"))]
-                app_menu.append(&install)?;
+                app.set_menu(menu)?;
             }
-            app.set_menu(menu)?;
 
             // Packaged app: library/ and web/dist ship as bundle resources.
             if let Ok(res) = app.path().resource_dir()
