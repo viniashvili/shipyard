@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
 use super::badge::{ActionKind, Button, IconButton};
@@ -69,14 +69,26 @@ struct ModalFocus {
     claimed: bool,
 }
 
+/// Paint `child` in a top-priority layer pinned to the window's top-left and sized to the viewport, so it
+/// covers everything and does not depend on where its parent sits in the layout.
+pub fn layer(window: &Window, priority: usize, child: impl IntoElement) -> impl IntoElement {
+    let vp = window.viewport_size();
+    deferred(
+        anchored()
+            .anchor(gpui::Anchor::TopLeft)
+            .position(point(px(0.0), px(0.0)))
+            .child(div().w(vp.width).h(vp.height).child(child)),
+    )
+    .with_priority(priority)
+}
+
 /// The dimmed full-window layer dialogs sit in: swallows clicks, closes on a click outside and on Esc.
 pub fn scrim(cx: &App, on_close: OnClose) -> gpui::Stateful<gpui::Div> {
     let t = Theme::get(cx);
     let on_esc = on_close.clone();
     div()
         .id("overlay")
-        .absolute()
-        .inset_0()
+        .size_full()
         .flex()
         .items_center()
         .justify_center()
@@ -139,8 +151,7 @@ impl RenderOnce for Modal {
         let max_h = window.viewport_size().height - px(48.0);
         div()
             .id("overlay")
-            .absolute()
-            .inset_0()
+            .size_full()
             .flex()
             .items_center()
             .justify_center()

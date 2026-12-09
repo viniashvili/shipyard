@@ -221,6 +221,7 @@ fn run_card(t: &Theme, run: &Run, project: Option<&ProjectRow>) -> impl IntoElem
         .child(
             div()
                 .min_w_0()
+                .text_ellipsis()
                 .line_clamp(2)
                 .text_size(px(13.5))
                 .line_height(gpui::relative(1.35))

@@ -24,7 +24,7 @@ use crate::components::context_menu::ContextMenu;
 use crate::components::drydock::DryDock;
 use crate::components::icons::{IconName, icon, status_badge_icon};
 use crate::components::logo::Logo;
-use crate::components::modal::Overlay;
+use crate::components::modal::{Overlay, layer};
 use crate::components::palette::PaletteView;
 use crate::components::toast::{self, ToastInput, ToastKind, toast};
 use crate::route::{Route, navigate};
@@ -730,7 +730,7 @@ impl Render for AppView {
             .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx));
         let loading = s.settings.is_none() && s.settings_error.is_none();
         if loading {
-            return root.child(toast::host(cx));
+            return root.child(toast::host(window, cx));
         }
         let route = Route::parse(&s.path);
         let narrow = window.viewport_size().width < px(NARROW);
@@ -786,9 +786,9 @@ impl Render for AppView {
                 )
                 .children(sidebar.map(|sb| div().absolute().top_0().left_0().bottom_0().child(sb)));
         }
-        root.children(modal)
-            .children(ctx.map(|c| ContextMenu::new(c.items, c.position)))
-            .child(toast::host(cx))
+        root.children(modal.map(|m| layer(window, 100, m)))
+            .children(ctx.map(|c| layer(window, 110, ContextMenu::new(c.items, c.position))))
+            .child(toast::host(window, cx))
     }
 }
 
@@ -865,6 +865,11 @@ impl gpui::RenderOnce for Topbar {
             .min_h(px(58.0))
             .px(px(18.0))
             .py(px(10.0))
+            .pl(px(if narrow && cfg!(target_os = "macos") {
+                78.0
+            } else {
+                18.0
+            }))
             .border_b_1()
             .border_color(t.border)
             .window_control_area(WindowControlArea::Drag)
@@ -876,7 +881,7 @@ impl gpui::RenderOnce for Topbar {
                     .min_w_0()
                     .items_center()
                     .gap(px(10.0))
-                    .children(self.icon)
+                    .children(self.icon.map(|i| div().flex_none().child(i)))
                     .child(
                         div()
                             .flex_none()
@@ -993,23 +998,28 @@ fn set_menus(cx: &mut App) {
     ]);
 }
 
+/// Register fonts, the client, appearance, state, key bindings and menus (everything but the window).
+pub fn init(cx: &mut App, port: u16) {
+    if let Err(e) = register_fonts(cx) {
+        eprintln!("[ui] {e}");
+    }
+    cx.set_global(Client::new(port));
+    let cached = ui_state::load()
+        .appearance
+        .map(|v| normalize_appearance(&v))
+        .unwrap_or_default();
+    apply_appearance(&cached, cx);
+    AppState::init(cx);
+    bind_keys(cx);
+    set_menus(cx);
+}
+
 /// Open the window against the server on `port` and run the GPUI event loop until the app quits.
 pub fn run(port: u16) {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            if let Err(e) = register_fonts(cx) {
-                eprintln!("[ui] {e}");
-            }
-            cx.set_global(Client::new(port));
-            let cached = ui_state::load()
-                .appearance
-                .map(|v| normalize_appearance(&v))
-                .unwrap_or_default();
-            apply_appearance(&cached, cx);
-            AppState::init(cx);
-            bind_keys(cx);
-            set_menus(cx);
+            init(cx, port);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(|_: &Hide, cx| cx.hide());
             serve_pick_requests(cx);

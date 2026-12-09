@@ -679,7 +679,11 @@ impl Render for RunCardView {
             body = body.child(div().text_size(t.font_size + px(0.5)).child(say.clone()));
         }
         if let Some(e) = &m.error {
-            body = body.child(note(&t, NoteKind::Bad, e.clone()).line_clamp(2));
+            body = body.child(
+                note(&t, NoteKind::Bad, e.clone())
+                    .text_ellipsis()
+                    .line_clamp(2),
+            );
         }
         body = body.child(
             div()

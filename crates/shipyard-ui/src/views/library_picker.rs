@@ -393,6 +393,7 @@ impl Render for LibraryPickerView {
                                     div()
                                         .text_size(px(12.5))
                                         .text_color(t.text_dim)
+                                        .text_ellipsis()
                                         .line_clamp(2)
                                         .child(if i.description.is_empty() {
                                             "No description for this agent.".to_string()

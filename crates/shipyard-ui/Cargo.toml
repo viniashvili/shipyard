@@ -17,6 +17,12 @@ path = "src/bin/shipyard-app.rs"
 default = ["runtime_shaders"]
 # Compile Metal shaders at runtime: for machines without the Xcode Metal toolchain.
 runtime_shaders = ["gpui_platform/runtime_shaders"]
+# Offscreen screenshots of the real views: `cargo run -p shipyard-ui --example shot --features snapshot`.
+snapshot = ["gpui/test-support", "gpui_platform/test-support"]
+
+[[example]]
+name = "shot"
+required-features = ["snapshot"]
 
 [dependencies]
 crew.workspace = true

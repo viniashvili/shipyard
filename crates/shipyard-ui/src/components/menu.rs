@@ -323,65 +323,74 @@ impl RenderOnce for Menu {
             let key_items = items.clone();
             let rows = entries(&items, selected, cx, pick.clone());
             root = root.child(
-                deferred(
-                    anchored()
-                        .anchor(gpui::Anchor::TopRight)
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(
-                            popup(cx)
-                                .id(ElementId::NamedChild(
-                                    std::sync::Arc::new(self.id.clone()),
-                                    "popup".into(),
-                                ))
-                                .mt(px(4.0))
-                                .track_focus(&focus)
-                                .key_context("Menu")
-                                .occlude()
-                                .on_action({
-                                    let state = state.clone();
-                                    move |_: &crate::app::CloseMenu, _, cx| {
-                                        state.update(cx, |s, cx| {
+                div().absolute().top_full().right_0().size_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(gpui::Anchor::TopRight)
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(
+                                popup(cx)
+                                    .id(ElementId::NamedChild(
+                                        std::sync::Arc::new(self.id.clone()),
+                                        "popup".into(),
+                                    ))
+                                    .mt(px(4.0))
+                                    .track_focus(&focus)
+                                    .key_context("Menu")
+                                    .occlude()
+                                    .on_action({
+                                        let state = state.clone();
+                                        move |_: &crate::app::CloseMenu, _, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.open = false;
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .on_mouse_down_out(move |_, _, cx| {
+                                        close_state.update(cx, |s, cx| {
                                             s.open = false;
                                             cx.notify();
                                         });
-                                    }
-                                })
-                                .on_mouse_down_out(move |_, _, cx| {
-                                    close_state.update(cx, |s, cx| {
-                                        s.open = false;
-                                        cx.notify();
-                                    });
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    let key = ev.keystroke.key.as_str();
-                                    key_state.update(cx, |s, cx| {
-                                        match key {
-                                            "escape" | "tab" => s.open = false,
-                                            "down" => s.selected = step(&key_items, s.selected, 1),
-                                            "up" => s.selected = step(&key_items, s.selected, -1),
-                                            "home" => s.selected = edge(&key_items, 1),
-                                            "end" => s.selected = edge(&key_items, -1),
-                                            "enter" | "space" => {
-                                                if let Some(it) =
-                                                    s.selected.and_then(|i| key_items.get(i))
-                                                {
-                                                    s.open = false;
-                                                    let f = it.on_click.clone();
-                                                    window
-                                                        .defer(cx, move |window, cx| f(window, cx));
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        let key = ev.keystroke.key.as_str();
+                                        key_state.update(cx, |s, cx| {
+                                            match key {
+                                                "escape" | "tab" => s.open = false,
+                                                "down" => {
+                                                    s.selected = step(&key_items, s.selected, 1)
                                                 }
+                                                "up" => {
+                                                    s.selected = step(&key_items, s.selected, -1)
+                                                }
+                                                "home" => s.selected = edge(&key_items, 1),
+                                                "end" => s.selected = edge(&key_items, -1),
+                                                "enter" | "space" => {
+                                                    if let Some(it) =
+                                                        s.selected.and_then(|i| key_items.get(i))
+                                                    {
+                                                        s.open = false;
+                                                        let f = it.on_click.clone();
+                                                        window.defer(cx, move |window, cx| {
+                                                            f(window, cx)
+                                                        });
+                                                    }
+                                                }
+                                                _ => {}
                                             }
-                                            _ => {}
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .children(rows),
-                        ),
-                )
-                .priority(2),
+                                            cx.notify();
+                                        });
+                                    })
+                                    .children(rows),
+                            ),
+                    )
+                    .priority(2),
+                ),
             );
         }
         root

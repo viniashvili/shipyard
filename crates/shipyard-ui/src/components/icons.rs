@@ -1,6 +1,9 @@
 //! Lucide icons drawn from `assets/icons/<name>.svg`, and the agent and status icon mappings.
 
-use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, Svg, div, px, svg};
+use gpui::{
+    AnyElement, App, Hsla, IntoElement, ParentElement, RenderOnce, StyleRefinement, Styled,
+    Transformation, Window, div, px, svg,
+};
 
 use crate::theme::Theme;
 
@@ -217,9 +220,52 @@ pub fn agent_icon(name: &str) -> IconName {
     }
 }
 
+/// A lucide icon. An `svg()` only paints with its own `text_color` (it does not inherit one), so
+/// this wrapper falls back to the colour inherited from the parent when none is set.
+#[derive(IntoElement)]
+pub struct Icon {
+    path: &'static str,
+    style: StyleRefinement,
+    transformation: Option<Transformation>,
+}
+
+impl Icon {
+    /// Rotate or scale the glyph (spinners, expand chevrons).
+    pub fn with_transformation(mut self, t: Transformation) -> Self {
+        self.transformation = Some(t);
+        self
+    }
+}
+
+impl Styled for Icon {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Icon {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut el = svg().path(self.path);
+        if let Some(t) = self.transformation {
+            el = el.with_transformation(t);
+        }
+        let mut style = self.style;
+        if style.text.color.is_none() {
+            style.text.color = Some(window.text_style().color);
+        }
+        *el.style() = style;
+        el
+    }
+}
+
 /// An icon `size` px square.
-pub fn icon(name: IconName, size: f32) -> Svg {
-    svg().path(name.path()).size(px(size))
+pub fn icon(name: IconName, size: f32) -> Icon {
+    Icon {
+        path: name.path(),
+        style: StyleRefinement::default(),
+        transformation: None,
+    }
+    .size(px(size))
 }
 
 /// A rotating loader icon (`.spin`).
@@ -233,7 +279,7 @@ pub fn spinner(id: impl Into<gpui::ElementId>, size: f32) -> impl IntoElement {
 }
 
 /// Icon for a run status (15px in the UI; `size` overrides).
-pub fn status_icon(status: RunStatus, size: f32) -> Svg {
+pub fn status_icon(status: RunStatus, size: f32) -> Icon {
     let name = match status {
         RunStatus::Queued | RunStatus::Running => IconName::Loader,
         RunStatus::AwaitingApproval | RunStatus::Interrupted => IconName::PauseCircle,
