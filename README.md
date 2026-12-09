@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="96" alt="Shipyard">
+  <img src="crates/shipyard-ui/packaging/256x256.png" width="96" alt="Shipyard">
 </p>
 
 <h1 align="center">Shipyard</h1>
@@ -12,8 +12,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white" alt="macOS 11+">
-  <img src="https://img.shields.io/badge/Linux-Ubuntu%20%7C%20Arch-111?logo=linux&logoColor=white" alt="Linux: Ubuntu, Arch">
-  <img src="https://img.shields.io/badge/Rust-Tauri-111?logo=rust&logoColor=white" alt="Rust + Tauri">
+  <img src="https://img.shields.io/badge/Linux-Arch-111?logo=linux&logoColor=white" alt="Linux: Arch">
+  <img src="https://img.shields.io/badge/Rust-GPUI-111?logo=rust&logoColor=white" alt="Rust + GPUI">
   <img src="https://img.shields.io/badge/agents-Claude%20Code-111?logo=anthropic&logoColor=white" alt="Claude Code">
 </p>
 
@@ -27,7 +27,7 @@
 - **Nothing lands unchecked.** When the team is done, Shipyard runs your test suite on the result itself. Failures go back to the orchestrator to fix; a run that still fails can't be merged.
 - **It learns your project.** Agents get a brief for each project (what they own, how to check their work, the rules to keep). After every run the orchestrator keeps lessons per agent and how-to guides for repeated kinds of change, and the next runs use them.
 - **Your working copy stays yours.** Every run works on its own git branch and worktree. You review the result and press **Accept & merge**.
-- **Runs on your machine.** A native app for macOS and Linux with a local server. Agents use your existing Claude Code login.
+- **Runs on your machine.** A native (GPUI) app for macOS and Linux with a local server. Agents use your existing Claude Code login.
 
 <p align="center">
   <img src="docs/screenshots/run.png" alt="A run: the request, each agent's report, the orchestrator's summary and a follow-up">
@@ -42,45 +42,43 @@ You need **git** and the **[Claude Code](https://docs.anthropic.com/en/docs/clau
 1. Download `Shipyard_<version>_aarch64.dmg` from [Releases](https://github.com/viniashvili/shipyard/releases/latest) and drag **Shipyard** to Applications.
 2. On first launch, **right-click → Open**. The app is signed ad hoc, not notarized.
 
-The app bundles the server, the UI and the CLI. Apple silicon, macOS 11 or later.
+The app bundles the server, the UI and the CLI (`Shipyard.app/Contents/MacOS/shipyard`). Apple silicon, macOS 11 or later.
 
 ### Linux app
 
-New and still experimental: Ubuntu 22.04/24.04 and Arch-based distros (including Omarchy). Packages are on [Releases](https://github.com/viniashvili/shipyard/releases/latest).
+New and still experimental: Arch-based distros (including Omarchy) and other distros from source. Packages are on [Releases](https://github.com/viniashvili/shipyard/releases/latest).
 
-- **Ubuntu / Debian:** `sudo apt install ./Shipyard_<version>_amd64.deb`
-- **AppImage:** `chmod +x Shipyard_<version>_amd64.AppImage && ./Shipyard_<version>_amd64.AppImage`
+- **Tarball:** `shipyard-<version>-linux-x86_64.tar.gz` holds `shipyard-app`, `shipyard`, `library/` and the desktop entry; keep `library/` next to the binaries (or under `../lib/Shipyard`).
 - **Arch / Omarchy:** `sudo pacman -U shipyard-desktop-<version>-1-x86_64.pkg.tar.zst`, or build it: `git clone https://github.com/viniashvili/shipyard.git && cd shipyard/packaging/arch && makepkg -si`
-- **From a checkout, any of the above:** `sh scripts/install-app-linux.sh` picks the right package type for your distro.
+- **From a checkout:** `sh scripts/install-app-linux.sh` runs makepkg on Arch-based distros and installs into `~/.local` elsewhere.
 
-Build prerequisites (plus Rust and Node 20+):
+The app is GPUI, drawn with Vulkan, on Wayland or X11. Build prerequisites (plus Rust):
 
 ```bash
 # Ubuntu / Debian
-sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+sudo apt install build-essential cmake clang pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev
 # Arch / Omarchy
-sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg xdotool rust nodejs npm
+sudo pacman -S --needed base-devel cmake clang pkgconf openssl fontconfig freetype2 libxkbcommon libxkbcommon-x11 wayland libxcb vulkan-icd-loader rust
 ```
 
-Notes:
-
-- Data lives in `~/.agents-orchestrator`, as on macOS.
-- **Shipyard menu → Install Command Line Tool…** links `shipyard` into `~/.local/bin` on Linux (no root needed).
-- **Wayland / Hyprland:** the app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` automatically under Wayland unless you already set it (set it to `0` to opt out). If the window is still blank, launch with `GDK_BACKEND=x11 shipyard-desktop`. The app never sets `GDK_BACKEND` itself.
+Data lives in `~/.agents-orchestrator`, as on macOS.
 
 ### Command line
 
-From the app: **Shipyard menu → Install Command Line Tool…** links `shipyard` into `/usr/local/bin` (`~/.local/bin` on Linux).
+The macOS app bundles `shipyard`; link it with `ln -s /Applications/Shipyard.app/Contents/MacOS/shipyard /usr/local/bin/shipyard`. The Linux packages install it on PATH.
 
-Or build it from source (Rust and Node 20+):
+Or build it from source (Rust):
 
 ```bash
 git clone https://github.com/viniashvili/shipyard.git && cd shipyard
-npm install && npm run build
 cargo install --path crates/shipyard-cli
 ```
 
-The app and the CLI share one server on port `4317` and one data folder, `~/.agents-orchestrator`.
+`shipyard start` runs the API server only; the window is `shipyard app` (or `shipyard-app`).
+
+The CLI's server listens on port `4317`; the app runs its own on a free port. Both use one data folder, `~/.agents-orchestrator`.
+
+Running the app and `shipyard start` at the same time on the same `ORCH_HOME` is unsupported; use one, or give each its own `ORCH_HOME`.
 
 ## Quick start
 
@@ -88,7 +86,7 @@ The app and the CLI share one server on port `4317` and one data folder, `~/.age
 cd ~/code/my-app
 shipyard init                                # register the project
 shipyard run "Add password reset by email"   # start a run
-shipyard open                                # watch it in the UI
+shipyard app                                 # watch it in the app
 ```
 
 Or add the folder in the app and describe the change in the project's chat. The assistant answers questions from the code and proposes runs. Nothing starts until you press **Start**.
@@ -122,12 +120,13 @@ Lessons and guides are saved after every run, merged or not, and written into th
 ## Build from source
 
 ```bash
-npm install
-npm run app:dev        # desktop app from source
-npm run dist:mac       # → target/release/bundle/dmg/
-npm run install:mac    # rebuild and install into /Applications
-npm run dist:linux     # → target/release/bundle/{deb,appimage}/ (on Linux)
+cargo run -p shipyard-ui --bin shipyard-app   # desktop app from source
+sh scripts/bundle-macos.sh                    # → target/release/bundle/Shipyard.app
+sh scripts/install-app.sh                     # rebuild and install into /Applications
+sh scripts/install-app-linux.sh               # install on Linux
 ```
+
+GPUI compiles its Metal shaders at runtime by default (`runtime_shaders` feature). With the Xcode Metal toolchain installed, build with `--no-default-features` (`CARGO_FLAGS=--no-default-features sh scripts/bundle-macos.sh`).
 
 ## Learn more
 

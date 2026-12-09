@@ -25,8 +25,7 @@ after the project's tests pass. It must work for **any** project on disk, not on
 | Orchestration | Claude Code subagents (`--agents`) | One session calls the project's agents as subagents; Claude Code runs them, in parallel when asked |
 | Isolation per run | `git worktree` | Each run edits its own checkout/branch; merges are explicit |
 | Server, engine, CLI | Rust: tokio + axum, clap | Single native binary, low idle footprint |
-| Desktop app | Tauri | Native window using the system WebView; ~6 MB download |
-| UI | React + Vite | Standard; rendered in the browser or the Tauri WebView |
+| Desktop app + UI | GPUI (`crates/shipyard-ui`) | Native Rust UI, no WebView; embeds the server in-process |
 | Markdown / YAML | `marked`, `serde_yaml` | Rendering artifacts, parsing agent files and config |
 
 ## Requirements
@@ -176,7 +175,7 @@ startCommit, delivered}`). Older runs' workflow fields are ignored when loaded.
 ``````
 
 ## Acceptance checks for the platform itself
-- A1 `npm run build` succeeds; `shipyard start` serves the UI on 127.0.0.1.
+- A1 `cargo build --release -p shipyard-ui -p shipyard-cli` succeeds; `shipyard start` serves the API on 127.0.0.1 and `shipyard app` opens the window.
 - A2 Registering a fresh directory and running a task on it in economy mode produces a branch with the change,
   agent calls shown on the run page, tests passing, status `completed`.
 - A4 Editing an agent in the project layer changes behaviour only in that project.
@@ -187,4 +186,4 @@ startCommit, delivered}`). Older runs' workflow fields are ignored when loaded.
 - A7 Chats, messages and session memory persist across restarts; Stop kills a streaming reply and the
   chat stays usable.
 - A8 The Crew view shows ≥2 agents working at once when the orchestrator runs them side by side.
-- A9 `cargo clippy --workspace`, `npm run typecheck` and `cargo test --workspace` are clean.
+- A9 `cargo clippy -p crew -p shipyard-cli -p shipyard-ui` and `cargo test -p crew -p shipyard-ui` are clean.

@@ -10,7 +10,7 @@ pub fn set_app_root(dir: PathBuf) {
     let _ = ROOT.set(dir);
 }
 
-/// Directories that may hold the bundled `library/` and `web/dist`, relative to the executable, best first.
+/// Directories that may hold the bundled `library/`, relative to the executable, best first.
 pub fn bundled_root_candidates(exe: &Path, os: &str) -> Vec<PathBuf> {
     let Some(dir) = exe.parent() else {
         return Vec::new();
@@ -34,7 +34,7 @@ fn first_with_library(cands: Vec<PathBuf>) -> Option<PathBuf> {
     cands.into_iter().find(|c| c.join("library").is_dir())
 }
 
-/// Where `library/` and `web/dist` live: `ORCH_APP_ROOT` if set; the app's bundled resources when running
+/// Where `library/` lives: `ORCH_APP_ROOT` if set; the app's bundled resources when running
 /// from an installed app (macOS `Contents/Resources`, Linux `lib/Shipyard` or next to the executable; the
 /// `shipyard` CLI is usually a symlink into it); otherwise the repository this binary was built from.
 pub fn app_root() -> &'static Path {
@@ -57,10 +57,6 @@ pub fn app_root() -> &'static Path {
 
 pub fn builtin_library() -> PathBuf {
     app_root().join("library")
-}
-
-pub fn web_dist() -> PathBuf {
-    app_root().join("web").join("dist")
 }
 
 pub fn orch_home() -> &'static Path {

@@ -30,6 +30,19 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
     // Lock in the fresh-install or existing-user decision before anything can create projects.json.
     let _ = crate::settings::get();
     let listener = TcpListener::bind((HOST, port)).await?;
+    serve(listener, desktop).await
+}
+
+/// Like [`start`], but on a free port chosen by the OS; returns the engine and the port.
+pub async fn start_on_free_port(desktop: Option<Arc<DesktopHooks>>) -> Result<(Arc<Engine>, u16)> {
+    ensure_dir(orch_home())?;
+    let _ = crate::settings::get();
+    let listener = TcpListener::bind((HOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    Ok((serve(listener, desktop).await?, port))
+}
+
+async fn serve(listener: TcpListener, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<Engine>> {
     let store = Arc::new(Store::new());
     store.load();
     for project in crate::projects::list_projects() {

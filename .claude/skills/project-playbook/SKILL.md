@@ -7,9 +7,9 @@ description: Lessons learned in this project from earlier work: commands, conven
 Kept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.
 
 - Check the throwaway-server port is free before `serve` (`lsof -i :4399`); if it's taken, use another port, or curl silently hits the other process's data
-- Never use window.prompt/confirm/alert in web/src: they silently do nothing in the Tauri webview; use Modal (create/rename/confirm flows)
+- The UI is GPUI (`crates/shipyard-ui`), no web/npm/Tauri: it has no native prompt/confirm, use `Modal`/`confirm_dialog` from `components/modal.rs`; the gate is `cargo test -p crew -p shipyard-ui`
 - Call the designer (spec first, short) before any new user-facing UI, then the frontend-engineer builds from it
-- The Library tab URL is `/library?tab=skills`; `/library/skills` is not a route (it falls back to Agents)
+- The Library skills tab is `Route::Library { tab: Some("skills") }` (`/library?tab=skills`); `/library/skills` is not a route
 - Global skills are stored at `$ORCH_HOME/library/skills/<name>/`; files placed in a run worktree can't be hidden via `.git/info/exclude` (shared by all worktrees), so the engine tracks and removes them before commit (`placed` / `take_guides_out`)
 - rustfmt needs `--edition 2024` (let-chains); if missing run `rustup component add rustfmt`, then `cargo fmt` works workspace-wide (rustfmt not installed by default)
 - Cargo target dir is `~/.agents-orchestrator/cache/<project>/cargo-target`, not ./target; find the binary with `cargo metadata`

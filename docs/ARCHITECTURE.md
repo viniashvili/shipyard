@@ -1,7 +1,7 @@
 # Architecture
 
-Cargo workspace: `crates/crew` (core lib), `crates/shipyard-cli` (CLI binary), `src-tauri` (desktop shell), `web/` (React UI).
-Gate: `cargo test -p crew && npm run typecheck`; `cargo clippy -p crew -p shipyard-cli --all-targets` is warning-free.
+Cargo workspace: `crates/crew` (core lib), `crates/shipyard-cli` (CLI binary), `crates/shipyard-ui` (GPUI desktop app: lib `shipyard_ui`, bin `shipyard-app`; it runs the crew server in-process on a free port and talks to it over HTTP/WS; design tokens in `src/theme.rs`).
+Gate: `cargo fmt --check`, `cargo clippy -p crew -p shipyard-cli -p shipyard-ui --all-targets -- -D warnings`, `cargo test -p crew -p shipyard-ui`.
 
 ## crates/crew/src
 - `error.rs`: one `Error` (NotFound/Conflict/Forbidden/Invalid/Coded/Other) with the HTTP mapping; `coded()` for machine codes.
@@ -13,7 +13,7 @@ Gate: `cargo test -p crew && npm run typecheck`; `cargo clippy -p crew -p shipya
 - `generate.rs` (AI-drafted agents/skills), `guides.rs` (orchestrator-kept how-to guides).
 - `library/`: agents (`agents`), config and enable toggles (`config`), `catalog`.
 - `api/`: `router()` and shared helpers in `mod.rs`, one file per resource (projects, agents, skills, library, runs, chats, settings, connections, system).
-- `server.rs` (serve + static UI), `mcp.rs`, `store.rs` (run records), `projects.rs`, `settings.rs`, `groups.rs`, `lessons.rs`, `briefs.rs`, `checks.rs`, `connections.rs`, `export.rs`, `models.rs`, `system_agents.rs`, `types.rs`, `platform.rs`.
+- `server.rs` (API server only; `start_on_free_port` for the app), `mcp.rs`, `store.rs` (run records), `projects.rs`, `settings.rs`, `groups.rs`, `lessons.rs`, `briefs.rs`, `checks.rs`, `connections.rs`, `export.rs`, `models.rs`, `system_agents.rs`, `types.rs`, `platform.rs`.
 
 ## Rules
 - Handlers return `Result<_, Error>`; blocking fs/git goes through `blocking`/`asyncfs`.

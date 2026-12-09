@@ -261,9 +261,9 @@ Report which of these you actually ran, and say plainly which were not verified.
 ## Development
 
 ```bash
-cargo run -p shipyard-cli -- serve   # API + UI on :4317
-npm run dev:web               # Vite on :5173 with hot reload, proxies /api and /ws
-cargo clippy --workspace && npm run typecheck
+cargo run -p shipyard-cli -- serve   # API only on :4317
+cargo run -p shipyard-ui --bin shipyard-app   # the desktop app (own server on a free port)
+cargo clippy -p crew -p shipyard-cli -p shipyard-ui --all-targets -- -D warnings && cargo test -p crew -p shipyard-ui
 ```
 
 `ORCH_HOME` relocates all data (useful for testing). `PORT` changes the port.
@@ -279,9 +279,8 @@ The most runs working at once is a Settings option (Workspace → Runs, 1–16, 
 | `crates/crew/src/library.rs` | layered agent loading |
 | `crates/crew/src/git.rs` | worktrees, commits, merges |
 | `crates/crew/src/chat.rs`, `mcp.rs` | project chat sessions, proposals, and the MCP endpoint for the assistant |
-| `crates/crew/src/api.rs` | REST API + WebSocket live feed + static UI (axum) |
-| `crates/crew/src/types.rs` | data model; `web/src/types.ts` mirrors it for the UI |
+| `crates/crew/src/api.rs` | REST API + WebSocket live feed (axum) |
+| `crates/crew/src/types.rs` | data model; `crates/shipyard-ui/src/types.rs` mirrors it for the UI |
 | `crates/shipyard-cli/` | CLI (`shipyard`), including `shipyard serve` |
-| `src-tauri/` | desktop app (Tauri) embedding the server |
-| `web/src/pages/` | UI: board, project, run view, library editor |
+| `crates/shipyard-ui/src/` | desktop app (GPUI) embedding the server; `views/` are the pages, `theme.rs` holds the design tokens |
 | `library/` | built-in agents |

@@ -4,22 +4,20 @@
 
 # Facts every agent should know about this project (stack, conventions, gotchas).
 context: |
-  This repo is Shipyard itself: Rust backend (crates/crew engine + API, crates/shipyard-cli, src-tauri desktop app)
-  and a React UI in web/src. The user's own Shipyard app runs on port 4317 with their real data: never use that
+  This repo is Shipyard itself: Rust backend (crates/crew engine + API, crates/shipyard-cli) and a native GPUI desktop UI
+  (crates/shipyard-ui). There is no web/, npm or src-tauri any more. The user's own Shipyard app runs on port 4317 with their real data: never use that
   port, never touch ~/.agents-orchestrator, and never quit or reinstall the app.
   Live checks (API, chat, UI) — start a throwaway server from your worktree:
-    npm install && npm run build                      # UI for the server to serve
     export ORCH_HOME=$(mktemp -d) PORT=4399           # scratch data dir, spare port
     cargo run -q -p shipyard-cli -- serve &           # then http://127.0.0.1:4399
   Register a scratch project with: curl -X POST localhost:4399/api/projects -H 'content-type: application/json'
   -d '{"path":"<a temp git repo>","initGit":true}'. Real agent runs and chat messages cost money: use
   "modelOverride":"haiku" for runs and set models: {lead: haiku} in the scratch project's config (it sets the chat and orchestrator model;
   Settings > Chat model does the same globally).
-  Check the UI with headless Chrome against port 4399. Stop the server when done.
-  src-tauri needs its bundled CLI to compile; test with `cargo test -p crew`, not the whole workspace.
+  The GPUI app can't be rendered on this machine (no Metal toolchain); check the UI by tests only. Stop the server when done.
 
 # Command that runs the test suite. Shipyard runs it on the finished work; a run fails when it fails.
-testCommand: cargo test -p crew && npm run typecheck
+testCommand: cargo test -p crew -p shipyard-ui
 
 # Per-agent model overrides, e.g.  architect: opus
 models: {}

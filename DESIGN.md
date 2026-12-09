@@ -96,6 +96,8 @@ components:
     rounded: "{rounded.radius}"
 ---
 
+> Tokens (colours, radius, spacing, fonts) now live in `crates/shipyard-ui/src/theme.rs`; names below keep the original CSS variable names (`--card`, `--line`, ...).
+
 # Design System: Shipyard
 
 ## Overview

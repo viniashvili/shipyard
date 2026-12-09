@@ -1,0 +1,35 @@
+[package]
+name = "shipyard-ui"
+description = "Shipyard native desktop UI (GPUI) over the in-process crew server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "shipyard_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "shipyard-app"
+path = "src/bin/shipyard-app.rs"
+
+[features]
+default = ["runtime_shaders"]
+# Compile Metal shaders at runtime: for machines without the Xcode Metal toolchain.
+runtime_shaders = ["gpui_platform/runtime_shaders"]
+
+[dependencies]
+crew.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+thiserror = "2"
+ureq = { version = "2", features = ["json"] }
+tungstenite = "0.29"
+async-channel = "2"
+pulldown-cmark = "0.13"
+open = "5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
