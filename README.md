@@ -131,6 +131,7 @@ GPUI compiles its Metal shaders at runtime by default (`runtime_shaders` feature
 ## Learn more
 
 - **[How Shipyard works](docs/how-shipyard-works.pdf)**: the whole flow on three pages, with an example run.
+- **[Before and after the Rust UI rewrite](docs/gpui-rewrite-benchmark.pdf)**: code, size, memory and processes, measured.
 - **[Guide](docs/guide.md)**: chat, follow-ups, custom agents, what the crew learns, the API, where data lives.
 - **[Spec](SPEC.md)**: the full requirements.
 
