@@ -31,3 +31,5 @@ Kept by Shipyard's orchestrator from real runs: each rule came from something th
 - ChatMessage lines in messages.jsonl are tagged "kind" (camelCase variants), not "role"
 - Modal footers go through Modal::footer (not inside the scrolling body); inline modals nested in a view must use layer() and a size_full wrapper; embed EditWithAiView with embedded=true inside another dialog
 - In the shot harness click coordinates are logical (1280x800) while PNGs are 2x
+- gpui: an input's on_submit/subscribe_in callbacks run with the entity leased; reading it inside panics, so defer via window.defer (fixed in input.rs); gpui tests need `--features snapshot` and a Theme global
+- Dialog sizes come from DialogSize::{Sm,Md,Lg} in components/modal.rs; edit dialogs use Modal::editor(); composers use components/composer.rs; standards in docs/gpui-design-standards.md
