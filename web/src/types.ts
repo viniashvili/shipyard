@@ -127,8 +127,8 @@ export interface Run {
   sessionId?: string;
   /** The orchestrator's last report, or its question when the run needs you. */
   summary?: string;
-  /** Rules this run added to the project playbook (`.claude/skills/project-playbook`). */
-  learned?: string[];
+  /** Lessons this run added: for one agent, or (no agent) for the whole team. */
+  learned?: Learned[];
   /** The orchestrator's sessions and every agent call it made, in order. */
   invocations: Invocation[];
   error?: string;
@@ -207,3 +207,8 @@ export interface GeneratedAgent {
 export interface GenerateResult { agent: GeneratedAgent }
 
 export interface ReviseRequest { name: string; instruction: string; projectId?: string; model?: string }
+
+export interface Learned { agent?: string; rule: string }
+
+/** What a project's agents have learned: rules for the whole team and for each agent. */
+export interface Lessons { project: string[]; agents: Record<string, string[]> }

@@ -11,6 +11,7 @@ pub mod export;
 pub mod frontmatter;
 pub mod generate;
 pub mod git;
+pub mod lessons;
 pub mod library;
 pub mod mcp;
 pub mod models;

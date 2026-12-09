@@ -25,14 +25,11 @@ use crate::projects::{get_project, load_config};
 use crate::settings::{self, Settings};
 use crate::store::{SharedRun, Store};
 use crate::system_agents::resolve_chat_model;
+use crate::lessons::{self, Lessons};
 use crate::types::*;
 
 pub const ORCHESTRATOR: &str = "orchestrator";
 const LEFTOVERS_DIR: &str = "leftovers";
-/// Lessons from earlier runs, kept by the orchestrator. A Claude Code skill, so interactive sessions can use it too.
-pub const PLAYBOOK: &str = ".claude/skills/project-playbook/SKILL.md";
-/// Most rules the playbook keeps; the orchestrator is asked to stay well under it.
-const PLAYBOOK_MAX_RULES: usize = 40;
 /// Times a failing test suite goes back to the orchestrator before the run fails.
 const FIX_ROUNDS: u32 = 2;
 /// Longest report kept for a run or an agent call: enough for any real report, while bounding the run file.
@@ -350,6 +347,18 @@ impl Engine {
             };
         }
 
+        // What the team has learned (from every run, merged or not) goes into the project's skills too.
+        let learned = lessons::load(&project.id, repo);
+        match lessons::write_skills(repo, &learned) {
+            Ok(paths) if !paths.is_empty() => {
+                if let Err(e) = git::commit_paths(repo, &paths, "Shipyard: update what the agents learned").await {
+                    self.info(run_id, format!("Couldn't commit the learned lessons: {e}"));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => self.info(run_id, format!("Couldn't write the learned lessons: {e}")),
+        }
+
         let note = if stashed && !git::restore_stash(repo).await? {
             Some("Merged. Your uncommitted changes clash with the merged work, so they were not put back: they're safe in `git stash` (run `git stash pop` in the project folder and resolve).".to_string())
         } else {
@@ -477,9 +486,9 @@ impl Engine {
             let out = res.structured.unwrap_or(Value::Null);
             let question = out.get("status").and_then(Value::as_str) == Some("question");
             let summary = out.get("summary").and_then(Value::as_str).map(String::from).filter(|s| !s.trim().is_empty()).unwrap_or(res.text);
-            if let Some(rules) = out.get("playbook").and_then(Value::as_array) {
-                let rules: Vec<String> = rules.iter().filter_map(Value::as_str).map(String::from).collect();
-                self.save_playbook(&ctx, rules)?;
+            if let Some(changes) = out.get("lessons").filter(|v| v.is_array()) {
+                let changes: Vec<lessons::Change> = serde_json::from_value(changes.clone()).unwrap_or_default();
+                self.save_lessons(&ctx, &changes)?;
             }
 
             git::commit_all(&ctx.worktree, &format!("[orch] {}", clip(&title, 60))).await?;
@@ -517,32 +526,26 @@ impl Engine {
         Ok(())
     }
 
-    /// Replace the playbook's rules with the orchestrator's list (capped) and note what was added.
-    fn save_playbook(&self, ctx: &Ctx, rules: Vec<String>) -> Result<()> {
-        let before = read_playbook(&ctx.worktree);
-        let mut after: Vec<String> = vec![];
-        for r in rules.iter().map(|r| r.trim().trim_start_matches("- ").trim()).filter(|r| !r.is_empty()) {
-            if !after.iter().any(|x| x == r) {
-                after.push(r.to_string());
-            }
-        }
-        after.truncate(PLAYBOOK_MAX_RULES);
-        if after == before {
+    /// Apply the orchestrator's lesson changes (for the project or its own agents) and note what was added.
+    fn save_lessons(&self, ctx: &Ctx, changes: &[lessons::Change]) -> Result<()> {
+        let agents = load_project_agents(&ctx.project);
+        let known: Vec<lessons::Change> = changes.iter().filter(|c| c.scope == lessons::PROJECT || agents.contains_key(c.scope.trim())).cloned().collect();
+        if known.is_empty() {
             return Ok(());
         }
-        let file = ctx.worktree.join(PLAYBOOK);
-        fs::create_dir_all(file.parent().expect("has a parent"))?;
-        fs::write(&file, render_playbook(&after))?;
-        let added: Vec<String> = after.iter().filter(|r| !before.contains(r)).cloned().collect();
-        let removed = before.iter().filter(|r| !after.contains(r)).count();
+        let removed: usize = known.iter().map(|c| c.remove.len()).sum();
+        let added = lessons::apply(&ctx.project.id, Path::new(&ctx.project.path), &known)?;
         self.update(&ctx.run, |r| {
-            for a in &added {
-                if !r.learned.contains(a) {
-                    r.learned.push(a.clone());
+            for (scope, rule) in &added {
+                let l = Learned { agent: (scope != lessons::PROJECT).then(|| scope.clone()), rule: rule.clone() };
+                if !r.learned.contains(&l) {
+                    r.learned.push(l);
                 }
             }
         });
-        self.info(&ctx.run_id, format!("Updated the project playbook: {} new, {removed} removed, {} in all.", added.len(), after.len()));
+        if !added.is_empty() || removed > 0 {
+            self.info(&ctx.run_id, format!("Updated what the team learned: {} new, {removed} removed.", added.len()));
+        }
         Ok(())
     }
 
@@ -557,7 +560,8 @@ impl Engine {
         };
         let models: HashMap<String, String> = agents.values().map(|a| (a.name.clone(), self.agent_model(ctx, model_override.as_deref(), a))).collect();
         let agents_file = self.store.dir(&ctx.run_id)?.join("agents.json");
-        fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &self.agent_context(ctx, &artifacts)))?)?;
+        let learned = lessons::load(&ctx.project.id, Path::new(&ctx.project.path));
+        fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &self.agent_context(ctx, &artifacts, &learned), &learned))?)?;
         let model = model_override.clone().unwrap_or_else(|| resolve_chat_model(None, ctx.config.models.as_ref(), &ctx.settings));
         let tools = session_tools(&agents);
 
@@ -779,7 +783,7 @@ impl Engine {
     }
 
     /// What every agent of the run is told about where it works.
-    fn agent_context(&self, ctx: &Ctx, artifacts: &Path) -> String {
+    fn agent_context(&self, ctx: &Ctx, artifacts: &Path, learned: &Lessons) -> String {
         let mut lines = vec![
             "# Where you work".to_string(),
             "You are one agent of a team, called by an orchestrator. No human is available while you work: do not ask questions — make reasonable assumptions and say what they were.".into(),
@@ -788,6 +792,7 @@ impl Engine {
             "- Do not run git commands that change history or branches (commit, merge, rebase, checkout, reset, stash, push). Shipyard commits the work.".into(),
             "- Be quick: read only what the task needs, and write only what someone will use. A document is as short as it can be (decisions and facts, no essays, no restating the brief); nobody reads the long version.".into(),
             "- End with a short report for the orchestrator, a few lines: what you did, how you checked it, and anything left open. It reads your files when it needs the details.".into(),
+            "- If you had to find out something about this project that would have saved you time (a command, a quirk, a convention), add it as a last line: `Lesson: <one short rule>`.".into(),
         ];
         if let Some(cmd) = ctx.config.test_command.as_ref().filter(|c| !c.trim().is_empty()) {
             lines.push(format!("- Test command for this project: `{cmd}`"));
@@ -795,9 +800,8 @@ impl Engine {
         if let Some(notes) = ctx.config.context.as_ref().map(|c| c.trim()).filter(|c| !c.is_empty()) {
             lines.push(format!("\n# Project notes\n{notes}"));
         }
-        let playbook = read_playbook(&ctx.worktree);
-        if !playbook.is_empty() {
-            lines.push(format!("\n# Project playbook (lessons from earlier runs; follow them)\n{}", bullets(&playbook)));
+        if !learned.project.is_empty() {
+            lines.push(format!("\n# Lessons for the whole team (from earlier runs; follow them)\n{}", bullets(&learned.project)));
         }
         lines.join("\n")
     }
@@ -819,12 +823,12 @@ impl Engine {
         if let Some(c) = ctx.config.context.as_ref().map(|c| c.trim()).filter(|c| !c.is_empty()) {
             parts.push(format!("# Project notes\n{c}"));
         }
-        let playbook = read_playbook(&ctx.worktree);
-        parts.push(if playbook.is_empty() {
-            "# Project playbook\nEmpty so far.".into()
-        } else {
-            format!("# Project playbook (its current rules; every agent gets them too)\n{}", bullets(&playbook))
-        });
+        let learned = lessons::load(&ctx.project.id, Path::new(&ctx.project.path));
+        let mut known = vec![if learned.project.is_empty() { "## project (every agent)\nNone yet.".to_string() } else { format!("## project (every agent)\n{}", bullets(&learned.project)) }];
+        for (agent, rules) in learned.agents.iter().filter(|(a, _)| agents.contains_key(*a)) {
+            known.push(format!("## {agent}\n{}", bullets(rules)));
+        }
+        parts.push(format!("# What the team has learned (current lessons; each agent already gets the project's and its own)\n{}", known.join("\n\n")));
         parts.join("\n\n")
     }
 
@@ -899,13 +903,15 @@ fn new_session_id() -> String {
 }
 
 /// The project's agents as Claude Code subagents (`--agents`): each one's role prompt plus where it works.
-fn agents_json(agents: &IndexMap<String, AgentDef>, models: &HashMap<String, String>, context: &str) -> Value {
+fn agents_json(agents: &IndexMap<String, AgentDef>, models: &HashMap<String, String>, context: &str, learned: &Lessons) -> Value {
     let mut out = serde_json::Map::new();
     for a in agents.values() {
         let model = models.get(&a.name).cloned().unwrap_or_else(|| "inherit".into());
+        let own = learned.agent(&a.name);
+        let own = if own.is_empty() { String::new() } else { format!("\n\n# Your lessons in this project (from earlier runs; follow them)\n{}", bullets(own)) };
         let mut def = json!({
             "description": if a.description.trim().is_empty() { a.name.clone() } else { a.description.clone() },
-            "prompt": format!("{}\n\n{context}", a.prompt),
+            "prompt": format!("{}\n\n{context}{own}", a.prompt),
             "tools": a.tools,
             "model": model,
         });
@@ -957,10 +963,19 @@ fn outcome_schema() -> Value {
         "properties": {
             "status": { "type": "string", "enum": ["done", "question"] },
             "summary": { "type": "string", "description": "For done: what changed, how it was checked, anything left open. For question: the question for the user." },
-            "playbook": {
+            "lessons": {
                 "type": "array",
-                "items": { "type": "string" },
-                "description": "Only when the playbook should change: its complete new list of rules (existing ones kept, merged or dropped, plus new ones). Omit to leave it as it is."
+                "description": "Only when this run taught something or proved a lesson wrong: changes to the lessons. Omit otherwise.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "for": { "type": "string", "description": "\"project\" for a rule every agent needs, or the name of the one agent it is for." },
+                        "add": { "type": "array", "items": { "type": "string" }, "description": "New rules, one short line each." },
+                        "remove": { "type": "array", "items": { "type": "string" }, "description": "Existing rules to drop (wrong, outdated or merged into a new one), copied exactly." }
+                    },
+                    "required": ["for"],
+                    "additionalProperties": false
+                }
             }
         },
         "required": ["status", "summary"],
@@ -972,20 +987,6 @@ fn bullets(items: &[String]) -> String {
     items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")
 }
 
-/// The playbook's rules: its `- ` lines.
-fn read_playbook(worktree: &Path) -> Vec<String> {
-    let text = fs::read_to_string(worktree.join(PLAYBOOK)).unwrap_or_default();
-    let (_, body) = crate::frontmatter::parse(&text);
-    body.lines().filter_map(|l| l.trim().strip_prefix("- ")).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
-}
-
-fn render_playbook(rules: &[String]) -> String {
-    format!(
-        "---\nname: project-playbook\ndescription: Lessons learned in this project from earlier work: commands, conventions and pitfalls. Read before changing this project.\n---\n# Project playbook\n\nKept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.\n\n{}\n",
-        bullets(rules)
-    )
-}
-
 fn cut_prompt(cut: &[String]) -> String {
     format!(
         "You ended your turn while these agents were still working, so they were stopped before finishing: {}. Call them again with `run_in_background: false` (pass on what they need), wait for their reports, and finish the task as before.",
@@ -995,7 +996,7 @@ fn cut_prompt(cut: &[String]) -> String {
 
 fn fix_prompt(cmd: &str, tail: &str) -> String {
     format!(
-        "Shipyard ran the project's test suite (`{cmd}`) on your finished work, and it fails. Have your agents fix it, check it passes, then finish as before (update the playbook if this taught you something). End of its output:\n```\n{tail}\n```"
+        "Shipyard ran the project's test suite (`{cmd}`) on your finished work, and it fails. Have your agents fix it, check it passes, then finish as before (add a lesson if this taught you something). End of its output:\n```\n{tail}\n```"
     )
 }
 
@@ -1131,9 +1132,12 @@ mod tests {
         let mut agents = IndexMap::new();
         agents.insert("eng".into(), agent("eng", &["Edit"]));
         let models = HashMap::from([("eng".to_string(), "opus".to_string())]);
-        let v = agents_json(&agents, &models, "# Where you work");
+        let v = agents_json(&agents, &models, "# Where you work", &Lessons::default());
         assert_eq!(v["eng"]["description"], "eng role");
         assert_eq!(v["eng"]["prompt"], "You are eng.\n\n# Where you work");
+        let learned = Lessons { agents: [("eng".to_string(), vec!["Use pnpm".to_string()])].into_iter().collect(), ..Default::default() };
+        let v = agents_json(&agents, &models, "# Where you work", &learned);
+        assert_eq!(v["eng"]["prompt"], "You are eng.\n\n# Where you work\n\n# Your lessons in this project (from earlier runs; follow them)\n- Use pnpm");
         assert_eq!(v["eng"]["tools"], json!(["Edit"]));
         assert_eq!(v["eng"]["model"], "opus");
         assert!(v["eng"].get("effort").is_none());
@@ -1175,25 +1179,10 @@ mod tests {
     }
 
     #[test]
-    fn playbook_round_trips_and_ignores_other_lines() {
-        let d = std::env::temp_dir().join(format!("shipyard-playbook-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        assert!(read_playbook(&d).is_empty());
-        let file = d.join(PLAYBOOK);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let rules = vec!["Run `npm run db:migrate` before tests (they need the schema).".to_string(), "Dates go through formatDate.".to_string()];
-        fs::write(&file, render_playbook(&rules)).unwrap();
-        assert_eq!(read_playbook(&d), rules);
-        let text = fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with("---\nname: project-playbook\n"), "{text}");
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn outcome_schema_allows_an_optional_playbook() {
+    fn outcome_schema_allows_optional_lessons() {
         let s = outcome_schema();
         assert_eq!(s["required"], json!(["status", "summary"]));
-        assert_eq!(s["properties"]["playbook"]["type"], "array");
+        assert_eq!(s["properties"]["lessons"]["items"]["required"], json!(["for"]));
     }
 
     #[test]

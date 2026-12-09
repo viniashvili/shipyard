@@ -108,7 +108,7 @@ export function GroupSection({ title, count, action, children }: { title: string
 const SOURCE_TAG: Record<string, string> = { builtin: 'Built-in', global: 'Yours', project: 'Project' };
 
 /** One agent as a card; the same in the Library and a project's Team tab. Click opens the edit dialog. */
-export function DefCard({ def, onOpen, tag }: { def: AgentDef; onOpen: () => void; tag?: React.ReactNode }) {
+export function DefCard({ def, onOpen, tag, learned }: { def: AgentDef; onOpen: () => void; tag?: React.ReactNode; learned?: number }) {
   return (
     <div className="def-card" role="button" tabIndex={0} aria-label={`Edit ${def.name}`} onClick={onOpen}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}>
@@ -120,7 +120,7 @@ export function DefCard({ def, onOpen, tag }: { def: AgentDef; onOpen: () => voi
       <b className="def-card-name">{def.name}</b>
       <span className="def-card-desc">{def.description || 'No description.'}</span>
       <span className="def-card-meta">
-        {`${modelLabel(def.model) || 'default model'} · ${def.tools.length} tools${def.skills?.length ? ` · ${def.skills.map((s) => s.name).join(', ')}` : ''}`}
+        {`${modelLabel(def.model) || 'default model'} · ${def.tools.length} tools${def.skills?.length ? ` · ${def.skills.map((s) => s.name).join(', ')}` : ''}${learned ? ` · ${learned} learned` : ''}`}
       </span>
     </div>
   );

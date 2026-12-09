@@ -133,6 +133,8 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/agents/{name}/allow-skills", post(allow_skills))
         .route("/projects/{id}/agent-skills", get(agent_skills))
         .route("/projects/{id}/agent-skills/install", post(install_agent_skills))
+        .route("/projects/{id}/lessons", get(get_lessons))
+        .route("/projects/{id}/lessons/remove", post(remove_lesson))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/connections", get(get_connections))
         .route("/connections/claude/test", post(test_claude_connection))
@@ -387,6 +389,26 @@ async fn install_agent_skills(UrlPath(id): UrlPath<String>, Json(b): Json<NamesB
     let root = Path::new(&project.path);
     let needed = skills::needed(root, library::load_project_agents(&project).values());
     to_json(skills::install_needed(root, &needed, &b.names).await?)
+}
+
+async fn get_lessons(UrlPath(id): UrlPath<String>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    to_json(crate::lessons::load(&project.id, Path::new(&project.path)))
+}
+
+#[derive(Deserialize)]
+struct RemoveLessonBody {
+    #[serde(rename = "for")]
+    scope: String,
+    rule: String,
+}
+
+/// Drop one lesson; it leaves the project's skills with the next merge.
+async fn remove_lesson(UrlPath(id): UrlPath<String>, Json(b): Json<RemoveLessonBody>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    let change = crate::lessons::Change { scope: b.scope, add: vec![], remove: vec![b.rule] };
+    crate::lessons::apply(&project.id, Path::new(&project.path), &[change])?;
+    to_json(crate::lessons::load(&project.id, Path::new(&project.path)))
 }
 
 async fn hide_agent(UrlPath(name): UrlPath<String>) -> ApiResult {

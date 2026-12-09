@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Library as LibraryIcon, Plus } from 'lucide-react';
+import { GraduationCap, Library as LibraryIcon, Plus, X } from 'lucide-react';
 import { api, fetchCatalog, setEnabled, useFetch, type AgentDef, type CatalogItem, type Library } from '../api.ts';
 import { Action, toast } from '../components.tsx';
 import { useUi } from '../ui.tsx';
+import { agentLabel } from '../icons.tsx';
+import type { Lessons } from '../types.ts';
 import { DefCard, GroupSection } from './Library.tsx';
 import { byGroup } from '../groups.ts';
 import { EditDialog } from './EditDialog.tsx';
@@ -16,6 +18,7 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
   const ui = useUi();
   const lib = useFetch<Library>(`/library?project=${projectId}`);
   const needed = useFetch<{ needed: { name: string; source?: string; agents: string[] }[] }>(`/projects/${projectId}/agent-skills`);
+  const lessons = useFetch<Lessons>(`/projects/${projectId}/lessons`);
   /** The agent open in the edit dialog; `customize` for a library one (saving makes a project copy). */
   const [editing, setEditing] = useState<{ def: AgentDef; customize: boolean }>();
   const [creating, setCreating] = useState(false);
@@ -117,11 +120,12 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
         {byGroup(items).map(([group, list]) => (
           <GroupSection key={group} title={group} count={list.length}>
             {list.map((i) => (
-              <DefCard key={i.name} def={i} onOpen={() => setEditing({ def: i, customize: i.source !== 'project' })}
+              <DefCard key={i.name} def={i} learned={lessons.data?.agents[i.name]?.length} onOpen={() => setEditing({ def: i, customize: i.source !== 'project' })}
                 tag={<span className={`def-source ${i.source}`}>{SOURCE_LABEL[i.source] ?? i.source}</span>} />
             ))}
           </GroupSection>
         ))}
+        {lessons.data && <LessonsSection projectId={projectId} lessons={lessons.data} onChange={lessons.setData} />}
         </>
       )}
       {editor}
@@ -137,5 +141,41 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
         />
       )}
     </div>
+  );
+}
+
+/** What the agents have learned in this project, for the whole team and for each agent; any rule can be removed. */
+function LessonsSection({ projectId, lessons, onChange }: { projectId: string; lessons: Lessons; onChange: (l: Lessons) => void }) {
+  const lists: [string, string, string[]][] = [
+    ...(lessons.project.length ? [['project', 'Whole team', lessons.project] as [string, string, string[]]] : []),
+    ...Object.entries(lessons.agents).map(([a, rules]) => [a, agentLabel(a), rules] as [string, string, string[]]),
+  ];
+  const remove = async (scope: string, rule: string) => {
+    onChange(await api<Lessons>('POST', `/projects/${projectId}/lessons/remove`, { for: scope, rule }));
+    toast({ text: 'Removed the lesson' });
+  };
+  return (
+    <section className="def-group" aria-label="What the team learned">
+      <h2 className="def-group-title"><GraduationCap size={13} /> What the team learned <span className="def-group-count">{lists.reduce((n, [, , r]) => n + r.length, 0)}</span></h2>
+      {lists.length === 0 ? (
+        <p className="hint">Nothing yet. After each run the orchestrator keeps what it had to find out, for the whole team or for one agent, and every later run gets it.</p>
+      ) : (
+        <div className="lessons">
+          {lists.map(([scope, label, rules]) => (
+            <div key={scope} className="lessons-group">
+              <b>{label}</b>
+              <ul>
+                {rules.map((r) => (
+                  <li key={r}>
+                    <span>{r}</span>
+                    <button className="icon-btn" title="Remove this lesson" aria-label={`Remove lesson: ${r}`} onClick={() => remove(scope, r)}><X size={13} /></button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

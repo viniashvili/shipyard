@@ -37,12 +37,16 @@ A run starts from your last commit, so if the project folder has uncommitted cha
 typecheck/test, cargo test, pytest). If the tests fail, Shipyard hands the failure back to the orchestrator to fix,
 up to 2 rounds; only then does the run fail with the end of their output.
 
-**The project playbook.** At the end of each run the orchestrator looks at what went wrong or had to be found out
-(a failing test, a fix, your correction in a follow-up) and keeps a short list of project-specific rules in
-`.claude/skills/project-playbook/SKILL.md`, e.g. "Run `npm run db:migrate` before the tests (they need the schema)".
-It merges duplicates, drops rules that turned out wrong and keeps the list short (at most 40). Shipyard commits it on
-the run's branch, so it reaches your project when you merge the run, and gives it to the orchestrator and every agent
-in later runs. The run page lists what a run learned. You can edit the file like any other. **When it has a question** it can't answer by assumption, the run stops as **Needs you** with the question;
+**What the team learns.** At the end of each run the orchestrator looks at what went wrong or had to be found out
+(a failing test, a fix, your correction in a follow-up, or an agent's `Lesson:` line) and keeps short rules, e.g.
+"Run `npm run build` before `npm test` (tests load dist/)". Each rule is for one agent (the tester, the engineer…) or,
+when several need it, for the whole team; each agent gets the team's rules and its own. The orchestrator sends changes
+(add, remove), merges overlapping rules and drops ones that proved wrong; lists stay short (15 per agent, 30 for the
+team, oldest out first). They're saved in Shipyard's data (`~/.agents-orchestrator/lessons/<project>.json`) right
+away, so every later run gets them, merged or not, even runs already working side by side. Merging a run also writes
+them into the project as skills (`.claude/skills/project-playbook/` for the team, `.claude/skills/lessons-<agent>/` per
+agent) in a commit of their own; a project seen for the first time starts from those. The run page lists what a run
+learned; the Team tab shows everything learned, a count on each agent's card, and removes any rule. **When it has a question** it can't answer by assumption, the run stops as **Needs you** with the question;
 your answer (the message box) continues it.
 
 **Stop** stops the orchestrator and its agents; **Resume** continues a failed, stopped or interrupted run in the same

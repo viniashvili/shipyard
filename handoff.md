@@ -16,13 +16,13 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 
 - **One orchestrator per run** (`crates/crew/src/engine.rs`, prompt `crates/crew/prompts/orchestrator.md`): a `claude -p`
   session with the project's enabled agents passed as Claude Code subagents (`--agents <run dir>/agents.json`, each with
-  its role prompt + where-you-work context + the playbook, tools, resolved model). It sizes the task (small / normal /
+  its role prompt + where-you-work context + the team's lessons + its own lessons, tools, resolved model). It sizes the task (small / normal /
   big), calls agents, checks their reports, and returns structured output: `status` done|question, `summary`, optional
-  `playbook` (its full new rule list).
+  `lessons` (changes: `[{for: "project"|<agent>, add, remove}]`).
 - Agents are called with `run_in_background: false` (background calls + structured output made it end its turn and kill
   them). Several Agent calls in one message run in parallel. Safety net: if a session ends with agents still running,
   the engine resumes it once with "finish the stopped work".
-- After the session: Shipyard writes the playbook (if returned), commits everything (`[orch] <title>`), runs the
+- After the session: Shipyard applies the lessons (if returned), commits everything (`[orch] <title>`), runs the
   project's `testCommand` (or a detected one). Failing tests go back to the orchestrator, up to 2 rounds
   (`FIX_ROUNDS`), then the run fails. `question` → status `awaiting_approval` ("Needs you"); the user's reply is a follow-up.
 - **Follow-ups** resume the same session (`--resume <sessionId>`); if the session is gone, a new one starts with the
@@ -33,7 +33,7 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 - The orchestrator's tool list is the union of its agents' tools (Claude Code caps subagents by the session's list), so
   it is kept from editing files only by its prompt. With Haiku it sometimes edits itself.
 
-## Agents, groups, skills, playbook
+## Agents, groups, skills, lessons
 
 - **Groups:** `group:` in agent frontmatter. Built-ins (`library/agents/`, 20 agents) are in 6 groups: Engineering,
   Product & design, Quality, Leadership, C-level, Marketing & growth (`library::GROUPS`, `web/src/groups.ts`). New
@@ -43,9 +43,13 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 - **Skills:** an agent can list `skills: {name: source}` (source = owner/repo, git URL or folder). The Team tab shows
   missing ones and installs + commits them (`GET/POST /projects/{id}/agent-skills[/install]`). Built-in designer uses
   `impeccable: pbakaus/impeccable`. Skills are project-based (`.claude/skills/`); personal skills aren't used in runs.
-- **Project playbook:** `.claude/skills/project-playbook/SKILL.md`, kept by the orchestrator from evidence in runs
-  (failures, fixes, user corrections), max 40 rules, committed on the run branch (reaches the project on merge),
-  injected into every agent's and the orchestrator's prompt. The run page shows "Learned for next runs".
+- **Lessons** (`crates/crew/src/lessons.rs`): rules for the whole team and per agent, kept by the orchestrator from
+  evidence (failures, fixes, user corrections, agents' `Lesson:` lines) as add/remove changes, so parallel runs don't
+  overwrite each other. Stored in `~/.agents-orchestrator/lessons/<project-id>.json` after every run (merged or not);
+  caps 30 team / 15 per agent. Each agent's prompt gets the team's + its own; the orchestrator sees all. A merge writes
+  them into the project (`.claude/skills/project-playbook/`, `.claude/skills/lessons-<agent>/`) and commits them
+  separately; a project's first load imports from those. API `GET /projects/{id}/lessons`, `POST …/lessons/remove`.
+  Run page: "Learned for next runs"; Team tab: "What the team learned" with remove, "N learned" on cards.
 
 ## UI (web/src)
 
@@ -64,7 +68,7 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 - **Finish every change with:** check no runs are working (`curl -s http://127.0.0.1:4317/api/runs`, status
   running/queued — reinstalling restarts the app and interrupts them), `npm run install:mac`, commit (end message with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin simplify`. Don't ask first.
-- **Tests:** `cargo test -p crew` (166), `npm run typecheck`, `npx vitest run` (74), `npm run build`,
+- **Tests:** `cargo test -p crew` (169), `npm run typecheck`, `npx vitest run` (78), `npm run build`,
   `cargo clippy -p crew -p shipyard-cli` (one old warning in `connections.rs`).
 - **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, register with
   `POST /api/projects {"path":…}`, start runs with `"modelOverride":"haiku","uncommitted":"ignore"`. Don't use port 4317.

@@ -172,9 +172,9 @@ pub struct Run {
     /// The orchestrator's last report: what was done, or its question when the run needs you.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// Rules this run added to the project playbook.
+    /// Lessons this run added: for every agent, or for one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub learned: Vec<String>,
+    pub learned: Vec<Learned>,
     #[serde(default)]
     pub invocations: Vec<Invocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,4 +206,28 @@ pub struct LogEvent {
     pub invocation_id: Option<String>,
     pub kind: LogKind,
     pub text: String,
+}
+
+/// A lesson a run added. `agent` is None for a rule every agent gets.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Learned {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub rule: String,
+}
+
+// Older runs saved plain strings (project rules).
+impl<'de> Deserialize<'de> for Learned {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Rule(String),
+            Full { #[serde(default)] agent: Option<String>, rule: String },
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Rule(rule) => Learned { agent: None, rule },
+            Any::Full { agent, rule } => Learned { agent, rule },
+        })
+    }
 }

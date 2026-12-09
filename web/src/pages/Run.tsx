@@ -146,8 +146,8 @@ function Timeline({ run, files, onOpen }: { run: Run; files: string[]; onOpen: (
       {!!run.learned?.length && (
         <details className="ac-box">
           <summary><Chev /> Learned for next runs <span className="muted">· {run.learned.length}</span></summary>
-          <ul className="learned">{run.learned.map((l) => <li key={l}>{l}</li>)}</ul>
-          <p className="hint">Saved in the project playbook on this run's branch; it reaches the project when you merge.</p>
+          <ul className="learned">{run.learned.map((l) => <li key={`${l.agent}/${l.rule}`}><b>{l.agent ? agentLabel(l.agent) : 'Whole team'}:</b> {l.rule}</li>)}</ul>
+          <p className="hint">Saved for this project already, so the next runs use it. It's written into the project's skills when you merge a run. See or remove lessons in the project's Team tab.</p>
         </details>
       )}
       {['failed', 'cancelled', 'interrupted'].includes(run.status) && (
