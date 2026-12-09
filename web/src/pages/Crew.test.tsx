@@ -6,7 +6,7 @@ const inv = (id: string, agent: string, status: string, label: string, activity?
   ({ id, agent, model: 'haiku', label, status, startedAt: '', activity });
 
 describe('crewNodes', () => {
-  it('marks each team agent working, done, failed or idle, and adds called agents outside the team', () => {
+  it('lists only the agents the run called, each working, done or failed', () => {
     const run = { invocations: [
       inv('o1', 'orchestrator', 'running', 'Task'),
       inv('e1', 'engineer', 'done', 'Build it'),
@@ -14,9 +14,8 @@ describe('crewNodes', () => {
       inv('t1', 'tester', 'failed', 'Check it'),
       inv('g1', 'general-purpose', 'done', 'Look around'),
     ] } as unknown as Run;
-    expect(crewNodes(run, ['engineer', 'reviewer', 'tester'])).toEqual([
+    expect(crewNodes(run)).toEqual([
       { name: 'engineer', state: 'working', label: 'Fix it', activity: 'Edit: greet.js' },
-      { name: 'reviewer', state: 'idle', label: undefined, activity: undefined },
       { name: 'tester', state: 'failed', label: 'Check it', activity: undefined },
       { name: 'general-purpose', state: 'done', label: 'Look around', activity: undefined },
     ]);

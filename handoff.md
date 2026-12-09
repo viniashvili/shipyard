@@ -26,6 +26,11 @@ Read this first. The sections after this one describe the state before 2026-12-0
   (a stale cached index.html once left the desktop window blank).
 - Running calls record `activityAt`; the run page shows "no new step for Xm".
 
+- Crew page shows only the agents a run called. The orchestrator prompt asks for parallel work (independent parts with
+  their own files, several Agent calls in one message).
+- Not done: a separate git worktree per parallel builder (Claude Code subagent isolation) with merge-back. Untested
+  whether it works headless; needs merge and conflict handling. Today all a run's agents share one worktree.
+
 ## How to work (unchanged, plus)
 
 - Always finish a change with: check no runs are working, `npm run install:mac`, commit, `git push origin simplify`.

@@ -1,27 +1,26 @@
 import { Orbit } from 'lucide-react';
-import { navigate, useFetch, usePath, type Library, type Run } from '../api.ts';
+import { navigate, usePath, type Run } from '../api.ts';
 import { AgentIcon, StatusIcon, agentLabel } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
 
 type Inv = Run['invocations'][number];
-type State = 'working' | 'done' | 'failed' | 'idle';
+type State = 'working' | 'done' | 'failed';
 interface Node { name: string; state: State; label?: string; activity?: string }
 
 const shorten = (s: string) => s.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1');
 
-/** Each agent of the run's team, with what it is doing now or last did in this run. Agents the orchestrator
- *  called that aren't in the team (e.g. general-purpose) are included. */
-export function crewNodes(run: Run, team: string[]): Node[] {
+/** Each agent this run has called, in order of first call, with what it is doing now or last did. */
+export function crewNodes(run: Run): Node[] {
   const calls = run.invocations.filter((i) => i.agent !== 'orchestrator');
-  const names = [...team, ...calls.map((c) => c.agent).filter((a) => !team.includes(a))];
+  const names = calls.map((c) => c.agent);
   return [...new Set(names)].map((name) => {
     const mine = calls.filter((c) => c.agent === name);
     const running = mine.find((c) => c.status === 'running');
-    const last: Inv | undefined = running ?? mine[mine.length - 1];
-    const state: State = running ? 'working' : !last ? 'idle' : last.status === 'failed' ? 'failed' : 'done';
-    return { name, state, label: last?.label, activity: running?.activity };
+    const last: Inv = running ?? mine[mine.length - 1];
+    const state: State = running ? 'working' : last.status === 'failed' ? 'failed' : 'done';
+    return { name, state, label: last.label, activity: running?.activity };
   });
 }
 
@@ -33,7 +32,6 @@ export function CrewPage() {
   // The chosen run, else the most recent working one, else the most recent run.
   const runs = [...ui.runs].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const run = runs.find((r) => r.id === picked) ?? runs.find((r) => r.status === 'running' || r.status === 'queued') ?? runs[0];
-  const lib = useFetch<Library>(run ? `/library?project=${run.projectId}` : null, [run?.projectId]);
   const project = ui.projects.find((p) => p.id === run?.projectId);
 
   const picker = runs.length > 0 && (
@@ -50,15 +48,15 @@ export function CrewPage() {
       <div className="scroll">
         <div className="page">
           {!run ? <p className="hint">No runs yet. Start one from a project's chat, and its crew shows up here.</p>
-            : <Star run={run} team={lib.data?.agents.map((a) => a.name) ?? []} />}
+            : <Star run={run} />}
         </div>
       </div>
     </>
   );
 }
 
-function Star({ run, team }: { run: Run; team: string[] }) {
-  const nodes = crewNodes(run, team);
+function Star({ run }: { run: Run }) {
+  const nodes = crewNodes(run);
   const orch = [...run.invocations].reverse().find((i) => i.agent === 'orchestrator');
   const live = run.status === 'running' || run.status === 'queued';
   const working = nodes.filter((n) => n.state === 'working').length;
@@ -96,7 +94,7 @@ function Star({ run, team }: { run: Run; team: string[] }) {
               <AgentIcon name={n.name} size="lg" />
               <b>{agentLabel(n.name)}</b>
               <span className="crew-act">
-                {n.state === 'working' ? shorten(n.activity ?? n.label ?? 'Working…') : n.state === 'idle' ? 'Not called' : n.label}
+                {n.state === 'working' ? shorten(n.activity ?? n.label ?? 'Working…') : n.label}
               </span>
             </div>
           );

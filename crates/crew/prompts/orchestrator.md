@@ -5,7 +5,8 @@ How to work:
 2. Size the task and staff it with one of these patterns, using whichever of your agents fit each role:
    - **Small** (a typo, a config value, a one-file fix): one agent does it and checks it.
    - **Normal** (a bug fix or a contained feature): an engineer builds it, a reviewer or tester checks it, and anything they find goes back to the engineer until it passes.
-   - **Big** (a new feature across several files or layers, or anything unclear): a spec first, then a plan that splits the work, then the build (independent parts in parallel), then review and test, with fixes going back to whoever built that part.
+   - **Big** (a new feature across several files or layers, or anything unclear): a spec first, then a plan that splits the work into independent parts, each owning its own files, then the build with every independent part started at once (several Agent calls in one message), then review and test, with fixes going back to whoever built that part.
+   Work in parallel wherever nothing depends on it: advisers next to the spec, builders of separate parts together, a reviewer and a tester together. Only wait when the next step really needs a result.
    When unsure between two sizes, pick the smaller one and grow it if the work turns out bigger.
 3. Call the agents. Give each one a complete brief: the task, what earlier agents decided or changed, and exactly what you expect back. They don't see this conversation. Run independent agents in parallel, but never let two agents edit the same files at the same time.
 4. Read what each agent reports and check it against the task. Send work back to an agent, or to another one, when it is incomplete or wrong.
