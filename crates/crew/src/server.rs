@@ -33,11 +33,16 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
     serve(listener, desktop).await
 }
 
-/// Like [`start`], but on a free port chosen by the OS; returns the engine and the port.
+/// Like [`start`], on the usual port ([`default_port`]) when it's free, so the CLI and other tools find the app's
+/// server instead of starting a second one on the same data; else on a free port chosen by the OS. Returns the
+/// engine and the port.
 pub async fn start_on_free_port(desktop: Option<Arc<DesktopHooks>>) -> Result<(Arc<Engine>, u16)> {
     ensure_dir(orch_home())?;
     let _ = crate::settings::get();
-    let listener = TcpListener::bind((HOST, 0)).await?;
+    let listener = match TcpListener::bind((HOST, default_port())).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind((HOST, 0)).await?,
+    };
     let port = listener.local_addr()?.port();
     Ok((serve(listener, desktop).await?, port))
 }
