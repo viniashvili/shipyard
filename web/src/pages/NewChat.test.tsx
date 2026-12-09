@@ -58,7 +58,8 @@ describe('New chat entry points', () => {
     withUi(ui(), <ProjectPage id="a" tab="board" />);
     expect(screen.queryByLabelText('New task')).toBeNull();
     fireEvent.click(screen.getAllByRole('button', { name: 'New chat' })[0]);
-    await waitFor(() => expect(window.location.pathname).toBe('/projects/a/chat/c9'));
+    await waitFor(() => expect(window.location.pathname).toBe('/projects/a/chat/new'));
+    expect(chatPosts()).toEqual([]);
   });
 
   it('palette lists New chat, not New task, and runs it', async () => {
@@ -66,7 +67,22 @@ describe('New chat entry points', () => {
     withUi(ui(), <Palette onClose={onClose} />);
     expect(screen.queryByText('New task')).toBeNull();
     fireEvent.click(screen.getByText('New chat'));
-    await waitFor(() => expect(window.location.pathname).toBe('/projects/b/chat/c1'));
+    await waitFor(() => expect(window.location.pathname).toBe('/projects/b/chat/new'));
+    expect(chatPosts()).toEqual([]);
+  });
+
+  it('opening a project shows a draft: no chat is created or listed until the first send', async () => {
+    const { ChatTab } = await import('./Chat.tsx');
+    routes['POST /api/projects/a/chats/c9/messages'] = () => ({ json: { message: { id: 'm1', kind: 'user', text: 'hi', createdAt: '2026-01-01' } } });
+    routes['GET /api/projects/a/chats/c9'] = () => ({ json: { chat: { id: 'c9', title: 'hi', updatedAt: '2026-01-01' }, messages: [] } });
+    withUi(ui(), <ChatTab projectId="a" />);
+    await screen.findByText('No chats yet');
+    expect(chatPosts()).toEqual([]);
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'hi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/projects/a/chat/c9'));
+    expect(chatPosts()).toEqual(['POST /api/projects/a/chats']);
+    expect(calls.some((c) => c.key === 'POST /api/projects/a/chats/c9/messages' && c.body.text === 'hi')).toBe(true);
   });
 
   it('Start on a chat proposal creates a run through the start endpoint', async () => {

@@ -12,6 +12,7 @@ pub mod export;
 pub mod frontmatter;
 pub mod generate;
 pub mod git;
+pub mod groups;
 pub mod guides;
 pub mod lessons;
 pub mod library;

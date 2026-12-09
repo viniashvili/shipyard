@@ -979,3 +979,6 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .create-form .form-foot { position: static; background: none; padding: 12px 0 16px; }
 .create-form textarea { min-height: 240px; }
 
+.def-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.def-cell > .def-card { flex: 1; }
+.def-group-pick { font-size: 12px; padding: 4px 6px; }

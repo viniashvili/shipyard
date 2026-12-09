@@ -10,7 +10,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +22,7 @@ use crate::engine::Engine;
 use crate::error::{Coded, coded};
 use crate::export::export_claude_agents;
 use crate::generate;
+use crate::groups;
 use crate::library::{self, AgentInput};
 use crate::paths::web_dist;
 use crate::projects;
@@ -143,12 +144,17 @@ pub fn router(state: AppState) -> Router {
         .route("/connections", get(get_connections))
         .route("/connections/claude/test", post(test_claude_connection))
         .route("/library", get(get_library))
+        .route("/library/groups", get(list_groups).post(create_group))
+        .route("/library/groups/{gid}", patch(rename_group).delete(delete_group))
+        .route("/library/groups/{gid}/agents", post(assign_group_agent))
+        .route("/library/groups/agents/{name}", delete(unassign_group_agent))
         .route("/library/generate", post(generate_def))
         .route("/library/revise", post(revise_def))
         .route("/library/agents", put(put_agent))
         .route("/library/agents/{name}", delete(delete_agent))
         .route("/library/agents/{name}/hide", post(hide_agent))
         .route("/library/agents/{name}/raw", get(agent_raw))
+        .route("/runs/latest", get(latest_runs))
         .route("/runs", get(list_runs).post(create_run))
         .route("/runs/{id}", get(get_run).delete(delete_run))
         .route("/runs/{id}/events", get(run_events))
@@ -648,7 +654,45 @@ async fn get_library(Query(q): Query<Scope>) -> ApiResult {
         Some(id) => library::load_project_agents(&projects::get_project(id)?),
         None => library::load_agents(None),
     };
-    Ok(Json(json!({ "agents": agents.into_values().collect::<Vec<_>>() })))
+    Ok(Json(json!({ "agents": agents.into_values().collect::<Vec<_>>(), "groups": groups::list() })))
+}
+
+#[derive(Deserialize)]
+struct GroupBody {
+    #[serde(default)]
+    name: String,
+}
+
+async fn list_groups() -> ApiResult {
+    to_json(groups::list())
+}
+
+async fn create_group(Json(b): Json<GroupBody>) -> ApiResult {
+    to_json(groups::create(&b.name)?)
+}
+
+async fn rename_group(UrlPath(gid): UrlPath<String>, Json(b): Json<GroupBody>) -> ApiResult {
+    to_json(groups::rename(&gid, &b.name)?)
+}
+
+async fn delete_group(UrlPath(gid): UrlPath<String>) -> ApiResult {
+    groups::delete(&gid)?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct GroupAgentBody {
+    #[serde(default)]
+    agent: String,
+}
+
+async fn assign_group_agent(UrlPath(gid): UrlPath<String>, Json(b): Json<GroupAgentBody>) -> ApiResult {
+    to_json(groups::assign(&gid, &b.agent)?)
+}
+
+async fn unassign_group_agent(UrlPath(name): UrlPath<String>) -> ApiResult {
+    groups::unassign(&name)?;
+    ok()
 }
 
 #[derive(Deserialize)]
@@ -684,6 +728,32 @@ async fn agent_raw(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> Ap
 
 async fn list_runs(State(s): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
     to_json(s.engine.store.list(q.project.as_deref()))
+}
+
+#[derive(Deserialize)]
+struct LatestQuery {
+    limit: Option<usize>,
+}
+
+/// The newest runs of all projects, each with its project's name and path and a short title.
+fn latest_rows(runs: Vec<crate::types::Run>, projects: &[crate::types::Project], limit: usize) -> Vec<Value> {
+    runs.into_iter()
+        .take(limit)
+        .map(|r| {
+            let p = projects.iter().find(|p| p.id == r.project_id);
+            let title = r.prompt.lines().find(|l| !l.trim().is_empty()).map(|l| crate::paths::clip(l.trim(), 80)).unwrap_or_default();
+            let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
+            v["title"] = json!(title);
+            v["projectName"] = json!(p.map(|p| p.name.as_str()).unwrap_or(""));
+            v["projectPath"] = json!(p.map(|p| p.path.as_str()).unwrap_or(""));
+            v
+        })
+        .collect()
+}
+
+async fn latest_runs(State(s): State<AppState>, Query(q): Query<LatestQuery>) -> ApiResult {
+    let limit = q.limit.unwrap_or(20).clamp(1, 200);
+    Ok(Json(Value::Array(latest_rows(s.engine.store.list(None), &projects::list_projects(), limit))))
 }
 
 #[derive(Deserialize)]
@@ -842,6 +912,25 @@ mod tests {
 
     fn is_bad_request(e: &anyhow::Error) -> bool {
         e.downcast_ref::<Coded>().map(|c| c.code) == Some("BAD_REQUEST")
+    }
+
+    #[test]
+    fn latest_rows_label_runs_with_their_project_and_respect_the_limit() {
+        let run = |id: &str, project: &str, prompt: &str| -> crate::types::Run {
+            serde_json::from_value(json!({
+                "id": id, "projectId": project, "prompt": prompt, "status": "running", "createdAt": "", "updatedAt": "",
+                "baseBranch": "main", "baseCommit": "abc", "branch": "b", "worktree": "/w", "artifactsDir": "/a"
+            }))
+            .unwrap()
+        };
+        let projects = vec![crate::types::Project { id: "p1".into(), name: "Alpha".into(), path: "/a".into(), added_at: String::new() }];
+        let rows = latest_rows(vec![run("r2", "p1", "\n Fix the bug\nmore"), run("r1", "gone", "x")], &projects, 5);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "r2");
+        assert_eq!((rows[0]["title"].as_str(), rows[0]["projectName"].as_str(), rows[0]["projectPath"].as_str()), (Some("Fix the bug"), Some("Alpha"), Some("/a")));
+        assert_eq!((rows[0]["projectId"].as_str(), rows[0]["status"].as_str()), (Some("p1"), Some("running")));
+        assert_eq!(rows[1]["projectName"], "");
+        assert_eq!(latest_rows(vec![run("r2", "p1", "a"), run("r1", "p1", "b")], &projects, 1).len(), 1);
     }
 
     #[test]
