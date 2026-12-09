@@ -49,8 +49,9 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 
 ## UI (web/src)
 
-- Sidebar: Board, Agents (running agents), **Crew** (`pages/Crew.tsx`: orchestrator in the middle, the agents the run
-  called around it, live; run picker), Library, projects, Settings.
+- Sidebar: Board, **Crew** (`pages/Crew.tsx`, count of working agents: one box per working run with its metadata, and
+  inside it the orchestrator in the middle with the agents it called around it; latest run when idle; run picker; the
+  run page's Crew button opens `/crew?run=<id>`), Library, projects, Settings. The old Agents page is gone.
 - Run page (`pages/Run.tsx`): prompt, artifact chips, each orchestrator session as its agents' calls then its own report
   box, follow-up bubbles, status card, learned rules, follow-up box.
 - Project tabs: Chat, Board, Team (`pages/ProjectDefs.tsx`), Settings.
@@ -63,7 +64,7 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 - **Finish every change with:** check no runs are working (`curl -s http://127.0.0.1:4317/api/runs`, status
   running/queued — reinstalling restarts the app and interrupts them), `npm run install:mac`, commit (end message with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin simplify`. Don't ask first.
-- **Tests:** `cargo test -p crew` (166), `npm run typecheck`, `npx vitest run` (71), `npm run build`,
+- **Tests:** `cargo test -p crew` (166), `npm run typecheck`, `npx vitest run` (74), `npm run build`,
   `cargo clippy -p crew -p shipyard-cli` (one old warning in `connections.rs`).
 - **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, register with
   `POST /api/projects {"path":…}`, start runs with `"modelOverride":"haiku","uncommitted":"ignore"`. Don't use port 4317.

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Bot, ChevronDown, Orbit, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search, Settings as SettingsIcon } from 'lucide-react';
+import { ChevronDown, Orbit, ChevronRight, Folder, FolderOpen, LayoutGrid, Library, Menu, Plus, Search, Settings as SettingsIcon } from 'lucide-react';
 import { useFetch, useLive, usePath, navigate, type ProjectRow, type Run, type Settings } from './api.ts';
 import { DryDock, Link, ToastHost, toast } from './components.tsx';
 import { StatusIcon } from './icons.tsx';
@@ -7,7 +7,6 @@ import { UiContext, useUi, type Ui } from './ui.tsx';
 import { BoardPage } from './pages/Board.tsx';
 import { ProjectPage } from './pages/Project.tsx';
 import { RunPage } from './pages/Run.tsx';
-import { AgentsPage } from './pages/Agents.tsx';
 import { CrewPage } from './pages/Crew.tsx';
 import { LibraryPage } from './pages/Library.tsx';
 import { AddProjectDialog } from './pages/Dialogs.tsx';
@@ -128,7 +127,6 @@ export function App() {
   let page: ReactNode;
   if (section === 'projects' && id) page = <ProjectPage id={id} tab={tab} sub={sub} />;
   else if (section === 'runs' && id) page = <RunPage id={id} />;
-  else if (section === 'agents') page = <AgentsPage />;
   else if (section === 'crew') page = <CrewPage />;
   else if (section === 'library') page = <LibraryPage />;
   else if (section === 'settings') page = <SettingsPage group={id} />;
@@ -164,11 +162,10 @@ function Sidebar({ section, id }: { section?: string; id?: string }) {
         <Search size={15} /> Search <span className="kbd">⌘K</span>
       </button>
       <Link to="/" className={`side-item ${!section ? 'active' : ''}`}><LayoutGrid size={15} /><span className="label">Board</span></Link>
-      <Link to="/agents" className={`side-item ${section === 'agents' ? 'active' : ''}`}>
-        <Bot size={15} /><span className="label">Agents</span>
+      <Link to="/crew" className={`side-item ${section === 'crew' ? 'active' : ''}`}>
+        <Orbit size={15} /><span className="label">Crew</span>
         {working > 0 && <span className="count-pill">{working}</span>}
       </Link>
-      <Link to="/crew" className={`side-item ${section === 'crew' ? 'active' : ''}`}><Orbit size={15} /><span className="label">Crew</span></Link>
       <Link to="/library" className={`side-item ${section === 'library' ? 'active' : ''}`}><Library size={15} /><span className="label">Library</span></Link>
 
       <div className="side-section">

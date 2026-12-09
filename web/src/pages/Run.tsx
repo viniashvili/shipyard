@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ArrowUp, ChevronRight, FileText, Play, Rocket, Square, Trash2 } from 'lucide-react';
+import { ArrowUp, ChevronRight, FileText, Orbit, Play, Rocket, Square, Trash2 } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Run } from '../api.ts';
-import { Chev, Action, ErrorNote, Markdown, Modal, duration } from '../components.tsx';
+import { Chev, Action, ErrorNote, Link, Markdown, Modal, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
@@ -48,6 +48,7 @@ export function RunPage({ id }: { id: string }) {
             <span className={`badge tone-${{ blue: 'run', red: 'bad', amber: 'warn', green: 'ok', violet: 'accent', muted: 'muted' }[state.tone]}`}>
               {state.label}
             </span>
+            <Link to={`/crew?run=${run.id}`} className="btn ghost" title="See this run's crew"><Orbit size={14} /> Crew</Link>
             {['running', 'queued'].includes(run.status) && (
               <Action kind="ghost" confirm="Stop all agents in this run?" destructive onRun={act('cancel')}><Square size={14} /> Stop</Action>
             )}

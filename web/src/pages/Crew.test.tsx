@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crewNodes } from './Crew.tsx';
+import { crewNodes, crewRuns } from './Crew.tsx';
 import type { Run } from '../types.ts';
 
 const inv = (id: string, agent: string, status: string, label: string, activity?: string) =>
@@ -15,9 +15,18 @@ describe('crewNodes', () => {
       inv('g1', 'general-purpose', 'done', 'Look around'),
     ] } as unknown as Run;
     expect(crewNodes(run)).toEqual([
-      { name: 'engineer', state: 'working', label: 'Fix it', activity: 'Edit: greet.js' },
-      { name: 'tester', state: 'failed', label: 'Check it', activity: undefined },
-      { name: 'general-purpose', state: 'done', label: 'Look around', activity: undefined },
+      { name: 'engineer', state: 'working', calls: 2, label: 'Fix it', activity: 'Edit: greet.js' },
+      { name: 'tester', state: 'failed', calls: 1, label: 'Check it', activity: undefined },
+      { name: 'general-purpose', state: 'done', calls: 1, label: 'Look around', activity: undefined },
     ]);
   });
+});
+
+describe('crewRuns', () => {
+  const run = (id: string, status: string, createdAt: string, updatedAt: string) => ({ id, status, createdAt, updatedAt }) as unknown as Run;
+  const runs = [run('a', 'completed', '1', '9'), run('b', 'running', '3', '5'), run('c', 'queued', '2', '4')];
+
+  it('shows the picked run', () => expect(crewRuns(runs, 'a').map((r) => r.id)).toEqual(['a']));
+  it('else every working run, oldest first', () => expect(crewRuns(runs).map((r) => r.id)).toEqual(['c', 'b']));
+  it('else the most recent run', () => expect(crewRuns([runs[0], run('d', 'failed', '0', '1')]).map((r) => r.id)).toEqual(['a']));
 });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Bot, Folder, LayoutGrid, Library, MessageSquare, Minimize2, Monitor, Moon, Palette as PaletteIcon, Plus, Search, Settings as SettingsIcon, Sun } from 'lucide-react';
+import { Folder, LayoutGrid, Library, MessageSquare, Minimize2, Monitor, Moon, Orbit, Palette as PaletteIcon, Plus, Search, Settings as SettingsIcon, Sun } from 'lucide-react';
 import { api, navigate, type ChatSummary } from '../api.ts';
 import { StatusIcon } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
@@ -33,7 +33,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { group: 'Actions', label: 'New chat', icon: <MessageSquare size={15} />, run: () => newChat() },
       { group: 'Actions', label: 'Add project', icon: <Plus size={15} />, run: () => ui.addProject() },
       { group: 'Go to', label: 'Board', icon: <LayoutGrid size={15} />, run: () => navigate('/') },
-      { group: 'Go to', label: 'Agents', icon: <Bot size={15} />, run: () => navigate('/agents') },
+      { group: 'Go to', label: 'Crew', keywords: 'agents working', icon: <Orbit size={15} />, run: () => navigate('/crew') },
       { group: 'Go to', label: 'Library', icon: <Library size={15} />, run: () => navigate('/library') },
       { group: 'Go to', label: 'Settings', keywords: 'preferences theme appearance connections', icon: <SettingsIcon size={15} />, run: () => navigate('/settings') },
       ...ui.projects.map((p) => ({ group: 'Projects', label: p.name, icon: <Folder size={15} />, run: () => navigate(`/projects/${p.id}`) })),

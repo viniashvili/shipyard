@@ -91,11 +91,12 @@ message goes to the same orchestrator session, so it remembers the whole run and
 If that session is gone (Claude Code cleans up old sessions), a new one starts with the request and every message so far.
 `merged` resets to false when the follow-up adds commits, so press **Accept & merge** again.
 
-## Agents panel
+## Crew
 
-The **Agents** item in the sidebar lists every running agent across all projects: role, model, project, run title,
-what the orchestrator asked it to do, latest action and elapsed time, live over the WebSocket. Click a row to expand
-its live log.
+The **Crew** item in the sidebar (its count is the agents working now) shows each working run in its own box: the
+prompt, project, elapsed time and how many agents are working on the outside; inside, the orchestrator in the middle
+and the agents it called around it, the working ones lit with what they are doing. With nothing working it shows the
+latest run; the picker shows any run, and a run page's **Crew** button opens its crew.
 
 ## Customising agents
 
