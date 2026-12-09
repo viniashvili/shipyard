@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::chat::{BtnKind, NoteTone, btn, card, hint, note, spinner};
 use crate::api;
+use crate::components::composer::{composer, composer_area};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::TextArea;
 use crate::components::tabs::RadioSeg;
@@ -126,11 +127,7 @@ impl CreateChatView {
     pub fn new(project_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let me = cx.entity().downgrade();
         let input = cx.new(|cx| {
-            TextArea::new(window, cx)
-                .bare()
-                .text_size(px(16.0))
-                .rows(1)
-                .max_rows(8)
+            composer_area(window, cx)
                 .placeholder("A reviewer that checks every change for security issues…")
                 .on_submit(move |_, _, cx| {
                     me.update(cx, |v, cx| v.send(cx)).ok();
@@ -290,38 +287,26 @@ impl CreateChatView {
             .into()
         };
         self.input.update(cx, |i, _| i.placeholder = placeholder);
-        card(t)
-            .py(px(10.0))
-            .px(px(14.0))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .min_h(px(44.0))
-                    .max_h(px(200.0))
-                    .overflow_hidden()
-                    .text_size(px(16.0))
-                    .child(self.input.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(div().flex_1())
-                    .child(if self.busy {
-                        btn("create-stop", t, BtnKind::Plain, false, false)
-                            .child("Stop")
-                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                    } else {
-                        btn("create-send", t, BtnKind::Light, false, !has_text)
-                            .child(icon(IconName::ArrowUp, 14.0))
-                            .child(if empty { "Build" } else { "Send" })
-                            .when(has_text, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| this.send(cx)))
-                            })
-                    }),
-            )
+        composer(
+            t,
+            &self.input,
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_1())
+                .child(if self.busy {
+                    btn("create-stop", t, BtnKind::Plain, false, false)
+                        .child("Stop")
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                } else {
+                    btn("create-send", t, BtnKind::Light, false, !has_text)
+                        .child(icon(IconName::ArrowUp, 14.0))
+                        .child(if empty { "Build" } else { "Send" })
+                        .when(has_text, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                        })
+                }),
+        )
     }
 
     fn switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {

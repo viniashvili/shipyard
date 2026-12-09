@@ -228,7 +228,7 @@ impl ProjectView {
                     self.compact = Some((id.clone(), view));
                 }
                 if self.config.is_none() {
-                    let ta = cx.new(|cx| TextArea::new(window, cx).rows(24));
+                    let ta = cx.new(|cx| TextArea::new(window, cx).rows(crate::theme::EDITOR_ROWS));
                     self.config = Some((id, ta));
                 }
                 // Show the loaded text unless the user has started editing.

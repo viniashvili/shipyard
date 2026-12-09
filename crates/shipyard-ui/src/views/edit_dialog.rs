@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::api::{ApiError, Client};
 use crate::components::icons::{IconName, icon};
-use crate::components::modal::{Modal, Overlay, layer};
+use crate::components::modal::{DialogSize, Modal, Overlay, layer};
 use crate::components::tabs::RadioSeg;
 use crate::state::AppState;
 use crate::theme::Theme;
@@ -189,7 +189,7 @@ impl Render for EditDialogBody {
                 Overlay::close(cx);
             }
         });
-        let mut modal = Modal::new(self.title.clone(), close).tall(true);
+        let mut modal = Modal::editor(self.title.clone(), close);
         if self.current.is_some() {
             let how = self.how;
             modal = modal.child(
@@ -230,6 +230,7 @@ impl Render for EditDialogBody {
                     cx.notify();
                 }),
             )
+            .size(DialogSize::Sm)
             .footer(
                 div()
                     .flex()
@@ -271,6 +272,7 @@ impl Render for EditDialogBody {
                     cx.notify();
                 }),
             )
+            .size(DialogSize::Sm)
             .footer(
                 div()
                     .flex()

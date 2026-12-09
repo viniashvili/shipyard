@@ -13,18 +13,41 @@ use super::badge::{ActionKind, Button, IconButton};
 use super::icons::IconName;
 use super::menu::MenuItem;
 use crate::app::CloseDialog;
-use crate::theme::Theme;
+use crate::theme::{DIALOG_PAD_X, SCRIM_PAD_X, SCRIM_PAD_Y, Theme};
 
 /// Callback that closes a dialog.
 pub type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Dialog width classes; views pick one instead of hard-coding a width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DialogSize {
+    /// 440: confirm, discard, delete and single-field prompts.
+    Sm,
+    /// 640: short forms.
+    #[default]
+    Md,
+    /// 920: editors, pickers, file and diff viewers.
+    Lg,
+}
+
+impl DialogSize {
+    /// Width in px (the dialog also has `max_w_full`).
+    pub fn width(self) -> Pixels {
+        px(match self {
+            DialogSize::Sm => 440.0,
+            DialogSize::Md => 640.0,
+            DialogSize::Lg => 920.0,
+        })
+    }
+}
 
 /// A dialog: title, body children, optional footer. Never uses `window.prompt/confirm/alert`.
 #[derive(IntoElement)]
 pub struct Modal {
     /// Heading.
     pub title: SharedString,
-    /// 920px wide instead of 640px.
-    pub wide: bool,
+    /// Width class.
+    pub size: DialogSize,
     /// Fixed height (`min(86vh, 860px)`) so the dialog does not resize with its content.
     pub tall: bool,
     /// Footer buttons.
@@ -40,7 +63,7 @@ impl Modal {
     pub fn new(title: impl Into<SharedString>, on_close: OnClose) -> Self {
         Modal {
             title: title.into(),
-            wide: false,
+            size: DialogSize::Md,
             tall: false,
             footer: None,
             children: Vec::new(),
@@ -48,9 +71,15 @@ impl Modal {
         }
     }
 
-    /// Use the wide width.
-    pub fn wide(mut self, wide: bool) -> Self {
-        self.wide = wide;
+    /// The one builder for edit dialogs (agent, skill, prompt editors): large and tall, so they
+    /// look identical and do not resize with their content.
+    pub fn editor(title: impl Into<SharedString>, on_close: OnClose) -> Self {
+        Self::new(title, on_close).size(DialogSize::Lg).tall(true)
+    }
+
+    /// Pick the width class (default [`DialogSize::Md`]).
+    pub fn size(mut self, size: DialogSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -102,8 +131,8 @@ pub fn scrim(cx: &App, on_close: OnClose) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_center()
         .justify_center()
-        .px(px(16.0))
-        .py(px(24.0))
+        .px(px(SCRIM_PAD_X))
+        .py(px(SCRIM_PAD_Y))
         .bg(t.scrim)
         .occlude()
         .key_context("Modal")
@@ -141,11 +170,6 @@ pub fn dialog_max_height(window: &Window) -> Pixels {
     (window.viewport_size().height * 0.86).min(px(860.0))
 }
 
-/// Dialog width: `min(640|920, 100%)`.
-pub fn dialog_width(wide: bool) -> Pixels {
-    px(if wide { 920.0 } else { 640.0 })
-}
-
 impl RenderOnce for Modal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = Theme::get(cx).clone();
@@ -171,8 +195,8 @@ impl RenderOnce for Modal {
             .flex()
             .items_center()
             .justify_center()
-            .px(px(16.0))
-            .py(px(24.0))
+            .px(px(SCRIM_PAD_X))
+            .py(px(SCRIM_PAD_Y))
             .bg(t.scrim)
             .occlude()
             .key_context("Modal")
@@ -180,34 +204,15 @@ impl RenderOnce for Modal {
             .on_action(move |_: &CloseDialog, window, cx| on_close(window, cx))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| on_scrim(window, cx))
             .child(
-                div()
-                    .id("dialog")
-                    .flex()
-                    .flex_col()
-                    .w(dialog_width(self.wide))
-                    .max_w_full()
-                    .max_h(max_h)
+                card(cx, self.size.width(), max_h)
                     .when(tall, |d| d.h(max_h))
-                    .overflow_hidden()
-                    .bg(t.surface)
-                    .border_1()
-                    .border_color(t.border)
-                    .rounded(t.radius + px(3.0))
-                    .shadow(vec![gpui::BoxShadow {
-                        color: t.shadow,
-                        offset: point(px(0.0), px(24.0)),
-                        blur_radius: px(64.0),
-                        spread_radius: px(-20.0),
-                        inset: false,
-                    }])
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex()
                             .flex_none()
                             .items_center()
                             .gap(px(10.0))
-                            .px(px(20.0))
+                            .px(px(DIALOG_PAD_X))
                             .pt(px(18.0))
                             .pb(px(6.0))
                             .text_size(px(15.0))
@@ -226,8 +231,8 @@ impl RenderOnce for Modal {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .gap(px(20.0))
-                            .px(px(20.0))
+                            .gap(px(DIALOG_PAD_X))
+                            .px(px(DIALOG_PAD_X))
                             .pt(px(12.0))
                             .pb(px(20.0))
                             .overflow_y_scroll()
@@ -239,7 +244,7 @@ impl RenderOnce for Modal {
                             .flex_none()
                             .items_center()
                             .gap(px(10.0))
-                            .px(px(20.0))
+                            .px(px(DIALOG_PAD_X))
                             .pt(px(14.0))
                             .pb(px(18.0))
                             .bg(t.surface)
@@ -316,6 +321,7 @@ impl Render for ConfirmView {
         let close: OnClose = Rc::new(|_, cx| Overlay::close(cx));
         let cancel = close.clone();
         Modal::new("Are you sure?", close)
+            .size(DialogSize::Sm)
             .footer(
                 div()
                     .flex()
@@ -354,4 +360,27 @@ pub fn confirm_dialog(
         on_confirm: Rc::new(on_confirm),
     });
     Overlay::open_modal(cx, view.into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_sizes_are_fixed_widths() {
+        assert_eq!(DialogSize::Sm.width(), px(440.0));
+        assert_eq!(DialogSize::default().width(), px(640.0));
+        assert_eq!(DialogSize::Lg.width(), px(920.0));
+    }
+
+    #[test]
+    fn editor_dialogs_share_one_size() {
+        let close: OnClose = Rc::new(|_, _| {});
+        let (a, b) = (
+            Modal::editor("Edit agent", close.clone()),
+            Modal::editor("New skill", close),
+        );
+        assert_eq!((a.size, a.tall), (b.size, b.tall));
+        assert_eq!((a.size, a.tall), (DialogSize::Lg, true));
+    }
 }

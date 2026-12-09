@@ -15,7 +15,7 @@ use crate::components::badge::{Action, ActionKind, ErrorNote};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
 use crate::components::menu::{Menu, MenuItem};
-use crate::components::modal::{Modal, Overlay};
+use crate::components::modal::{DialogSize, Modal, Overlay};
 use crate::components::tabs::Tabs;
 use crate::components::toast::{ToastInput, ToastKind, toast};
 use crate::groups::{GROUPS, layout_library};
@@ -1118,6 +1118,7 @@ impl Render for DeleteGroupDialog {
         let id = self.group.id.clone();
         let busy = self.busy;
         Modal::new("Delete group?", run_cb(cx, |_, _, cx| Overlay::close(cx)))
+            .size(DialogSize::Sm)
             .footer(
                 div()
                     .flex()
@@ -1306,7 +1307,7 @@ impl AgentForm {
         let custom_in = cx.new(|cx| TextInput::new(window, cx).placeholder("claude-opus-4-1"));
         let prompt_in = cx.new(|cx| {
             TextArea::new(window, cx)
-                .rows(20)
+                .rows(crate::theme::EDITOR_ROWS)
                 .placeholder("You are a careful backend engineer…")
         });
         name_in.update(cx, |i, cx| i.set_value(name, cx));
@@ -1857,6 +1858,7 @@ impl Render for AgentForm {
                     cx.notify();
                 }),
             )
+            .size(DialogSize::Sm)
             .footer(
                 div()
                     .flex()

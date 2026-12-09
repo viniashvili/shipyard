@@ -13,7 +13,7 @@ use crate::api::{self, ApiError};
 use crate::components::badge::{Badge, Tone};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::TextArea;
-use crate::components::modal::{Modal, Overlay};
+use crate::components::modal::{DialogSize, Modal, Overlay};
 use crate::diff::{DiffKind, DiffLine, diff_lines, diff_list};
 use crate::models::{model_label, settings_chat_model};
 use crate::state::AppState;
@@ -845,7 +845,7 @@ impl Render for EditWithAiView {
                 me.update(cx, |v, cx| v.close(cx)).ok();
             }),
         )
-        .wide(true)
+        .size(DialogSize::Lg)
         .child(content);
         if let Some(f) = footer {
             modal = modal.footer(f);
