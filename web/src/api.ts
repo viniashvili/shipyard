@@ -1,11 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, Connections, ClaudeTest, LandingPage } from './types.ts';
+import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, Connections, ClaudeTest, LandingPage, LibraryGroup, LatestRun } from './types.ts';
 
-export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, Connections, ClaudeTest, LandingPage };
+export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, Connections, ClaudeTest, LandingPage, LibraryGroup, LatestRun };
 export type { Theme, Accent, Density, FontSize, AuthMethod } from './types.ts';
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
   agents: AgentDef[];
+  groups?: LibraryGroup[];
 }
 
 /** Add (opt in) or remove (opt out) library agents for a project. Idempotent; never touches definition files. */

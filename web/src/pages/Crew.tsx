@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, Orbit } from 'lucide-react';
-import { navigate, usePath, type Run } from '../api.ts';
+import { navigate, useFetch, usePath, type LatestRun, type Run } from '../api.ts';
 import { Link, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
@@ -81,9 +81,42 @@ export function CrewPage() {
               </div>
             </>
           )}
+          <LatestRuns key={ui.runs.map((r) => r.id + r.status).join()} />
         </div>
       </div>
     </>
+  );
+}
+
+/** The newest runs of every project, newest first; a row opens the run. */
+export function LatestRuns({ limit = 10 }: { limit?: number }) {
+  const { data, error } = useFetch<LatestRun[]>(`/runs/latest?limit=${limit}`);
+  return (
+    <section className="def-group crew-latest" aria-label="Latest runs">
+      <h2 className="def-group-title">Latest runs {data && <span className="def-group-count">{data.length}</span>}</h2>
+      {error ? <p className="note bad">{error}</p>
+        : !data ? <p className="hint">Loading…</p>
+        : data.length === 0 ? <p className="hint">No runs in any project yet.</p>
+        : (
+          <div className="crew-list">
+            {data.map((r) => {
+              const state = runState(r);
+              const open = () => navigate(`/runs/${r.id}`);
+              return (
+                <div key={r.id} className="block run-card" role="link" tabIndex={0} aria-label={`Open run: ${r.title}`}
+                  onClick={open} onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); }}>
+                  <div className="block-head">
+                    <StatusIcon status={r.merged ? 'done' : r.status} size={16} />
+                    <span className="title run-card-title">{r.title}</span>
+                    <span className="aside"><span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span></span>
+                  </div>
+                  <div className="block-body"><div className="meta-line"><b>{r.projectName}</b><span>{new Date(r.createdAt).toLocaleString()}</span></div></div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+    </section>
   );
 }
 

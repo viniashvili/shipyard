@@ -220,3 +220,9 @@ export interface Guide { name: string; description: string; body: string }
 
 /** Each agent's brief for a project: what it owns there, how it checks its work, the project's hard rules. */
 export interface Briefs { agents: Record<string, string> }
+
+/** A group you made in the Library; `agents` are agent names. */
+export interface LibraryGroup { id: string; name: string; agents: string[] }
+
+/** A run from the cross-project latest list. */
+export type LatestRun = Run & { title: string; projectName: string; projectPath: string };

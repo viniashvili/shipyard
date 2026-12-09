@@ -35,17 +35,19 @@ const shorten = (s: string, n = 80) => (s.length > n ? `${s.slice(0, n)}…` : s
 /** Create an empty chat in a project (shared by the chat tab, "New chat" buttons and the palette). */
 export const createChat = (projectId: string, model?: string) => api<ChatSummary>('POST', `/projects/${projectId}/chats`, model ? { model } : {});
 
+/** Route segment of the unsaved draft chat: nothing is created until its first message is sent. */
+export const DRAFT_CHAT = 'new';
+
 /**
- * "New chat" entry point: a fresh chat in `projectId`, else in the project with the latest run
- * (falling back to the first project); with no projects it opens Add project.
+ * "New chat" entry point: opens a draft chat in `projectId`, else in the project with the latest run
+ * (falling back to the first project); with no projects it opens Add project. Creates nothing.
  */
 export function useNewChat() {
   const ui = useUi();
   return async (projectId?: string) => {
     if (!ui.projects.length) { ui.addProject(); return; }
     const id = projectId ?? ui.runs.find((r) => ui.projects.some((p) => p.id === r.projectId))?.projectId ?? ui.projects[0].id;
-    const c = await createChat(id);
-    navigate(`/projects/${id}/chat/${c.id}`);
+    navigate(`/projects/${id}/chat/${DRAFT_CHAT}`);
   };
 }
 
@@ -80,7 +82,8 @@ export function ChatTab({ projectId, chatId }: { projectId: string; chatId?: str
     else if (ev.kind === 'done') setBusy((s) => { const n = new Set(s); n.delete(m.chatId); return n; });
   }, [projectId]);
 
-  const selected = chatId ?? chats?.[0]?.id;
+  // No chat in the URL (or /chat/new) is the draft: nothing selected, nothing saved until the first send.
+  const selected = chatId && chatId !== DRAFT_CHAT ? chatId : undefined;
   const current = chats?.find((c) => c.id === selected);
   const open = (id: string) => { setDrawer(false); navigate(`/projects/${projectId}/chat/${id}`); };
 
@@ -95,7 +98,7 @@ export function ChatTab({ projectId, chatId }: { projectId: string; chatId?: str
       <ChatList
         projectId={projectId} chats={chats} error={error} selected={selected} busy={busy} open={drawer}
         onPick={open}
-        onNew={async () => { const c = await create(); open(c.id); }}
+        onNew={async () => { setDrawer(false); navigate(`/projects/${projectId}/chat/${DRAFT_CHAT}`); }}
         onRenamed={(c) => setChats((l) => upsertChat(l ?? [], c))}
         onDeleted={(id) => {
           const rest = (chats ?? []).filter((c) => c.id !== id);

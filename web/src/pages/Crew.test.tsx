@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { crewDoing, crewNodes, crewRuns } from './Crew.tsx';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { crewDoing, crewNodes, crewRuns, LatestRuns } from './Crew.tsx';
 import type { Run } from '../types.ts';
 
 const inv = (id: string, agent: string, status: string, label: string, activity?: string) =>
@@ -37,4 +38,23 @@ describe('crewDoing', () => {
   it('says one agent', () => expect(crewDoing(r('running', [inv('e1', 'engineer', 'running', 'x')]))).toBe('1 agent working'));
   it('says the orchestrator plans when no agent works', () => expect(crewDoing(r('running', [inv('o', 'orchestrator', 'running', 'x')]))).toBe('Orchestrator is planning'));
   it('is silent for finished runs', () => expect(crewDoing(r('completed', []))).toBeUndefined());
+});
+
+describe('LatestRuns', () => {
+  it('lists runs from every project with project name, title and status', async () => {
+    const mk = (id: string, title: string, projectName: string) => ({ id, title, projectName, projectPath: '/x', projectId: id, status: 'completed', merged: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '', invocations: [] });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify([mk('r1', 'Fix login', 'Alpha'), mk('r2', 'Add docs', 'Beta')]))));
+    render(<LatestRuns />);
+    await waitFor(() => expect(screen.getByText('Fix login')).toBeTruthy());
+    expect(screen.getByText('Alpha')).toBeTruthy();
+    expect(screen.getByText('Beta')).toBeTruthy();
+    expect(screen.getAllByRole('link').map((l) => l.getAttribute('aria-label'))).toEqual(['Open run: Fix login', 'Open run: Add docs']);
+    vi.unstubAllGlobals();
+  });
+  it('says so when there are none', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('[]')));
+    render(<LatestRuns />);
+    await waitFor(() => expect(screen.getByText(/No runs in any project/)).toBeTruthy());
+    vi.unstubAllGlobals();
+  });
 });

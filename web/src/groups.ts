@@ -14,3 +14,14 @@ export function byGroup<T extends { group?: string | null }>(items: T[]): [strin
   const rank = (g: string) => (g === NO_GROUP ? Infinity : GROUPS.includes(g) ? GROUPS.indexOf(g) : GROUPS.length);
   return [...map.entries()].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
 }
+
+/** Library layout: your own groups first (each with its agents), then the rest under their built-in group. User groups win. */
+export function layoutLibrary<T extends { name: string; group?: string | null }>(items: T[], groups: { id: string; name: string; agents: string[] }[]) {
+  const taken = new Set<string>();
+  const mine = groups.map((g) => {
+    const list = items.filter((i) => g.agents.includes(i.name));
+    list.forEach((i) => taken.add(i.name));
+    return { ...g, list };
+  });
+  return { mine, rest: byGroup(items.filter((i) => !taken.has(i.name))) };
+}
