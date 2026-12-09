@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Download, Plus, Sparkles, Trash2, X } from 'lucide-react';
-import { api, ApiError, useFetch } from '../api.ts';
+import { api, ApiError, navigate, useFetch } from '../api.ts';
 import type { SkillDetail, SkillDraft, SkillPreview, SkillSummary } from '../types.ts';
 import { ErrorNote, Markdown, Modal, Tabs, toast } from '../components.tsx';
 import { agentLabel } from '../icons.tsx';
@@ -407,7 +407,7 @@ export function SkillPicker({ value, onChange, skills, loaded, error, onRetry }:
         </>
       )}
       {value.length === 0 && noLibrary && (
-        <p className="hint">No skills yet. Skills are reusable instructions you write once. <a href="/library?tab=skills" target="_blank" rel="noreferrer">Create a skill</a></p>
+        <p className="hint">No skills yet. Skills are reusable instructions you write once. <button type="button" className="btn small linklike" onClick={() => navigate('/library?tab=skills')}>Create a skill</button></p>
       )}
       {value.length === 0 && !noLibrary && (
         <div className="skill-empty">
@@ -434,7 +434,7 @@ function SkillPickerModal({ value, skills, onClose, onDone }: { value: string[];
   return (
     <Modal title="Add skills" wide onClose={onClose} initialFocus={search}
       footer={<>
-        <a className="hint" href="/library?tab=skills" target="_blank" rel="noreferrer">Create a new skill</a>
+        <button type="button" className="btn small linklike" onClick={() => { onClose(); navigate('/library?tab=skills'); }}>Create a new skill</button>
         <span className="spacer" />
         <span className="muted">{staged.length} selected</span>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
@@ -448,7 +448,7 @@ function SkillPickerModal({ value, skills, onClose, onDone }: { value: string[];
           <p className="hint">No skills match "{q}". <button type="button" className="btn small" onClick={() => setQ('')}>Clear search</button></p>
         )}
         {shown.map((s) => (
-          <label key={s.name} className="switch-row skill-pick">
+          <label key={s.name} className={`switch-row skill-pick${staged.includes(s.name) ? ' on' : ''}`}>
             <input type="checkbox" checked={staged.includes(s.name)} onChange={() => toggle(s.name)} aria-describedby={`sk-${s.name}`} />
             <span><b className="mono">{s.name}</b><span id={`sk-${s.name}`} className="desc">{s.description}</span></span>
           </label>

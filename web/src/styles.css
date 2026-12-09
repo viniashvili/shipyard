@@ -31,6 +31,7 @@
   --sidebar: #080809;
   --card: #171718;
   --card-hover: #202022;
+  --dialog: #1f1f21;
   --field: rgba(200, 200, 205, 0.05);
   --line: rgba(200, 200, 205, 0.14);
   --line-2: rgba(200, 200, 205, 0.26);
@@ -523,7 +524,7 @@ details[open] > summary { margin-bottom: 8px; }
 .def-card.new { align-items: center; justify-content: center; flex-direction: row; gap: 8px; color: var(--text-2); border-style: dashed; }
 @media (prefers-reduced-motion: reduce) { .def-card { transition: none; } .def-card:hover { transform: none; } }
 /* Soft dialog: the edit/customize dialog, translucent and minimal. */
-.dialog.soft { background: color-mix(in srgb, var(--card) 96%, transparent); backdrop-filter: blur(18px) saturate(1.1); border-color: var(--line); border-radius: var(--radius); box-shadow: 0 24px 60px var(--shadow); }
+.dialog.soft { background: color-mix(in srgb, var(--dialog) 96%, transparent); backdrop-filter: blur(18px) saturate(1.1); border-color: var(--line); border-radius: var(--radius); box-shadow: 0 24px 60px var(--shadow); }
 .dialog.soft .dialog-head { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 15px; border-bottom-color: transparent; padding-bottom: 6px; }
 .dialog.soft .dialog-body { gap: 16px; }
 .dialog.soft .edit-how { border-bottom: none; padding-bottom: 0; }
@@ -532,13 +533,13 @@ details[open] > summary { margin-bottom: 8px; }
 :is(.dialog.soft, .create-form) .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
 .dialog.soft .gen-box.plain { border: none; padding: 0; }
 /* Fixed size: fields on top, the last section (prompt or YAML) fills the rest, Save/Cancel always at the bottom. */
-.dialog.soft { height: min(86vh, 820px); display: flex; flex-direction: column; }
+.dialog.soft { height: min(92vh, 960px); display: flex; flex-direction: column; }
 .dialog.soft .dialog-body { flex: 1; min-height: 0; max-height: none; overflow: auto; }
 .dialog.soft .dialog-body > form, .dialog.soft .dialog-body > .stack { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .dialog.soft .dialog-body > form > .group:last-of-type, .dialog.soft .dialog-body > .stack > .group:last-of-type { flex: 1; min-height: 0; }
 .dialog.soft .group:last-of-type > .field:last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.dialog.soft .group:last-of-type > .field:last-child textarea { flex: 1; min-height: 120px; resize: none; }
-.dialog.soft .form-foot { position: sticky; bottom: -16px; margin: 0 0 -16px; padding: 12px 0 16px; border-top: 1px solid var(--line); background: var(--card); z-index: 3; }
+.dialog.soft .group:last-of-type > .field:last-child textarea { flex: 1; min-height: 240px; resize: none; }
+.dialog.soft .form-foot { position: sticky; bottom: -16px; margin: 0 0 -16px; padding: 12px 0 16px; border-top: 1px solid var(--line); background: var(--dialog); z-index: 3; }
 .dialog.soft .seg button.active { background: var(--tint-hover); box-shadow: none; }
 .edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }
@@ -583,13 +584,13 @@ details > summary { cursor: pointer; }
 /* ---------------------------------------------------------------- overlays */
 .overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: grid; place-items: start center; padding: 12vh 16px 16px; overflow-y: auto; animation: fade 0.12s; }
 @keyframes fade { from { opacity: 0; } }
-.dialog { width: min(640px, 100%); background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 80%, transparent); overflow: hidden; animation: pop 0.14s ease-out; }
+.dialog { width: min(640px, 100%); background: var(--dialog); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 80%, transparent); overflow: hidden; animation: pop 0.14s ease-out; }
 .dialog.wide { width: min(920px, 100%); }
 @keyframes pop { from { transform: translateY(6px) scale(0.99); opacity: 0; } }
 .dialog-head { font-family: var(--display); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .dialog-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; max-height: 70vh; overflow: auto; }
 .dialog-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--sunken-3); }
-.composer { border: none; background: none; font-size: 15px; padding: 2px 0; min-height: 120px; resize: none; }
+.composer { border: none; background: none; font-size: 15px; padding: 2px 0; min-height: 240px; resize: none; }
 .composer:focus { box-shadow: none; }
 
 .palette-input { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -724,7 +725,7 @@ details > summary { cursor: pointer; }
   .tcard { background: color-mix(in srgb, var(--card) var(--glass-task), transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
   .tcard:hover { background: color-mix(in srgb, var(--card-hover) var(--glass-task), transparent); }
   .dialog {
-    background: color-mix(in srgb, var(--card) var(--glass-dialog), transparent);
+    background: color-mix(in srgb, var(--dialog) var(--glass-dialog), transparent);
     -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   }
   .overlay { -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
@@ -791,7 +792,7 @@ html.linux-app .topbar-logo { display: flex; align-items: center; flex: none; ma
 .group > legend { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); padding: 0 6px; }
 .field-error { color: var(--red-fg); font-size: 12px; }
 .field input[aria-invalid=true], .field textarea[aria-invalid=true], .field select[aria-invalid=true] { border-color: var(--red); }
-.field textarea.prompt { min-height: 320px; }
+.field textarea.prompt { min-height: 240px; }
 .form-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 0; margin-top: 4px; background: var(--card); border-top: 1px solid var(--line); z-index: 2; }
 .toasts { position: fixed; left: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 60; max-width: calc(100vw - 32px); }
 .toast { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 12px 32px -12px var(--shadow); padding: 8px 10px 8px 14px; font-size: 13px; }
@@ -869,6 +870,7 @@ html[data-theme='light'] {
   --sidebar: #eeeef1;
   --card: #ffffff;
   --card-hover: #f0f0f3;
+  --dialog: #ffffff;
   --field: rgba(20, 20, 25, 0.04);
   --line: rgba(20, 20, 25, 0.12);
   --line-2: rgba(20, 20, 25, 0.22);
@@ -1011,7 +1013,14 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .skill-rows li.gone, .skill-rows li.gone .desc { color: var(--warn, var(--text-2)); }
 .skill-rows .icon-btn { min-width: 28px; min-height: 28px; }
 .skill-empty { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px; border: 1px dashed var(--line-2); border-radius: var(--radius); color: var(--text-2); }
-.skill-pick { display: flex; gap: 10px; padding: 8px 0; }
-.skill-pick input { margin-top: 3px; }
+.chips.center { justify-content: center; }
+.btn.linklike { background: none; border-color: transparent; color: var(--text-2); text-decoration: underline; }
+.picker-body > input[aria-label='Search skills'] { width: 100%; box-sizing: border-box; flex: none; }
+.skill-pick { display: flex; gap: 10px; padding: 8px 10px; border-radius: var(--radius); }
+.skill-pick > input[type='checkbox'] { flex: none; width: 16px; height: 16px; min-width: 16px; margin: 2px 0 0; }
+.skill-pick > span { flex: 1; min-width: 0; display: block; }
+.skill-pick .desc { display: -webkit-box; }
+.skill-pick:hover { background: var(--tint-sm); }
+.skill-pick.on, .skill-pick.on:hover { background: var(--tint-hover); }
 .skill-pick .desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; color: var(--text-2); }
 .skills-meta { display: flex; align-items: center; gap: 4px; padding-top: 0; margin-top: 0; }
