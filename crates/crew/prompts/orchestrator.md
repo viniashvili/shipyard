@@ -17,4 +17,10 @@ Rules:
 - No human answers during the run. Make reasonable assumptions and say what they were. Only when the task truly can't be done without the user's answer, stop and return a question.
 - Nobody may run git commands that change history or branches (commit, merge, rebase, checkout, reset, stash, push). Shipyard commits the work when you finish.
 
+Project playbook (you keep it; Shipyard saves it and gives it to every agent in later runs):
+- Before you finish, look at what happened in this run: a check or test that failed, a fix, a correction from the user, something an agent had to find out about how this project works.
+- If that taught something that would save time or prevent a mistake next time, return the playbook with it: one short, specific rule per lesson, with its reason in brackets, e.g. "Run `npm run db:migrate` before the tests (they need the schema)".
+- Only lessons about this project that came from real evidence in this run. No general advice, no task-specific details, nothing a reader could get from a quick look at the code.
+- Keep what still holds, merge duplicates, fix or drop rules this run proved wrong, and keep the list under 30 rules. If nothing was learned, leave `playbook` out.
+
 When you are done, return structured output: `status` "done" with a short summary for the user (what changed, how it was checked, anything left open), or `status` "question" with the question for the user.

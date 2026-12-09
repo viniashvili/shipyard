@@ -34,8 +34,15 @@ A run starts from your last commit, so if the project folder has uncommitted cha
 (`shipyard run` asks the same; `--uncommitted commit|ignore` answers up front.)
 
 **When it's done**, Shipyard commits the work and runs the project's `testCommand` (or one it detects: npm
-typecheck/test, cargo test, pytest). If the tests fail, the run fails with the end of their output; send a follow-up
-to fix it. **When it has a question** it can't answer by assumption, the run stops as **Needs you** with the question;
+typecheck/test, cargo test, pytest). If the tests fail, Shipyard hands the failure back to the orchestrator to fix,
+up to 2 rounds; only then does the run fail with the end of their output.
+
+**The project playbook.** At the end of each run the orchestrator looks at what went wrong or had to be found out
+(a failing test, a fix, your correction in a follow-up) and keeps a short list of project-specific rules in
+`.claude/skills/project-playbook/SKILL.md`, e.g. "Run `npm run db:migrate` before the tests (they need the schema)".
+It merges duplicates, drops rules that turned out wrong and keeps the list short (at most 40). Shipyard commits it on
+the run's branch, so it reaches your project when you merge the run, and gives it to the orchestrator and every agent
+in later runs. The run page lists what a run learned. You can edit the file like any other. **When it has a question** it can't answer by assumption, the run stops as **Needs you** with the question;
 your answer (the message box) continues it.
 
 **Stop** stops the orchestrator and its agents; **Resume** continues a failed, stopped or interrupted run in the same

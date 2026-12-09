@@ -169,6 +169,9 @@ pub struct Run {
     /// The orchestrator's last report: what was done, or its question when the run needs you.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Rules this run added to the project playbook.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub learned: Vec<String>,
     #[serde(default)]
     pub invocations: Vec<Invocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -125,6 +125,8 @@ export interface Run {
   sessionId?: string;
   /** The orchestrator's last report, or its question when the run needs you. */
   summary?: string;
+  /** Rules this run added to the project playbook (`.claude/skills/project-playbook`). */
+  learned?: string[];
   /** The orchestrator's sessions and every agent call it made, in order. */
   invocations: Invocation[];
   error?: string;

@@ -142,6 +142,13 @@ function Timeline({ run, files, onOpen }: { run: Run; files: string[]; onOpen: (
         </div>
       )}
       {run.status === 'completed' && !run.merged && <Details run={run} />}
+      {!!run.learned?.length && (
+        <details className="ac-box">
+          <summary><Chev /> Learned for next runs <span className="muted">· {run.learned.length}</span></summary>
+          <ul className="learned">{run.learned.map((l) => <li key={l}>{l}</li>)}</ul>
+          <p className="hint">Saved in the project playbook on this run's branch; it reaches the project when you merge.</p>
+        </details>
+      )}
       {['failed', 'cancelled', 'interrupted'].includes(run.status) && (
         <div className="block bad">
           <div className="block-head"><StatusIcon status="failed" size={18} /><span className="title">{run.status === 'cancelled' ? 'Stopped' : 'Stopped with a problem'}</span></div>

@@ -29,6 +29,12 @@ use crate::types::*;
 
 pub const ORCHESTRATOR: &str = "orchestrator";
 const LEFTOVERS_DIR: &str = "leftovers";
+/// Lessons from earlier runs, kept by the orchestrator. A Claude Code skill, so interactive sessions can use it too.
+pub const PLAYBOOK: &str = ".claude/skills/project-playbook/SKILL.md";
+/// Most rules the playbook keeps; the orchestrator is asked to stay well under it.
+const PLAYBOOK_MAX_RULES: usize = 40;
+/// Times a failing test suite goes back to the orchestrator before the run fails.
+const FIX_ROUNDS: u32 = 2;
 /// Tools the orchestrator itself uses to look at the work. Its session's tool list also caps what its
 /// subagents may use, so every agent's tools are added to it.
 const ORCHESTRATOR_TOOLS: [&str; 5] = ["Agent", "Read", "Glob", "Grep", "Bash"];
@@ -185,6 +191,7 @@ impl Engine {
             model_override: model_override.filter(|m| !m.is_empty()),
             session_id: None,
             summary: None,
+            learned: vec![],
             invocations: vec![],
             error: None,
             merged: None,
@@ -446,44 +453,92 @@ impl Engine {
         link_dependencies(Path::new(&ctx.project.path), &ctx.worktree).await;
         let start = git::head_commit(&ctx.worktree).await?;
 
-        let res = self.orchestrate(&ctx).await?;
-        if let Some((_, msg)) = self.stop_reason.lock().get(run_id).cloned() {
-            bail!(msg);
-        }
-        if !res.ok {
-            bail!("the orchestrator stopped: {}", res.error.unwrap_or_default());
-        }
-        let out = res.structured.unwrap_or(Value::Null);
-        let question = out.get("status").and_then(Value::as_str) == Some("question");
-        let summary = out.get("summary").and_then(Value::as_str).map(String::from).filter(|s| !s.trim().is_empty()).unwrap_or(res.text);
-
         let title = ctx.run.lock().prompt.lines().next().unwrap_or_default().to_string();
-        git::commit_all(&ctx.worktree, &format!("[orch] {}", clip(&title, 60))).await?;
-        if git::head_commit(&ctx.worktree).await? != start {
-            // New work on a merged run is something new to merge.
+        self.update(&ctx.run, |r| r.learned.clear());
+        let mut fix: Option<String> = None;
+        for round in 0..=FIX_ROUNDS {
+            let res = self.orchestrate(&ctx, fix.take()).await?;
+            if let Some((_, msg)) = self.stop_reason.lock().get(run_id).cloned() {
+                bail!(msg);
+            }
+            if !res.ok {
+                bail!("the orchestrator stopped: {}", res.error.unwrap_or_default());
+            }
+            let out = res.structured.unwrap_or(Value::Null);
+            let question = out.get("status").and_then(Value::as_str) == Some("question");
+            let summary = out.get("summary").and_then(Value::as_str).map(String::from).filter(|s| !s.trim().is_empty()).unwrap_or(res.text);
+            if let Some(rules) = out.get("playbook").and_then(Value::as_array) {
+                let rules: Vec<String> = rules.iter().filter_map(Value::as_str).map(String::from).collect();
+                self.save_playbook(&ctx, rules)?;
+            }
+
+            git::commit_all(&ctx.worktree, &format!("[orch] {}", clip(&title, 60))).await?;
+            if git::head_commit(&ctx.worktree).await? != start {
+                // New work on a merged run is something new to merge.
+                self.update(&ctx.run, |r| {
+                    if r.merged == Some(true) {
+                        r.merged = Some(false);
+                    }
+                });
+            }
+            self.update(&ctx.run, |r| r.summary = Some(clip(&summary, 4000)));
+            if question {
+                self.update(&ctx.run, |r| r.status = RunStatus::AwaitingApproval);
+                self.info(run_id, "⏸ The orchestrator has a question for you. Answer it below to continue.");
+                return Ok(());
+            }
+            let Some((cmd, tail)) = self.run_tests(&ctx).await? else {
+                self.update(&ctx.run, |r| r.status = RunStatus::Completed);
+                self.info(run_id, format!("✔ Run completed. Review branch {branch} and merge when ready."));
+                return Ok(());
+            };
+            if round < FIX_ROUNDS {
+                self.info(run_id, format!("The test suite fails; sending it back to the orchestrator to fix (round {} of {FIX_ROUNDS}).", round + 1));
+                fix = Some(fix_prompt(&cmd, &tail));
+                continue;
+            }
+            let error = format!("The test suite (`{cmd}`) still fails after {FIX_ROUNDS} rounds of fixes. Send a follow-up to fix it, or resume after fixing it yourself. End of its output:\n{tail}");
             self.update(&ctx.run, |r| {
-                if r.merged == Some(true) {
-                    r.merged = Some(false);
-                }
+                r.status = RunStatus::Failed;
+                r.error = Some(error.clone());
             });
+            self.store.log(run_id, None, LogKind::Error, error);
         }
-        self.update(&ctx.run, |r| r.summary = Some(clip(&summary, 4000)));
-        if question {
-            self.update(&ctx.run, |r| r.status = RunStatus::AwaitingApproval);
-            self.info(run_id, "⏸ The orchestrator has a question for you. Answer it below to continue.");
+        Ok(())
+    }
+
+    /// Replace the playbook's rules with the orchestrator's list (capped) and note what was added.
+    fn save_playbook(&self, ctx: &Ctx, rules: Vec<String>) -> Result<()> {
+        let before = read_playbook(&ctx.worktree);
+        let mut after: Vec<String> = vec![];
+        for r in rules.iter().map(|r| r.trim().trim_start_matches("- ").trim()).filter(|r| !r.is_empty()) {
+            if !after.iter().any(|x| x == r) {
+                after.push(r.to_string());
+            }
+        }
+        after.truncate(PLAYBOOK_MAX_RULES);
+        if after == before {
             return Ok(());
         }
-        if !self.final_suite(&ctx).await? {
-            return Ok(());
-        }
-        self.update(&ctx.run, |r| r.status = RunStatus::Completed);
-        self.info(run_id, format!("✔ Run completed. Review branch {branch} and merge when ready."));
+        let file = ctx.worktree.join(PLAYBOOK);
+        fs::create_dir_all(file.parent().expect("has a parent"))?;
+        fs::write(&file, render_playbook(&after))?;
+        let added: Vec<String> = after.iter().filter(|r| !before.contains(r)).cloned().collect();
+        let removed = before.iter().filter(|r| !after.contains(r)).count();
+        self.update(&ctx.run, |r| {
+            for a in &added {
+                if !r.learned.contains(a) {
+                    r.learned.push(a.clone());
+                }
+            }
+        });
+        self.info(&ctx.run_id, format!("Updated the project playbook: {} new, {removed} removed, {} in all.", added.len(), after.len()));
         Ok(())
     }
 
     /// Start the run's orchestrator session, or continue it with the undelivered follow-ups (or "continue"
-    /// after a stop). Its subagent calls are recorded as invocations of their own.
-    async fn orchestrate(self: &Arc<Self>, ctx: &Ctx) -> Result<AgentResult> {
+    /// after a stop), or with `fix` (failing tests to fix). Its subagent calls are recorded as invocations of their own.
+    async fn orchestrate(self: &Arc<Self>, ctx: &Ctx, fix: Option<String>) -> Result<AgentResult> {
         let agents = load_project_agents(&ctx.project);
         let (model_override, session_id, artifacts, pending) = {
             let r = ctx.run.lock();
@@ -498,9 +553,10 @@ impl Engine {
 
         let base_commit = ctx.run.lock().base_commit.clone();
         let earlier_work = git::head_commit(&ctx.worktree).await? != base_commit;
-        let (session, prompt, label) = match &session_id {
-            Some(id) => (Session::Resume(id.clone()), resume_prompt(&pending), resume_label(&pending)),
-            None => (Session::New(new_session_id()), first_prompt(&ctx.run.lock(), earlier_work), "Task".to_string()),
+        let (session, prompt, label) = match (&session_id, fix) {
+            (Some(id), Some(fix)) => (Session::Resume(id.clone()), fix, "Fix failing tests".to_string()),
+            (Some(id), None) => (Session::Resume(id.clone()), resume_prompt(&pending), resume_label(&pending)),
+            (None, _) => (Session::New(new_session_id()), first_prompt(&ctx.run.lock(), earlier_work), "Task".to_string()),
         };
         let res = self.run_orchestrator(ctx, &model, &tools, &agents_file, &models, &artifacts, session, prompt, label).await?;
         // A session Claude Code no longer has (cleaned up, or from another machine) starts over with the whole story.
@@ -661,10 +717,10 @@ impl Engine {
         }
     }
 
-    /// The project's test command, once, on the finished work. A failure fails the run with the end of
-    /// the output. Returns whether the run may complete.
-    async fn final_suite(&self, ctx: &Ctx) -> Result<bool> {
-        let Some(cmd) = ctx.config.test_command.as_deref().map(str::trim).filter(|c| !c.is_empty()) else { return Ok(true) };
+    /// The project's test command, once, on the finished work. `None` when it passes (or there is none),
+    /// else the command and the end of its output.
+    async fn run_tests(&self, ctx: &Ctx) -> Result<Option<(String, String)>> {
+        let Some(cmd) = ctx.config.test_command.as_deref().map(str::trim).filter(|c| !c.is_empty()) else { return Ok(None) };
         self.info(&ctx.run_id, format!("Running the test suite (`{cmd}`) on the finished work…"));
         let env = vec![("CARGO_TARGET_DIR".to_string(), shared_cargo_target(&ctx.project.id).display().to_string())];
         let log = self.store.dir(&ctx.run_id)?.join("logs").join(format!("final-suite-{}.log", chrono::Utc::now().format("%Y%m%d%H%M%S")));
@@ -673,15 +729,10 @@ impl Engine {
         };
         if suite.ok {
             self.info(&ctx.run_id, format!("✔ Test suite passed in {}s.", suite.secs));
-            return Ok(true);
+            return Ok(None);
         }
-        let error = format!("The test suite (`{cmd}`) fails on the finished work. Send a follow-up to fix it, or resume after fixing it yourself. End of its output:\n{}", suite.tail);
-        self.update(&ctx.run, |r| {
-            r.status = RunStatus::Failed;
-            r.error = Some(error.clone());
-        });
-        self.store.log(&ctx.run_id, None, LogKind::Error, error);
-        Ok(false)
+        self.store.log(&ctx.run_id, None, LogKind::Error, format!("The test suite (`{cmd}`) fails. End of its output:\n{}", suite.tail));
+        Ok(Some((cmd.to_string(), suite.tail)))
     }
 
     /// An agent stopped mid-step leaves uncommitted edits in the worktree; the next commit would pick
@@ -721,6 +772,10 @@ impl Engine {
         if let Some(notes) = ctx.config.context.as_ref().map(|c| c.trim()).filter(|c| !c.is_empty()) {
             lines.push(format!("\n# Project notes\n{notes}"));
         }
+        let playbook = read_playbook(&ctx.worktree);
+        if !playbook.is_empty() {
+            lines.push(format!("\n# Project playbook (lessons from earlier runs; follow them)\n{}", bullets(&playbook)));
+        }
         lines.join("\n")
     }
 
@@ -741,6 +796,12 @@ impl Engine {
         if let Some(c) = ctx.config.context.as_ref().map(|c| c.trim()).filter(|c| !c.is_empty()) {
             parts.push(format!("# Project notes\n{c}"));
         }
+        let playbook = read_playbook(&ctx.worktree);
+        parts.push(if playbook.is_empty() {
+            "# Project playbook\nEmpty so far.".into()
+        } else {
+            format!("# Project playbook (its current rules; every agent gets them too)\n{}", bullets(&playbook))
+        });
         parts.join("\n\n")
     }
 
@@ -863,11 +924,40 @@ fn outcome_schema() -> Value {
         "type": "object",
         "properties": {
             "status": { "type": "string", "enum": ["done", "question"] },
-            "summary": { "type": "string", "description": "For done: what changed, how it was checked, anything left open. For question: the question for the user." }
+            "summary": { "type": "string", "description": "For done: what changed, how it was checked, anything left open. For question: the question for the user." },
+            "playbook": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Only when the playbook should change: its complete new list of rules (existing ones kept, merged or dropped, plus new ones). Omit to leave it as it is."
+            }
         },
         "required": ["status", "summary"],
         "additionalProperties": false
     })
+}
+
+fn bullets(items: &[String]) -> String {
+    items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")
+}
+
+/// The playbook's rules: its `- ` lines.
+fn read_playbook(worktree: &Path) -> Vec<String> {
+    let text = fs::read_to_string(worktree.join(PLAYBOOK)).unwrap_or_default();
+    let (_, body) = crate::frontmatter::parse(&text);
+    body.lines().filter_map(|l| l.trim().strip_prefix("- ")).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+fn render_playbook(rules: &[String]) -> String {
+    format!(
+        "---\nname: project-playbook\ndescription: Lessons learned in this project from earlier work: commands, conventions and pitfalls. Read before changing this project.\n---\n# Project playbook\n\nKept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.\n\n{}\n",
+        bullets(rules)
+    )
+}
+
+fn fix_prompt(cmd: &str, tail: &str) -> String {
+    format!(
+        "Shipyard ran the project's test suite (`{cmd}`) on your finished work, and it fails. Have your agents fix it, check it passes, then finish as before (update the playbook if this taught you something). End of its output:\n```\n{tail}\n```"
+    )
 }
 
 /// The opening message of a new session: the task, and every follow-up so far when the session is a restart.
@@ -1043,6 +1133,28 @@ mod tests {
             agent_list(&agents),
             "## Engineering\n- engineer: engineer role\n- frontend: frontend role\n\n## Quality\n- tester: tester role\n\n## C-level\n- cto: cto role\n\n## Other\n- helper: helper role"
         );
+    }
+
+    #[test]
+    fn playbook_round_trips_and_ignores_other_lines() {
+        let d = std::env::temp_dir().join(format!("shipyard-playbook-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        assert!(read_playbook(&d).is_empty());
+        let file = d.join(PLAYBOOK);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let rules = vec!["Run `npm run db:migrate` before tests (they need the schema).".to_string(), "Dates go through formatDate.".to_string()];
+        fs::write(&file, render_playbook(&rules)).unwrap();
+        assert_eq!(read_playbook(&d), rules);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("---\nname: project-playbook\n"), "{text}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn outcome_schema_allows_an_optional_playbook() {
+        let s = outcome_schema();
+        assert_eq!(s["required"], json!(["status", "summary"]));
+        assert_eq!(s["properties"]["playbook"]["type"], "array");
     }
 
     #[test]

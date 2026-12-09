@@ -432,6 +432,7 @@ details[open] > summary { margin-bottom: 8px; }
 .ac-box { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; }
 .simple-details { align-self: flex-start; }
 .split.lib > .card { background: color-mix(in srgb, var(--card) 55%, transparent); border-color: var(--line); backdrop-filter: blur(12px); }
+.learned { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .def-group { display: flex; flex-direction: column; gap: 10px; }
 .def-group + .def-group { margin-top: 10px; }
 .def-group-title { display: flex; align-items: center; gap: 8px; font-family: var(--display); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); }
