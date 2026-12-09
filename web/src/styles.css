@@ -535,7 +535,7 @@ details > summary { cursor: pointer; }
 .markdown hr { border: none; border-top: 1px solid var(--line); }
 
 /* ---------------------------------------------------------------- overlays */
-.overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: grid; place-items: start center; padding: 12vh 16px 16px; animation: fade 0.12s; }
+.overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: grid; place-items: start center; padding: 12vh 16px 16px; overflow-y: auto; animation: fade 0.12s; }
 @keyframes fade { from { opacity: 0; } }
 .dialog { width: min(640px, 100%); background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 80%, transparent); overflow: hidden; animation: pop 0.14s ease-out; }
 .dialog.wide { width: min(920px, 100%); }

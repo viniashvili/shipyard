@@ -1,4 +1,5 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type MouseEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { marked } from 'marked';
 import { Check, ChevronRight, X } from 'lucide-react';
 import { UiContext } from './ui.tsx';
@@ -201,7 +202,8 @@ export function Modal({ title, onClose, children, footer, wide, initialFocus, fo
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  return (
+  // Rendered at the app's root: inside a card with a blur or transform, a fixed overlay would be trapped and clipped.
+  return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`dialog ${wide ? 'wide' : ''} ${className ?? ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>
         <div className="dialog-head">
@@ -212,7 +214,8 @@ export function Modal({ title, onClose, children, footer, wide, initialFocus, fo
         <div className="dialog-body">{children}</div>
         {footer && <div className="dialog-foot">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.querySelector('.window') ?? document.body,
   );
 }
 
