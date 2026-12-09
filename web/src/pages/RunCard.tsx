@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { api, navigate, useLastActions, type Run } from '../api.ts';
-import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
+import { AgentIcon, StatusBadge, StatusIcon, agentLabel } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { firstLine } from '../util.ts';
 
-const BADGE = { blue: 'run', red: 'bad', amber: 'warn', green: 'ok', violet: 'accent', muted: 'muted' } as const;
 const shorten = (text: string) => text.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1');
 
 /** Live card for a run, shown inside a chat. Clicking it opens the run page. */
@@ -30,7 +29,6 @@ export function RunCard({ runId }: { runId: string }) {
       : <div className="block"><div className="block-head"><LoaderCircle size={15} className="spin c-blue" /><span className="title">Starting…</span></div></div>;
   }
 
-  const state = runState(run);
   const running = run.invocations.filter((i) => i.status === 'running');
   const open = () => navigate(`/runs/${run.id}`);
 
@@ -47,7 +45,7 @@ export function RunCard({ runId }: { runId: string }) {
         <StatusIcon status={run.merged ? 'done' : run.status} size={16} />
         <span className="title run-card-title">{firstLine(run.prompt)}</span>
         <span className="aside">
-          <span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span>
+          <StatusBadge run={run} />
         </span>
       </div>
       <div className="block-body stack">

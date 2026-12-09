@@ -8,10 +8,10 @@ import { NewChatButton, Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
 
 const COLUMNS = [
-  { id: 'working', label: 'Working', color: 'var(--run)' },
-  { id: 'needs', label: 'Needs you', color: 'var(--red)' },
-  { id: 'ready', label: 'Ready to merge', color: 'var(--green)' },
-  { id: 'done', label: 'Merged', color: 'var(--violet)' },
+  { id: 'working', label: 'Working', color: 'var(--st-run)' },
+  { id: 'needs', label: 'Needs you', color: 'var(--st-bad)' },
+  { id: 'ready', label: 'Ready to merge', color: 'var(--st-ok)' },
+  { id: 'done', label: 'Merged', color: 'var(--st-done)' },
 ] as const;
 
 export function BoardPage() {

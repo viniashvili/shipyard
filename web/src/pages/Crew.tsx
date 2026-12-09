@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, Orbit } from 'lucide-react';
 import { navigate, useFetch, usePath, type LatestRun, type Run } from '../api.ts';
 import { Link, duration } from '../components.tsx';
-import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
+import { AgentIcon, StatusBadge, StatusIcon, agentLabel, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
@@ -11,7 +11,6 @@ type Inv = Run['invocations'][number];
 type State = 'working' | 'done' | 'failed' | 'stopped';
 interface Node { name: string; state: State; calls: number; label?: string; activity?: string }
 
-const BADGE = { blue: 'run', red: 'bad', amber: 'warn', green: 'ok', violet: 'accent', muted: 'muted' } as const;
 const shorten = (s: string) => s.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1');
 const isLive = (r: Run) => r.status === 'running' || r.status === 'queued';
 
@@ -100,7 +99,6 @@ export function LatestRuns({ limit = 10 }: { limit?: number }) {
         : (
           <div className="crew-list">
             {data.map((r) => {
-              const state = runState(r);
               const open = () => navigate(`/runs/${r.id}`);
               return (
                 <div key={r.id} className="block run-card" role="link" tabIndex={0} aria-label={`Open run: ${r.title}`}
@@ -108,7 +106,7 @@ export function LatestRuns({ limit = 10 }: { limit?: number }) {
                   <div className="block-head">
                     <StatusIcon status={r.merged ? 'done' : r.status} size={16} />
                     <span className="title run-card-title">{r.title}</span>
-                    <span className="aside"><span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span></span>
+                    <span className="aside"><StatusBadge run={r} /></span>
                   </div>
                   <div className="block-body"><div className="meta-line"><b>{r.projectName}</b><span>{new Date(r.createdAt).toLocaleString()}</span></div></div>
                 </div>
@@ -142,7 +140,6 @@ function Meta({ run }: { run: Run }) {
 
 /** Metadata only: title, project, status, time, calls, what is happening now. */
 function CrewCard({ run }: { run: Run }) {
-  const { state } = useMeta(run);
   const open = () => navigate(`/crew?run=${run.id}`);
   return (
     <div
@@ -156,7 +153,7 @@ function CrewCard({ run }: { run: Run }) {
       <div className="block-head">
         <StatusIcon status={run.merged ? 'done' : run.status} size={16} />
         <span className="title run-card-title">{firstLine(run.prompt)}</span>
-        <span className="aside"><span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span></span>
+        <span className="aside"><StatusBadge run={run} /></span>
       </div>
       <div className="block-body"><Meta run={run} /></div>
     </div>
@@ -165,7 +162,6 @@ function CrewCard({ run }: { run: Run }) {
 
 /** One run's full schema: the orchestrator in the middle, the agents it called around it. */
 function CrewDetail({ run }: { run: Run }) {
-  const { state } = useMeta(run);
   const nodes = crewNodes(run);
   return (
     <section className="crew-detail" aria-label={firstLine(run.prompt)}>
@@ -173,7 +169,7 @@ function CrewDetail({ run }: { run: Run }) {
       <div className="crew-detail-head">
         <StatusIcon status={run.merged ? 'done' : run.status} size={16} />
         <h2 className="crew-title">{firstLine(run.prompt)}</h2>
-        <span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span>
+        <StatusBadge run={run} />
         <Link to={`/runs/${run.id}`} className="btn small ghost">Open run <ArrowUpRight size={13} /></Link>
       </div>
       <Meta run={run} />
