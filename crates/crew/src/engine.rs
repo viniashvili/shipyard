@@ -35,6 +35,8 @@ pub const PLAYBOOK: &str = ".claude/skills/project-playbook/SKILL.md";
 const PLAYBOOK_MAX_RULES: usize = 40;
 /// Times a failing test suite goes back to the orchestrator before the run fails.
 const FIX_ROUNDS: u32 = 2;
+/// Longest report kept for a run or an agent call: enough for any real report, while bounding the run file.
+const REPORT_MAX: usize = 20_000;
 /// Tools the orchestrator itself uses to look at the work. Its session's tool list also caps what its
 /// subagents may use, so every agent's tools are added to it.
 const ORCHESTRATOR_TOOLS: [&str; 5] = ["Agent", "Read", "Glob", "Grep", "Bash"];
@@ -489,7 +491,7 @@ impl Engine {
                     }
                 });
             }
-            self.update(&ctx.run, |r| r.summary = Some(clip(&summary, 4000)));
+            self.update(&ctx.run, |r| r.summary = Some(clip(&summary, REPORT_MAX)));
             if question {
                 self.update(&ctx.run, |r| r.status = RunStatus::AwaitingApproval);
                 self.info(run_id, "⏸ The orchestrator has a question for you. Answer it below to continue.");
@@ -686,7 +688,7 @@ impl Engine {
                 // A subagent still running when its orchestrator stops was stopped with it.
                 inv.status = if me { status } else { InvocationStatus::Cancelled };
                 if me {
-                    inv.summary = Some(clip(&summary, 2000));
+                    inv.summary = Some(clip(&summary, REPORT_MAX));
                     inv.error = res.error.clone();
                 }
             }
@@ -728,7 +730,7 @@ impl Engine {
                         inv.status = if ok { InvocationStatus::Done } else { InvocationStatus::Failed };
                         inv.ended_at = Some(now());
                         inv.activity = None;
-                        inv.summary = Some(clip(&summary, 2000));
+                        inv.summary = Some(clip(&summary, REPORT_MAX));
                     }
                 });
                 let (kind, text) = if ok { (LogKind::Result, format!("{agent} finished")) } else { (LogKind::Error, format!("{agent} failed: {}", clip(&summary, 300))) };
@@ -784,7 +786,8 @@ impl Engine {
             format!("- Your working directory is a git worktree of the project: {}", ctx.worktree.display()),
             format!("- Shared artifacts directory (specs, plans, reports for the other agents): {}", artifacts.display()),
             "- Do not run git commands that change history or branches (commit, merge, rebase, checkout, reset, stash, push). Shipyard commits the work.".into(),
-            "- End with a short report for the orchestrator: what you did, how you checked it, and anything left open.".into(),
+            "- Be quick: read only what the task needs, and write only what someone will use. A document is as short as it can be (decisions and facts, no essays, no restating the brief); nobody reads the long version.".into(),
+            "- End with a short report for the orchestrator, a few lines: what you did, how you checked it, and anything left open. It reads your files when it needs the details.".into(),
         ];
         if let Some(cmd) = ctx.config.test_command.as_ref().filter(|c| !c.trim().is_empty()) {
             lines.push(format!("- Test command for this project: `{cmd}`"));
@@ -805,7 +808,7 @@ impl Engine {
         parts.push(if agents.is_empty() {
             "# Your agents\nYou have no agents of your own yet: use general-purpose.".into()
         } else {
-            format!("# Your agents, by group\n{}\n\nLeadership and C-level agents advise: ask them when a task needs a decision on approach, scope, cost or direction, and give their answer to the agents doing the work.", agent_list(&agents))
+            format!("# Your agents, by group\n{}\n\nLeadership and C-level agents advise: ask them, once and all together, when a task needs a decision on approach, scope, cost or direction, and give their answers to the agents doing the work.", agent_list(&agents))
         });
         let mut notes = vec![format!("- The project's worktree (your working directory): {}", ctx.worktree.display())];
         match ctx.config.test_command.as_deref().map(str::trim).filter(|c| !c.is_empty()) {

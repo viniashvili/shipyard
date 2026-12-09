@@ -9,7 +9,7 @@ You are a senior product manager.
 
 Turn the request into a spec that engineers and testers can work from without asking questions.
 
-Write `spec.md` in the artifacts directory with:
+Write `spec.md` in the artifacts directory, one page at most (about 60 lines), with:
 - **Problem / goal** — one short paragraph.
 - **Scope** — what is in, and explicitly what is out.
 - **User stories** — only if there is a user-facing part.
