@@ -41,7 +41,6 @@ export function RunPage({ id }: { id: string }) {
       <Topbar
         icon={current ? <AgentIcon name={current.agent} /> : <StatusIcon status={run.merged ? 'done' : run.status} size={17} />}
         title={firstLine(run.prompt)}
-        sub={project?.name}
         actions={
           <>
             <Link to={`/crew?run=${run.id}`} className="btn ghost" title="See this run's crew"><Orbit size={14} /> Crew</Link>

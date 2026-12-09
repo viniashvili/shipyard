@@ -27,7 +27,7 @@ The orchestrator only coordinates; its agents do the work. Its tool list is the 
 not by permissions. Agents can run in parallel; they share the run's one worktree, and the orchestrator is told never to
 let two of them edit the same files at once.
 
-Everything happens on branch `orch/<run-id>/main`. Your working copy is never touched until
+Everything happens on branch `shipyard/<run-id>/main`. Your working copy is never touched until
 you press **Accept & merge** (refused if you have uncommitted changes or are on another branch).
 A run starts from your last commit, so if the project folder has uncommitted changes Shipyard asks first:
 **commit them** so the run includes them, or **start without them**.

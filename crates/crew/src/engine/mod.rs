@@ -201,7 +201,7 @@ impl Engine {
         let dir = project_runs_dir(&project.path).join(&id);
         let artifacts = dir.join("artifacts");
         tokio::fs::create_dir_all(&artifacts).await?;
-        let branch = format!("orch/{id}/main");
+        let branch = format!("shipyard/{id}/main");
         let worktree = worktrees_root().join(&project.id).join(&id).join("main");
         let base_commit = git::head_commit(repo).await?;
         let base_dirty = git::is_dirty(repo).await?;

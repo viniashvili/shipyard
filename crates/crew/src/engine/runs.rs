@@ -167,7 +167,7 @@ impl Engine {
             }
             self.take_guides_out(&ctx).await;
 
-            git::commit_all(&ctx.worktree, &format!("[orch] {}", clip(&title, 60))).await?;
+            git::commit_all(&ctx.worktree, &format!("[shipyard] {}", clip(&title, 60))).await?;
             if git::head_commit(&ctx.worktree).await? != start {
                 // New work on a merged run is something new to merge.
                 self.update(&ctx.run, |r| {

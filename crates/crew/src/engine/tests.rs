@@ -33,7 +33,7 @@ fn agent(name: &str, tools: &[&str]) -> AgentDef {
 fn run() -> Run {
     serde_json::from_value(json!({
         "id": "r1", "projectId": "p", "prompt": "Add a button", "status": "completed", "createdAt": "", "updatedAt": "",
-        "baseBranch": "main", "baseCommit": "abc", "branch": "orch/r1/main", "worktree": "/w", "artifactsDir": "/a"
+        "baseBranch": "main", "baseCommit": "abc", "branch": "shipyard/r1/main", "worktree": "/w", "artifactsDir": "/a"
     }))
     .unwrap()
 }

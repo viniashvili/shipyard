@@ -22,7 +22,7 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 - Agents are called with `run_in_background: false` (background calls + structured output made it end its turn and kill
   them). Several Agent calls in one message run in parallel. Safety net: if a session ends with agents still running,
   the engine resumes it once with "finish the stopped work".
-- After the session: Shipyard applies the lessons (if returned), commits everything (`[orch] <title>`), runs the
+- After the session: Shipyard applies the lessons (if returned), commits everything (`[shipyard] <title>`), runs the
   project's `testCommand` (or a detected one). Failing tests go back to the orchestrator, up to 2 rounds
   (`FIX_ROUNDS`), then the run fails. `question` → status `awaiting_approval` ("Needs you"); the user's reply is a follow-up.
 - **Follow-ups** resume the same session (`--resume <sessionId>`); if the session is gone, a new one starts with the
