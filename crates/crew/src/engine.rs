@@ -91,6 +91,8 @@ struct Ctx {
     settings: Settings,
     worktree: PathBuf,
     token: CancellationToken,
+    /// Labels of agent calls still working when the last orchestrator session ended (and so were stopped).
+    cut: Mutex<Vec<String>>,
 }
 
 pub struct Engine {
@@ -448,7 +450,7 @@ impl Engine {
             git::add_worktree(Path::new(&project.path), &worktree, &branch, &branch).await?;
             self.info(run_id, "Recreated this run's project copy from its branch.");
         }
-        let ctx = Ctx { run_id: run_id.to_string(), run, project, config, settings: settings::current(), worktree, token };
+        let ctx = Ctx { run_id: run_id.to_string(), run, project, config, settings: settings::current(), worktree, token, cut: Mutex::default() };
         self.set_aside_leftovers(&ctx).await?;
         link_dependencies(Path::new(&ctx.project.path), &ctx.worktree).await;
         let start = git::head_commit(&ctx.worktree).await?;
@@ -457,7 +459,13 @@ impl Engine {
         self.update(&ctx.run, |r| r.learned.clear());
         let mut fix: Option<String> = None;
         for round in 0..=FIX_ROUNDS {
-            let res = self.orchestrate(&ctx, fix.take()).await?;
+            let mut res = self.orchestrate(&ctx, fix.take()).await?;
+            // It ended its turn while agents were still working, which stopped them: send it back once to finish.
+            let cut = std::mem::take(&mut *ctx.cut.lock());
+            if res.ok && !cut.is_empty() && !self.stop_reason.lock().contains_key(run_id) {
+                self.info(run_id, format!("The orchestrator finished while {} still worked; sending it back to finish.", cut.join(", ")));
+                res = self.orchestrate(&ctx, Some(cut_prompt(&cut))).await?;
+            }
             if let Some((_, msg)) = self.stop_reason.lock().get(run_id).cloned() {
                 bail!(msg);
             }
@@ -554,7 +562,10 @@ impl Engine {
         let base_commit = ctx.run.lock().base_commit.clone();
         let earlier_work = git::head_commit(&ctx.worktree).await? != base_commit;
         let (session, prompt, label) = match (&session_id, fix) {
-            (Some(id), Some(fix)) => (Session::Resume(id.clone()), fix, "Fix failing tests".to_string()),
+            (Some(id), Some(fix)) => {
+                let label = if fix.starts_with("Shipyard ran") { "Fix failing tests" } else { "Finish the stopped work" };
+                (Session::Resume(id.clone()), fix, label.to_string())
+            }
             (Some(id), None) => (Session::Resume(id.clone()), resume_prompt(&pending), resume_label(&pending)),
             (None, _) => (Session::New(new_session_id()), first_prompt(&ctx.run.lock(), earlier_work), "Task".to_string()),
         };
@@ -661,10 +672,12 @@ impl Engine {
             InvocationStatus::Failed
         };
         let summary = res.structured.as_ref().and_then(|v| v.get("summary")).and_then(Value::as_str).map(String::from).unwrap_or_else(|| res.text.clone());
+        let cut = &ctx.cut;
         self.update(&ctx.run, |r| {
             if let Some(id) = &res.session_id {
                 r.session_id = Some(id.clone());
             }
+            *cut.lock() = r.invocations.iter().filter(|i| i.status == InvocationStatus::Running && i.id != inv_id).map(|i| format!("{} ({})", i.agent, i.label)).collect();
             for inv in r.invocations.iter_mut().filter(|i| i.status == InvocationStatus::Running) {
                 let me = inv.id == inv_id;
                 inv.pid = None;
@@ -687,6 +700,9 @@ impl Engine {
     fn on_subagent(&self, run: &SharedRun, run_id: &str, models: &HashMap<String, String>, ids: &Mutex<CallIds>, ev: SubagentEvent) {
         match ev {
             SubagentEvent::Started { id, agent, label } => {
+                if ids.lock().contains_key(&id) {
+                    return;
+                }
                 let model = models.get(&agent).cloned().unwrap_or_else(|| "inherit".into());
                 let inv_id = self.update(run, |r| {
                     let inv_id = format!("{}-{}", slug(&agent), r.invocations.len() + 1);
@@ -964,6 +980,13 @@ fn render_playbook(rules: &[String]) -> String {
     format!(
         "---\nname: project-playbook\ndescription: Lessons learned in this project from earlier work: commands, conventions and pitfalls. Read before changing this project.\n---\n# Project playbook\n\nKept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.\n\n{}\n",
         bullets(rules)
+    )
+}
+
+fn cut_prompt(cut: &[String]) -> String {
+    format!(
+        "You ended your turn while these agents were still working, so they were stopped before finishing: {}. Call them again with `run_in_background: false` (pass on what they need), wait for their reports, and finish the task as before.",
+        cut.join(", ")
     )
 }
 
