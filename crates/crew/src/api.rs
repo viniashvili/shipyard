@@ -162,11 +162,25 @@ pub fn router(state: AppState) -> Router {
     let dist = web_dist();
     let app = Router::new().nest("/api", api).route("/ws", get(ws)).route("/mcp", post(crate::mcp::handler));
     let app = if dist.join("index.html").exists() {
-        app.fallback_service(ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))))
+        // A missing hashed asset is a 404, never the page: a WebView holding an old page must not get HTML for its script.
+        let assets = ServeDir::new(dist.join("assets"));
+        app.nest_service("/assets", assets)
+            .fallback_service(ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))))
+            .layer(axum::middleware::map_response(no_cache_html))
     } else {
         app.fallback(|| async { "UI not built. Run `npm run build`, or `npm run dev:web` for development." })
     };
     app.with_state(state)
+}
+
+/// The page must be revalidated on every load: it names the current build's hashed assets, and a cached copy from an
+/// earlier build points at files that no longer exist (the desktop WebView then shows an empty window).
+async fn no_cache_html(mut res: Response) -> Response {
+    let html = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
+    if html {
+        res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-cache"));
+    }
+    res
 }
 
 // ---------------------------------------------------------------- projects
