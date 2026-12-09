@@ -83,13 +83,18 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 
 - **Finish every change with:** check no runs are working (`curl -s http://127.0.0.1:4317/api/runs`, status
   running/queued — reinstalling restarts the app and interrupts them), `sh scripts/install-app.sh`, commit (end message with
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin simplify`. Don't ask first.
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin main`. Don't ask first. Work is on `main` (`simplify` was merged and deleted).
 - **Tests:** `cargo fmt --check`, `cargo clippy -p crew -p shipyard-cli -p shipyard-ui --all-targets -- -D warnings`,
   `cargo test -p crew -p shipyard-ui`.
 - **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve` (API only), register with
   `POST /api/projects {"path":…}`, start runs with `"modelOverride":"haiku","uncommitted":"ignore"`. Don't use port 4317.
-- **Screenshots:** headless Chrome `--screenshot` against the scratch port. The user's window manager keeps the app on
-  another space, so `screencapture` of the app window doesn't work.
+- **Seeing the app:** run `ORCH_HOME=<scratch> PORT=44xx ./target/release/shipyard-app`, find its window id with a
+  CoreGraphics `CGWindowListCopyWindowInfo` script (largest window of the pid; give it ~7 s to appear), then
+  `screencapture -x -o -l <id>`. Drive it with System Events keystrokes (⌘K, typing, Enter) and CGEvent clicks in
+  window points (screen = window origin + pixel/2). Window resizing via System Events doesn't work on GPUI windows.
+- **GPUI gotchas fixed once:** `gpui_platform` needs the `font-kit` feature or macOS draws no text; the app takes PATH
+  from the login shell at startup or runs can't find `claude`; it serves on 4317 when free (else a random port).
+- README screenshots come from made-up demo projects (acme-store, billing-api, field-notes), never the user's data.
 - The web UI and Tauri shell are gone (the React app is in git history before the GPUI migration); the server is API-only.
 
 ## About the user
@@ -102,8 +107,10 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 ## Open items
 
 1. **Prove it on real work:** 5–10 real tasks with Sonnet on real projects (small, normal, big); watch time, whether
-   it delegates, whether lessons are sensible. Then merge `simplify` into `main` (the user's call).
-2. **More parallel builders:** give each parallel builder its own git worktree and merge back with conflict handling.
+   it delegates, whether lessons are sensible.
+2. **Native UI polish:** the GPUI app is new; expect small bugs (seen so far: icons, Enter in fields, Crew centring,
+   board width; all fixed). Check each page in the real window after UI changes.
+3. **More parallel builders:** give each parallel builder its own git worktree and merge back with conflict handling.
    Today all a run's agents share one worktree.
-3. Possible: read-only tools for advisers; require a Quality agent to have checked the work; with many groups, show
+4. Possible: read-only tools for advisers; require a Quality agent to have checked the work; with many groups, show
    the orchestrator only counts of each agent's lessons.
