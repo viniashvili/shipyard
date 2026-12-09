@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowUp, ChevronRight, FileText, Orbit, Play, Rocket, Square, Trash2 } from 'lucide-react';
 import { ApiError, api, navigate, useFetch, useLive, type Run } from '../api.ts';
 import { Chev, Action, ErrorNote, Link, Markdown, Modal, duration } from '../components.tsx';
-import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
+import { AgentIcon, StatusBadge, StatusIcon, agentLabel } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { firstLine, unfence } from '../util.ts';
@@ -33,7 +33,6 @@ export function RunPage({ id }: { id: string }) {
   if (!run) return <><Topbar title="Run" /><div className="page muted">Loading…</div></>;
 
   const project = ui.projects.find((p) => p.id === run.projectId);
-  const state = runState(run);
   const current = [...run.invocations].reverse().find((i) => i.status === 'running' && i.agent !== 'orchestrator');
   const act = (route: string) => () => api('POST', `/runs/${id}/${route}`);
 
@@ -45,13 +44,7 @@ export function RunPage({ id }: { id: string }) {
         sub={project?.name}
         actions={
           <>
-            <span className={`badge tone-${{ blue: 'run', red: 'bad', amber: 'warn', green: 'ok', violet: 'accent', muted: 'muted' }[state.tone]}`}>
-              {state.label}
-            </span>
             <Link to={`/crew?run=${run.id}`} className="btn ghost" title="See this run's crew"><Orbit size={14} /> Crew</Link>
-            {['running', 'queued'].includes(run.status) && (
-              <Action kind="ghost" confirm="Stop all agents in this run?" destructive onRun={act('cancel')}><Square size={14} /> Stop</Action>
-            )}
             {['failed', 'interrupted', 'cancelled'].includes(run.status) && (
               <Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>
             )}
@@ -68,7 +61,7 @@ export function RunPage({ id }: { id: string }) {
         }
       />
       <div className="scroll">
-        <Timeline key={run.id} run={run} files={artifacts.data?.map((a) => a.name) ?? []} onOpen={setOpen} />
+        <Timeline key={run.id} run={run} project={project?.name} files={artifacts.data?.map((a) => a.name) ?? []} onOpen={setOpen} />
       </div>
       {open && <ArtifactModal runId={id} name={open} version={run.updatedAt} onClose={() => setOpen(undefined)} />}
     </>
@@ -95,7 +88,7 @@ function sessions(invs: Inv[]): Session[] {
 
 /** The run page: the prompt, then each orchestrator session (its agents' calls, then its report), your follow-ups
  *  in between, one card for where the run stands, and the reply box. */
-function Timeline({ run, files, onOpen }: { run: Run; files: string[]; onOpen: (f: string) => void }) {
+function Timeline({ run, project, files, onOpen }: { run: Run; project?: string; files: string[]; onOpen: (f: string) => void }) {
   const groups = sessions(run.invocations);
   const shown = new Set(groups.flatMap((g) => (g.followUp === undefined ? [] : [g.followUp])));
   const pending = (run.followUps ?? []).filter((f) => !shown.has(f.n));
@@ -111,6 +104,12 @@ function Timeline({ run, files, onOpen }: { run: Run; files: string[]; onOpen: (
 
   return (
     <div className="timeline">
+      <div className="run-meta" aria-label="Run status">
+        <StatusBadge run={run} />
+        {project && <b>{project}</b>}
+        {run.branch && <span className="mono">{run.branch}</span>}
+        <span>{duration(run.createdAt, working ? undefined : run.updatedAt)}</span>
+      </div>
       <div className="bubble prompt">{unfence(run.prompt)}</div>
       {files.length > 0 && (
         <div className="chips run-files" aria-label="Files the agents wrote">
@@ -296,11 +295,24 @@ const FOLLOW_UP_DISABLED: Record<string, string> = {
   queued: 'Agents are working. You can send a follow-up when this run stops.',
 };
 
-function FollowUpBox({ run }: { run: Run }) {
+export function FollowUpBox({ run }: { run: Run }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
+  const [stopping, setStopping] = useState(false);
   const enabled = !FOLLOW_UP_DISABLED[run.status];
+  const working = !enabled;
+  useEffect(() => { if (!working) setStopping(false); }, [working]);
+  const stop = async () => {
+    setStopping(true);
+    setErr(undefined);
+    try {
+      await api('POST', `/runs/${run.id}/cancel`);
+    } catch (e) {
+      setErr((e as Error).message);
+      setStopping(false);
+    }
+  };
   const send = async () => {
     if (!enabled || busy || !message.trim()) return;
     setBusy(true);
@@ -321,7 +333,7 @@ function FollowUpBox({ run }: { run: Run }) {
           className="composer"
           rows={1}
           value={message}
-          disabled={!enabled || busy}
+          disabled={busy}
           placeholder={run.status === 'awaiting_approval' ? 'Answer the question…' : 'Ask for a change or something more…'}
           aria-label="Follow-up message"
           onChange={(e) => setMessage(e.target.value)}
@@ -329,14 +341,20 @@ function FollowUpBox({ run }: { run: Run }) {
             if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.shiftKey && !e.metaKey && !e.ctrlKey) return;
             e.preventDefault();
-            void send();
+            if (!working) void send();
           }}
         />
         <div className="row chat-composer-foot">
           <span className="spacer" />
-          <button className="btn light" disabled={!enabled || busy || !message.trim()} onClick={send} aria-label="Send follow-up">
-            <ArrowUp size={14} /> Send
-          </button>
+          {working ? (
+            <button className="btn danger" onClick={stop} disabled={stopping} aria-label="Stop">
+              {stopping ? <StatusIcon status="running" size={13} /> : <Square size={13} />} Stop
+            </button>
+          ) : (
+            <button className="btn light" disabled={busy || !message.trim()} onClick={send} aria-label="Send follow-up">
+              <ArrowUp size={14} /> Send
+            </button>
+          )}
         </div>
       </div>
       {err && <span className="action-error">{err}</span>}

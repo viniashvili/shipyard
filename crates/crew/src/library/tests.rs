@@ -82,7 +82,9 @@ fn skills_round_trip_as_a_list_or_with_sources() {
 
 #[test]
 fn builtin_designer_uses_impeccable() {
-    let d = load_agents(None).swap_remove("designer").unwrap();
+    // Parse the builtin file itself: load_agents also merges the machine's global library.
+    let file = builtin_library().join("agents/designer.md");
+    let d = agent_from_markdown(&fs::read_to_string(&file).unwrap(), &file, Layer::Builtin);
     assert_eq!(
         d.skills,
         [AgentSkill {

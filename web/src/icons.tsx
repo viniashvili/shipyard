@@ -88,4 +88,10 @@ export function StatusIcon({ status, size = 15 }: { status: string; size?: numbe
   return <Icon size={size} className={`c-${tone} ${spin ? 'spin' : ''}`} strokeWidth={2.2} />;
 }
 
+/** The one status pill, used on the board, crew pages and the run header: colours come from the --st-* variables. */
+export function StatusBadge({ run }: { run: Run }) {
+  const s = runState(run);
+  return <span className={`badge st st-${s.tone}`}>{s.label}</span>;
+}
+
 export const toneOf = (status: string): Tone => STATUS_ICON[status]?.[1] ?? 'muted';
