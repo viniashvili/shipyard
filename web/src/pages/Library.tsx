@@ -41,11 +41,6 @@ export function LibraryPage() {
 type Layer = 'global' | 'project';
 // `Skill` is implicit when an agent has skills attached; it is never shown or edited here.
 const TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'WebSearch', 'WebFetch', 'NotebookEdit'];
-const PRESETS: [string, string[]][] = [
-  ['Read-only', ['Read', 'Glob', 'Grep']],
-  ['Standard', ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']],
-  ['All', TOOLS],
-];
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 export const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
@@ -472,12 +467,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
           <span className="muted">· {TOOLS.every((t) => tools.includes(t)) ? 'all' : `${tools.length} of ${TOOLS.length}`}</span>
         </button>
         {pickTools && <>
-        <div className="row wrap">
-          {PRESETS.map(([label, set]) => (
-            <button key={label} type="button" className="btn small" onClick={() => setTools([...set, ...extraTools])}>{label}</button>
-          ))}
-        </div>
-        <div className="chips" role="group" aria-label="Tools">
+        <div className="chips center" role="group" aria-label="Tools">
           {TOOLS.map((t) => (
             <button key={t} type="button" className={`chip ${tools.includes(t) ? 'on' : ''}`} aria-pressed={tools.includes(t)} onClick={() => toggleTool(t)}>
               {t}

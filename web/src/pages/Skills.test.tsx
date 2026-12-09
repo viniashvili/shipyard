@@ -106,5 +106,14 @@ describe('SkillPicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(onChange).toHaveBeenCalledWith(['b']);
   });
+  it('Create a new skill navigates in-app and closes the picker; selected row is marked', () => {
+    render(<SkillPicker value={[]} onChange={vi.fn()} loaded skills={[skill('a') as never]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Add skills/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /^a/ }));
+    expect(screen.getByRole('checkbox', { name: /^a/ }).closest('label')?.className).toContain('on');
+    fireEvent.click(screen.getByRole('button', { name: 'Create a new skill' }));
+    expect(window.location.pathname + window.location.search).toBe('/library?tab=skills');
+    expect(screen.queryByLabelText('Search skills')).toBeNull();
+  });
   it('strips frontmatter', () => expect(skillBody('---\nname: a\n---\n\nHi')).toBe('Hi'));
 });
