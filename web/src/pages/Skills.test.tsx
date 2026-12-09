@@ -89,6 +89,45 @@ describe('Skills page', () => {
   });
 });
 
+describe('Install filter', () => {
+  it('filters, keeps picks, and check all only touches visible skills', async () => {
+    const calls = stub([], (c) => {
+      if (c.startsWith('POST /api/library/skills/preview')) {
+        return new Response(JSON.stringify({ id: 'p1', source: 'x', resolved: 'github.com/o/r', sha: 'abcdef123', skills: [
+          { name: 'alpha', description: 'Deploy things', skillMd: 'x', files: [], scripts: [], exists: false },
+          { name: 'beta', description: 'Write docs', skillMd: 'x', files: [], scripts: [], exists: false },
+          { name: 'gamma', description: 'More docs', skillMd: 'x', files: [], scripts: [], exists: false }] }));
+      }
+      if (c.startsWith('POST /api/library/skills/install')) return new Response(JSON.stringify({ installed: [], skipped: [] }));
+    });
+    render(<SkillsEditor />);
+    fireEvent.click(await screen.findByRole('button', { name: /Install from GitHub/ }));
+    fireEvent.change(screen.getByLabelText('GitHub URL'), { target: { value: 'https://github.com/o/r' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    const cb = (n: string) => screen.queryByRole('checkbox', { name: new RegExp(`^${n}`) }) as HTMLInputElement | null;
+    const search = await screen.findByLabelText('Filter skills');
+    fireEvent.click(cb('alpha')!);
+    fireEvent.change(search, { target: { value: 'DOCS' } });
+    expect(cb('alpha')).toBeNull();
+    expect(cb('beta')).toBeTruthy();
+    expect(cb('gamma')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Check all' }));
+    expect(screen.getByText('3 selected')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Uncheck all' })).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'beta' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Uncheck all' }));
+    expect(screen.getByText('2 selected')).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'zzz' } });
+    expect(screen.getByText(/No skills match/)).toBeTruthy();
+    fireEvent.change(search, { target: { value: '' } });
+    expect(cb('alpha')!.checked).toBe(true);
+    expect(cb('beta')!.checked).toBe(false);
+    expect(cb('gamma')!.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Install 2 skills' }));
+    await waitFor(() => expect(calls.some((c) => c.includes('/install') && c.includes('"names":["alpha","gamma"]'))).toBe(true));
+  });
+});
+
 describe('SkillPicker', () => {
   it('lists attached skills, flags a missing one and removes', () => {
     const onChange = vi.fn();

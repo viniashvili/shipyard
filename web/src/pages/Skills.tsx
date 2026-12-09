@@ -286,6 +286,7 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
   const [url, setUrl] = useState('');
   const [preview, setPreview] = useState<SkillPreview>();
   const [picked, setPicked] = useState<string[]>([]);
+  const [filter, setFilter] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
@@ -297,7 +298,7 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
     try {
       const p = await api<SkillPreview>('POST', '/library/skills/preview', { source: url.trim() });
       if (!p.skills.length) setError('No skills found there.');
-      else { setPreview(p); setPicked([]); }
+      else { setPreview(p); setPicked([]); setFilter(''); }
     } catch (e) { setError(msg(e)); }
     setBusy(false);
   };
@@ -312,9 +313,11 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
   };
   const toggle = (n: string) => setPicked((c) => (c.includes(n) ? c.filter((x) => x !== n) : [...c, n]));
 
-  const installable = preview ? preview.skills.filter((s) => !s.exists).map((s) => s.name) : [];
+  const needle = filter.trim().toLowerCase();
+  const visible = preview ? preview.skills.filter((s) => !needle || s.name.toLowerCase().includes(needle) || s.description.toLowerCase().includes(needle)) : [];
+  const installable = visible.filter((s) => !s.exists).map((s) => s.name);
   const allPicked = installable.length > 0 && installable.every((n) => picked.includes(n));
-  const toggleAll = () => setPicked(allPicked ? [] : installable);
+  const toggleAll = () => setPicked((c) => (allPicked ? c.filter((n) => !installable.includes(n)) : [...c, ...installable.filter((n) => !c.includes(n))]));
 
   return (
     <Modal wide title="Install from GitHub" className="soft" onClose={onClose} initialFocus={input} footer={
@@ -343,7 +346,10 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
             <button type="button" className="btn ghost" disabled={busy || installable.length === 0} onClick={toggleAll}>{allPicked ? 'Uncheck all' : 'Check all'}</button>
           </div>
           <p className="note warn">Skills are instructions your agents will follow. Read them before you install.</p>
-          {preview.skills.map((s) => (
+          <input type="search" aria-label="Filter skills" placeholder="Search by name or description" value={filter} autoComplete="off"
+            onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+          {visible.length === 0 && <p className="hint">No skills match “{filter.trim()}”.</p>}
+          {visible.map((s) => (
             <div key={s.name} className="ac-box">
               <label className="row">
                 <input type="checkbox" checked={picked.includes(s.name)} disabled={s.exists || busy} onChange={() => toggle(s.name)} />
