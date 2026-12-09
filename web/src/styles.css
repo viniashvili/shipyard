@@ -31,7 +31,6 @@
   --sidebar: #080809;
   --card: #171718;
   --card-hover: #202022;
-  --dialog: #1f1f21;
   --field: rgba(200, 200, 205, 0.05);
   --line: rgba(200, 200, 205, 0.14);
   --line-2: rgba(200, 200, 205, 0.26);
@@ -99,7 +98,7 @@
   --ag-f6: #38d1c6;
   --ag-f7: #ff8a5c;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b2b2b6' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --glass-win: 82%; --glass-side: 72%; --glass-card: 80%; --glass-task: 86%; --glass-dialog: 88%;
+  --glass-win: 82%; --glass-side: 72%; --glass-card: 80%; --glass-task: 86%; 
 }
 
 * { box-sizing: border-box; }
@@ -523,25 +522,26 @@ details[open] > summary { margin-bottom: 8px; }
 .def-card-meta { margin-top: auto; padding-top: 6px; font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .def-card.new { align-items: center; justify-content: center; flex-direction: row; gap: 8px; color: var(--text-2); border-style: dashed; }
 @media (prefers-reduced-motion: reduce) { .def-card { transition: none; } .def-card:hover { transform: none; } }
-/* Soft dialog: the edit/customize dialog, translucent and minimal. */
-.dialog.soft { background: color-mix(in srgb, var(--dialog) 96%, transparent); backdrop-filter: blur(18px) saturate(1.1); border-color: var(--line); border-radius: var(--radius); box-shadow: 0 24px 60px var(--shadow); }
-.dialog.soft .dialog-head { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 15px; border-bottom-color: transparent; padding-bottom: 6px; }
-.dialog.soft .dialog-body { gap: 16px; }
-.dialog.soft .edit-how { border-bottom: none; padding-bottom: 0; }
-:is(.dialog.soft, .create-form) .group { border: none; padding: 0; gap: 10px; }
-:is(.dialog.soft, .create-form) .group > legend { display: none; }
-:is(.dialog.soft, .create-form) .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
-.dialog.soft .gen-box.plain { border: none; padding: 0; }
-/* Fixed size: fields on top, the last section (prompt or YAML) fills the rest, Save/Cancel always at the bottom. */
-.dialog.soft { height: min(92vh, 960px); display: flex; flex-direction: column; }
-.dialog.soft .dialog-body { flex: 1; min-height: 0; max-height: none; overflow: auto; }
-.dialog.soft .dialog-body > form, .dialog.soft .dialog-body > .stack { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.dialog.soft .dialog-body > form > .group:last-of-type, .dialog.soft .dialog-body > .stack > .group:last-of-type { flex: 1; min-height: 0; }
-.dialog.soft .group:last-of-type > .field:last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.dialog.soft .group:last-of-type > .field:last-child textarea { flex: 1; min-height: 240px; resize: none; }
-.dialog.soft .form-foot { position: sticky; bottom: -16px; margin: 0 0 -16px; padding: 12px 0 16px; border-top: 1px solid var(--line); background: var(--dialog); z-index: 3; }
+/* Soft dialog (edit/customize and small forms): a floating card, sections as tinted blocks, no hairlines. */
+.dialog.soft .dialog-body { gap: 20px; }
+.dialog.soft .edit-how { padding-bottom: 0; }
+.dialog.soft .group { border: none; background: var(--tint-xs); padding: 14px 16px; gap: 12px; }
+.dialog.soft .group > legend { display: block; float: left; width: 100%; padding: 0; margin: 0 0 -2px; font-size: 11.5px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text-2); }
+.dialog.soft .group > legend + * { clear: both; }
+:is(.create-form) .group { border: none; padding: 0; gap: 10px; }
+:is(.create-form) .group > legend { display: none; }
+:is(.create-form) .group + .group { border-top: 1px solid var(--line); padding-top: 14px; }
+.dialog.soft .gen-box.plain { border: none; background: var(--tint-sm); padding: 12px 14px; }
+/* The editors stay tall: fields on top, the last section (prompt or YAML) fills the rest, Save/Cancel at the bottom. */
+.dialog.soft.tall { height: min(86vh, 860px); }
+.dialog.soft.compact { height: auto; }
+.dialog.soft .dialog-body > form, .dialog.soft .dialog-body > .stack { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 20px; }
+.dialog.soft.tall .dialog-body > form > .group:last-of-type, .dialog.soft.tall .dialog-body > .stack > .group:last-of-type { flex: 1; min-height: 0; }
+.dialog.soft.tall .group:last-of-type > .field:last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dialog.soft.tall .group:last-of-type > .field:last-child textarea { flex: 1; min-height: 240px; resize: none; }
+.dialog.soft .form-foot { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 14px 20px 18px; border-top: none; background: var(--card); z-index: 3; }
 .dialog.soft .seg button.active { background: var(--tint-hover); box-shadow: none; }
-.edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.edit-how { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .edit-how .seg button { display: inline-flex; align-items: center; gap: 6px; }
 .edit-how .seg .ai { color: var(--violet-fg); }
 
@@ -582,14 +582,14 @@ details > summary { cursor: pointer; }
 .markdown hr { border: none; border-top: 1px solid var(--line); }
 
 /* ---------------------------------------------------------------- overlays */
-.overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: grid; place-items: start center; padding: 12vh 16px 16px; overflow-y: auto; animation: fade 0.12s; }
+.overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: flex; align-items: center; justify-content: center; padding: 24px 16px; overflow-y: auto; animation: fade 0.12s; }
 @keyframes fade { from { opacity: 0; } }
-.dialog { width: min(640px, 100%); background: var(--dialog); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 80%, transparent); overflow: hidden; animation: pop 0.14s ease-out; }
+.dialog { width: min(640px, 100%); margin: auto; max-height: calc(100vh - 48px); display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: calc(var(--radius) + 3px); box-shadow: 0 24px 64px -20px var(--shadow); overflow: hidden; animation: pop 0.14s ease-out; }
 .dialog.wide { width: min(920px, 100%); }
 @keyframes pop { from { transform: translateY(6px) scale(0.99); opacity: 0; } }
-.dialog-head { font-family: var(--display); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
-.dialog-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; max-height: 70vh; overflow: auto; }
-.dialog-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--sunken-3); }
+.dialog-head { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 10px; padding: 18px 20px 6px; flex: none; }
+.dialog-body { padding: 12px 20px 20px; display: flex; flex-direction: column; gap: 20px; flex: 1; min-height: 0; overflow: auto; }
+.dialog-foot { display: flex; align-items: center; gap: 10px; padding: 14px 20px 18px; flex: none; background: var(--card); }
 .composer { border: none; background: none; font-size: 15px; padding: 2px 0; min-height: 240px; resize: none; }
 .composer:focus { box-shadow: none; }
 
@@ -714,7 +714,6 @@ details > summary { cursor: pointer; }
 
 /* Soft borders and shadows on every surface; glass only where backdrop-filter works, otherwise the opaque tokens apply. */
 .card, .block, .tcard { box-shadow: 0 8px 24px -14px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.05); }
-.dialog { border-color: var(--line-2); box-shadow: 0 24px 64px -20px var(--shadow), inset 0 1px 0 rgba(var(--ink-rgb), 0.06); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .window { background: color-mix(in srgb, var(--window) var(--glass-win), transparent); }
   .sidebar { background: color-mix(in srgb, var(--sidebar) var(--glass-side), transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
@@ -725,7 +724,7 @@ details > summary { cursor: pointer; }
   .tcard { background: color-mix(in srgb, var(--card) var(--glass-task), transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
   .tcard:hover { background: color-mix(in srgb, var(--card-hover) var(--glass-task), transparent); }
   .dialog {
-    background: color-mix(in srgb, var(--dialog) var(--glass-dialog), transparent);
+    background: color-mix(in srgb, var(--card) max(var(--glass-card), 94%), transparent);
     -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   }
   .overlay { -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
@@ -827,8 +826,7 @@ html.linux-app .topbar-logo { display: flex; align-items: center; flex: none; ma
   .dialog-foot { flex-wrap: wrap; }
 }
 .dialog-body:has(> .picker-body) { max-height: none; overflow: visible; padding: 0; }
-.picker-body { max-height: calc(100dvh - 180px); overflow: auto; padding: 16px 18px; }
-.overlay:has(.picker-body) { padding-top: 4vh; }
+.picker-body { max-height: calc(100dvh - 180px); overflow: auto; padding: 12px 20px 16px; }
 
 .gen-box { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: var(--radius); padding: 16px; display: grid; gap: 10px; }
 .gen-box textarea { width: 100%; }
@@ -870,7 +868,6 @@ html[data-theme='light'] {
   --sidebar: #eeeef1;
   --card: #ffffff;
   --card-hover: #f0f0f3;
-  --dialog: #ffffff;
   --field: rgba(20, 20, 25, 0.04);
   --line: rgba(20, 20, 25, 0.12);
   --line-2: rgba(20, 20, 25, 0.22);
@@ -1001,13 +998,14 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .menu-sep { height: 1px; margin: 4px 2px; background: var(--line); }
 .def-card.empty-group { flex-direction: column; min-height: 96px; cursor: default; }
 .def-card.empty-group:hover { transform: none; border-color: var(--line); background: none; }
-.dialog.soft.compact { height: auto; max-width: 440px; }
+.dialog.soft.compact { max-width: 440px; }
 
 /* agent editor: attached skills */
-.skill-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line-2); border-radius: var(--radius); }
+.skill-rows { list-style: none; margin: 0; padding: 4px; background: var(--tint-sm); border-radius: var(--radius); }
 .skill-rows.scroll { max-height: 260px; overflow: auto; }
 .skill-rows li { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 12px; min-height: 36px; }
-.skill-rows li + li { border-top: 1px solid var(--line); }
+.skill-rows li { border-radius: calc(var(--radius) - 2px); }
+.skill-rows li:hover { background: var(--tint-sm); }
 .skill-rows .name { font-size: 13px; flex: none; }
 .skill-rows .desc { flex: 1; min-width: 0; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skill-rows li.gone, .skill-rows li.gone .desc { color: var(--warn, var(--text-2)); }
