@@ -451,16 +451,14 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
         </div>
       </fieldset>
 
-      <fieldset className="group">
-        <legend>Model</legend>
+      <fieldset className="group" aria-label="Model">
         <div className="grid-2">
           <ModelField model={model} custom={custom} onChange={changeModel} error={shown('model')} onBlur={() => touch('model')} />
           <EffortField model={model} custom={custom} effort={effort} note={effortNote} onChange={(v) => { setEffort(v); setEffortNote(''); }} />
         </div>
       </fieldset>
 
-      <fieldset className="group">
-        <legend>Tools</legend>
+      <fieldset className="group" aria-label="Tools">
         {/* All tools is the default; the chips only show when you choose to restrict them. */}
         <button type="button" className="disclose" aria-expanded={pickTools} onClick={() => setPickTools(!pickTools)}>
           <Chev /> Tools
@@ -486,8 +484,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
 
       <SkillPicker value={skills} onChange={setSkills} skills={skillList.data?.skills ?? []} loaded={!!skillList.data?.skills} error={skillList.error} onRetry={skillList.reload} />
 
-      <fieldset className="group">
-        <legend>Role prompt</legend>
+      <fieldset className="group" aria-label="Role prompt">
         <div className="field">
           <label htmlFor={`${id}-prompt`}><span>Prompt</span></label>
           <textarea id={`${id}-prompt`} className="code prompt" rows={20} value={prompt} spellCheck={false} placeholder="You are a careful backend engineer…"

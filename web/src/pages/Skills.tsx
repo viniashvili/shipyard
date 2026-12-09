@@ -104,7 +104,7 @@ function SkillModal({ name, taken, onClose, onSaved, onDeleted }: {
 
   return (
     <>
-      <Modal wide className="soft" title={name ? name : 'New skill'} onClose={close}>
+      <Modal wide className="soft tall" title={name ? name : 'New skill'} onClose={close}>
         {name && detail.error && !current ? (
           <div className="note bad row"><span>{detail.error}</span><span className="spacer" /><button className="btn small" onClick={detail.reload}>Retry</button></div>
         ) : name && !current ? <p className="hint">Loading…</p> : (
@@ -207,8 +207,7 @@ function SkillForm({ detail, draft, taken, onDirty, onCancel, onSaved, onDelete 
         )}
         {detail?.source && <p className="hint">Installed from {detail.source}</p>}
       </fieldset>
-      <fieldset className="group">
-        <legend>Instructions</legend>
+      <fieldset className="group" aria-label="Instructions">
         <div className="field">
           <label htmlFor={`${id}-body`}><span>Instructions</span></label>
           <textarea id={`${id}-body`} className="code prompt" rows={20} value={body} spellCheck={false} placeholder="Steps, conventions, how to check, common mistakes."

@@ -39,7 +39,7 @@ export function EditDialog({ current, customize, projectId, existingNames, onSav
   const formProps = { projectId, existingNames, bare: true, customize, footStart, onCancel: close, onSaved, onDirty: (d: boolean) => { dirty.current = d; } };
 
   return (
-    <Modal wide className="soft" title={`${customize ? 'Customize' : 'Edit'} ${current.name}`} onClose={close}>
+    <Modal wide className="soft tall" title={`${customize ? 'Customize' : 'Edit'} ${current.name}`} onClose={close}>
       <div className="edit-how">
         <RadioSeg<How>
           label="How to edit"
