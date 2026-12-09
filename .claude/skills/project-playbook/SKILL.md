@@ -15,3 +15,4 @@ Kept by Shipyard's orchestrator from real runs: each rule came from something th
 - Cargo target dir is `~/.agents-orchestrator/cache/<project>/cargo-target`, not ./target; find the binary with `cargo metadata`
 - Refactor API check: `scripts/api-snapshot.sh <binary> <outdir>` then `diff -r` against a baseline built from `git archive HEAD` in a scratch dir (built-in agent `path` values differ by binary location; ignore them)
 - macOS BSD sed -i rejects multi-expression edits; use python for scripted edits
+- Rust tests must not read the real ~/.agents-orchestrator: `load_agents(None)` and other library loaders merge the machine's global library, so tests of builtin content should read `builtin_library()` files directly or set ORCH_HOME to a temp dir (otherwise they fail on machines with a customised global library)
