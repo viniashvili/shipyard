@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle, Check, Download, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Download, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { api, ApiError, useFetch } from '../api.ts';
 import type { SkillDetail, SkillDraft, SkillPreview, SkillSummary } from '../types.ts';
 import { ErrorNote, Markdown, Modal, Tabs, toast } from '../components.tsx';
@@ -360,36 +360,100 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
   );
 }
 
-/** Agent editor: toggle chips for every library skill; attached ones first. Unknown (deleted) skills stay, flagged. */
-export function SkillPicker({ value, onChange, skills, loaded }: {
-  value: string[]; onChange: (v: string[]) => void; skills: SkillSummary[]; loaded: boolean;
+/** Agent editor: the skills this agent has (rows with remove) plus a picker modal to add more. Deleted skills stay, flagged. */
+export function SkillPicker({ value, onChange, skills, loaded, error, onRetry }: {
+  value: string[]; onChange: (v: string[]) => void; skills: SkillSummary[]; loaded: boolean; error?: string; onRetry?: () => void;
 }) {
-  const [q, setQ] = useState('');
-  const known = new Set(skills.map((s) => s.name));
-  const missing = value.filter((n) => loaded && !known.has(n));
-  const sorted = [...skills].sort((a, b) => Number(value.includes(b.name)) - Number(value.includes(a.name)) || a.name.localeCompare(b.name));
-  const shown = sorted.filter((s) => !q.trim() || `${s.name} ${s.description}`.toLowerCase().includes(q.trim().toLowerCase()));
-  const toggle = (n: string) => onChange(value.includes(n) ? value.filter((x) => x !== n) : [...value, n]);
+  const [open, setOpen] = useState(false);
+  const addBtn = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const byName = new Map(skills.map((s) => [s.name, s]));
+  const remove = (n: string) => {
+    const i = value.indexOf(n);
+    onChange(value.filter((x) => x !== n));
+    requestAnimationFrame(() => {
+      const btns = list.current?.querySelectorAll<HTMLElement>('button');
+      (btns && btns.length ? btns[Math.min(i, btns.length - 1)] : addBtn.current)?.focus();
+    });
+  };
+  const add = (
+    <button ref={addBtn} type="button" className="btn small" disabled={!loaded} onClick={() => setOpen(true)}><Plus size={13} aria-hidden /> Add skills</button>
+  );
+  const noLibrary = loaded && skills.length === 0 && value.every((n) => !byName.has(n));
   return (
     <fieldset className="group">
-      <legend>Skills · {value.length} of {skills.length + missing.length}</legend>
-      {loaded && skills.length === 0 && missing.length === 0 && (
-        <p className="hint">No skills yet. Create one in <a href="/library?tab=skills">Library &gt; Skills</a>.</p>
+      <legend>Skills{value.length > 0 && <span className="muted"> · {value.length}</span>}</legend>
+      <p className="hint">Attached skills are available to this agent in every run.</p>
+      {error && !loaded && <div className="note warn row"><span>Couldn't load skills.</span>{onRetry && <button type="button" className="btn small" onClick={onRetry}>Retry</button>}</div>}
+      {value.length > 0 && (
+        <>
+          <div className="row"><span className="spacer" />{add}</div>
+          <ul ref={list} className={`skill-rows${value.length > 6 ? ' scroll' : ''}`}>
+            {value.map((n) => {
+              const s = byName.get(n);
+              const gone = loaded && !s;
+              return (
+                <li key={n} className={gone ? 'gone' : undefined}>
+                  {gone && <AlertTriangle size={13} aria-hidden />}
+                  <span className="mono name">{n}</span>
+                  <span className="desc">{gone ? 'not in your library' : s ? s.description : loaded ? '' : 'Loading…'}</span>
+                  {gone
+                    ? <button type="button" className="btn small" aria-label={`Remove skill ${n}`} onClick={() => remove(n)}>Remove</button>
+                    : <button type="button" className="icon-btn" aria-label={`Remove skill ${n}`} onClick={() => remove(n)}><X size={14} /></button>}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
-      {skills.length > 12 && <input aria-label="Search skills" placeholder="Search skills" value={q} onChange={(e) => setQ(e.target.value)} />}
-      <div className="chips" role="group" aria-label="Skills">
+      {value.length === 0 && noLibrary && (
+        <p className="hint">No skills yet. Skills are reusable instructions you write once. <a href="/library?tab=skills" target="_blank" rel="noreferrer">Create a skill</a></p>
+      )}
+      {value.length === 0 && !noLibrary && (
+        <div className="skill-empty">
+          <span>This agent doesn't use skills.</span>
+          {add}
+          {loaded && <span className="muted">{skills.length} available.</span>}
+        </div>
+      )}
+      {open && <SkillPickerModal value={value} skills={skills} onClose={() => setOpen(false)} onDone={(v) => { onChange(v); setOpen(false); }} />}
+    </fieldset>
+  );
+}
+
+function SkillPickerModal({ value, skills, onClose, onDone }: { value: string[]; skills: SkillSummary[]; onClose: () => void; onDone: (v: string[]) => void }) {
+  const [staged, setStaged] = useState(value);
+  const [q, setQ] = useState('');
+  const search = useRef<HTMLInputElement>(null);
+  const [order] = useState(() => [...skills].sort((a, b) => Number(value.includes(b.name)) - Number(value.includes(a.name)) || a.name.localeCompare(b.name)));
+  const t = q.trim().toLowerCase();
+  const shown = order.filter((s) => !t || `${s.name} ${s.description}`.toLowerCase().includes(t));
+  const toggle = (n: string) => setStaged((c) => (c.includes(n) ? c.filter((x) => x !== n) : [...c, n]));
+  // keep attached skills that are gone from the library: only the row's Remove drops them
+  const apply = () => onDone([...value.filter((n) => staged.includes(n)), ...staged.filter((n) => !value.includes(n))]);
+  return (
+    <Modal title="Add skills" wide onClose={onClose} initialFocus={search}
+      footer={<>
+        <a className="hint" href="/library?tab=skills" target="_blank" rel="noreferrer">Create a new skill</a>
+        <span className="spacer" />
+        <span className="muted">{staged.length} selected</span>
+        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn primary" onClick={apply}>Done</button>
+      </>}>
+      <div className="picker-body">
+        <input ref={search} aria-label="Search skills" placeholder="Search skills" value={q} onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+        <p className="sr-only" aria-live="polite">{shown.length} {shown.length === 1 ? 'skill matches' : 'skills match'}</p>
+        {shown.length === 0 && (
+          <p className="hint">No skills match "{q}". <button type="button" className="btn small" onClick={() => setQ('')}>Clear search</button></p>
+        )}
         {shown.map((s) => (
-          <button key={s.name} type="button" title={s.description} className={`chip ${value.includes(s.name) ? 'on' : ''}`} aria-pressed={value.includes(s.name)} onClick={() => toggle(s.name)}>
-            {value.includes(s.name) && <Check size={12} aria-hidden />}{s.name}
-          </button>
-        ))}
-        {missing.map((n) => (
-          <span key={n} className="chip on" title="This skill no longer exists">
-            <AlertTriangle size={12} aria-hidden />{n} <span className="muted">not in library</span>
-            <button type="button" className="x" aria-label={`Remove skill ${n}`} onClick={() => toggle(n)}><X size={12} /></button>
-          </span>
+          <label key={s.name} className="switch-row skill-pick">
+            <input type="checkbox" checked={staged.includes(s.name)} onChange={() => toggle(s.name)} aria-describedby={`sk-${s.name}`} />
+            <span><b className="mono">{s.name}</b><span id={`sk-${s.name}`} className="desc">{s.description}</span></span>
+          </label>
         ))}
       </div>
-    </fieldset>
+    </Modal>
   );
 }

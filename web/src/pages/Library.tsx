@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, FolderInput, FolderPlus, Library as LibraryIcon, MoreHorizontal, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Check, FolderInput, FolderPlus, Library as LibraryIcon, MoreHorizontal, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { api, navigate, useFetch, usePath, type AgentDef, type Library, type LibraryGroup } from '../api.ts';
 import type { GeneratedAgent, SkillSummary } from '../types.ts';
 import { CreateChat } from './CreateChat.tsx';
@@ -39,11 +39,11 @@ export function LibraryPage() {
 }
 
 type Layer = 'global' | 'project';
-// `Skill` lets an agent use the Claude Code skills installed in the project (.claude/skills).
-const TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'Skill', 'WebSearch', 'WebFetch', 'NotebookEdit'];
+// `Skill` is implicit when an agent has skills attached; it is never shown or edited here.
+const TOOLS = ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'WebSearch', 'WebFetch', 'NotebookEdit'];
 const PRESETS: [string, string[]][] = [
   ['Read-only', ['Read', 'Glob', 'Grep']],
-  ['Standard', ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash', 'Skill']],
+  ['Standard', ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash']],
   ['All', TOOLS],
 ];
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -261,16 +261,17 @@ export function DefCard({ def, onOpen, tag, learned, menu }: { def: AgentDef; on
       <b className="def-card-name">{def.name}</b>
       <span className="def-card-desc">{def.description || 'No description.'}</span>
       <span className="def-card-meta">
-        {`${modelLabel(def.model) || 'default model'} · ${def.tools.length} tools${learned ? ` · ${learned} learned` : ''}`}
+        {`${modelLabel(def.model) || 'default model'} · ${def.tools.filter((t) => t !== 'Skill').length} tools${learned ? ` · ${learned} learned` : ''}`}
       </span>
-      {!!def.skills?.length && (
-        <span className="chips" aria-label="Skills">
-          {def.skills.slice(0, 3).map((k) => (
-            <span key={k.name} className="chip static" title={k.missing ? 'Not in your skills library' : undefined}>{k.name}{k.missing ? ' (not in library)' : ''}</span>
-          ))}
-          {def.skills.length > 3 && <span className="chip static">+{def.skills.length - 3}</span>}
-        </span>
-      )}
+      {!!def.skills?.length && (() => {
+        const n = def.skills.length, miss = def.skills.filter((k) => k.missing).length;
+        return (
+          <span className="def-card-meta skills-meta" title={def.skills.slice(0, 8).map((k) => k.name).join(', ')}>
+            {miss ? <AlertTriangle size={11} aria-hidden /> : <BookOpen size={11} aria-hidden />}
+            {` ${n} ${n === 1 ? 'skill' : 'skills'}${miss ? `, ${miss} missing` : ''}`}
+          </span>
+        );
+      })()}
     </div>
   );
 }
@@ -345,7 +346,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
   const [custom, setCustom] = useState(() => !modelInfo(init?.model ?? 'sonnet'));
   const [effort, setEffort] = useState(init?.effort ?? '');
   const [effortNote, setEffortNote] = useState('');
-  const [tools, setTools] = useState<string[]>(init?.tools ?? TOOLS);
+  const [tools, setTools] = useState<string[]>(init?.tools?.filter((t) => t !== 'Skill') ?? TOOLS);
   const [pickTools, setPickTools] = useState(false);
   const [prompt, setPrompt] = useState(init?.prompt ?? '');
   const [skills, setSkills] = useState<string[]>(init && 'skills' in init ? (init.skills ?? []).map((k) => k.name) : []);
@@ -493,10 +494,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
         {tools.length === 0 && <p className="note warn">No tools selected: this agent can only reply with text.</p>}
       </fieldset>
 
-      <SkillPicker value={skills} onChange={setSkills} skills={skillList.data?.skills ?? []} loaded={!!skillList.data?.skills} />
-      {skills.length > 0 && !tools.includes('Skill') && (
-        <p className="note warn row">Skills need the Skill tool. <button type="button" className="btn small" onClick={() => toggleTool('Skill')}>Turn it on</button></p>
-      )}
+      <SkillPicker value={skills} onChange={setSkills} skills={skillList.data?.skills ?? []} loaded={!!skillList.data?.skills} error={skillList.error} onRetry={skillList.reload} />
 
       <fieldset className="group">
         <legend>Role prompt</legend>

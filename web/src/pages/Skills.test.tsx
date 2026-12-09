@@ -81,14 +81,30 @@ describe('Skills page', () => {
 });
 
 describe('SkillPicker', () => {
-  it('toggles skills and flags one missing from the library', () => {
+  it('lists attached skills, flags a missing one and removes', () => {
     const onChange = vi.fn();
-    render(<SkillPicker value={['gone']} onChange={onChange} loaded skills={[skill('a') as never]} />);
-    expect(screen.getByText('not in library')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'a' }));
-    expect(onChange).toHaveBeenCalledWith(['gone', 'a']);
+    render(<SkillPicker value={['gone', 'a']} onChange={onChange} loaded skills={[skill('a') as never]} />);
+    expect(screen.getByText('not in your library')).toBeTruthy();
+    expect(screen.getByText('about a')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Remove skill gone' }));
-    expect(onChange).toHaveBeenLastCalledWith([]);
+    expect(onChange).toHaveBeenLastCalledWith(['a']);
+  });
+  it('adds skills through the modal and Cancel discards', () => {
+    const onChange = vi.fn();
+    render(<SkillPicker value={[]} onChange={onChange} loaded skills={[skill('a') as never, skill('b') as never]} />);
+    expect(screen.getByText("This agent doesn't use skills.")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Add skills/ }));
+    fireEvent.change(screen.getByLabelText('Search skills'), { target: { value: 'zzz' } });
+    expect(screen.getByText(/No skills match/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /^a/ }));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Add skills/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /^b/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onChange).toHaveBeenCalledWith(['b']);
   });
   it('strips frontmatter', () => expect(skillBody('---\nname: a\n---\n\nHi')).toBe('Hi'));
 });

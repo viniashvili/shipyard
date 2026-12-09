@@ -679,7 +679,7 @@ impl Engine {
         let context = self.agent_context(ctx, &artifacts, &learned);
         fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &context, &learned, &briefed, &installed, &attached))?)?;
         let model = model_override.clone().unwrap_or_else(|| resolve_chat_model(None, ctx.config.models.as_ref(), &ctx.settings));
-        let tools = session_tools(&agents);
+        let tools = session_tools(&agents, &installed, &attached);
 
         let base_commit = ctx.run.lock().base_commit.clone();
         let earlier_work = git::head_commit(&ctx.worktree).await? != base_commit;
@@ -1046,23 +1046,38 @@ fn agents_json(
         let mut def = json!({
             "description": if a.description.trim().is_empty() { a.name.clone() } else { a.description.clone() },
             "prompt": format!("{}\n\n{context}{brief}{own}", a.prompt),
-            "tools": a.tools,
+            "tools": agent_tools(a, installed, attached),
             "model": model,
         });
         if let Some(e) = effective_effort(&model, a.effort.as_deref()) {
             def["effort"] = json!(e);
         }
         // Its skills (its own, plus the ones this project gives it) that the project has: loaded when it starts.
-        let mut preload: Vec<&str> = a.skills.iter().map(|s| s.name.as_str()).chain(attached.get(&a.name).into_iter().flatten().map(String::as_str)).collect();
-        preload.retain(|n| installed.iter().any(|i| i == n));
-        let mut seen = vec![];
-        preload.retain(|n| if seen.contains(n) { false } else { seen.push(*n); true });
+        let preload = agent_skill_names(a, installed, attached);
         if !preload.is_empty() {
             def["skills"] = json!(preload);
         }
         out.insert(a.name.clone(), def);
     }
     Value::Object(out)
+}
+
+/// An agent's skills (its own, plus the ones this project gives it) that the project has, once each.
+fn agent_skill_names<'a>(a: &'a AgentDef, installed: &[String], attached: &'a IndexMap<String, Vec<String>>) -> Vec<&'a str> {
+    let mut names: Vec<&str> = a.skills.iter().map(|s| s.name.as_str()).chain(attached.get(&a.name).into_iter().flatten().map(String::as_str)).collect();
+    names.retain(|n| installed.iter().any(|i| i == n));
+    let mut seen = vec![];
+    names.retain(|n| if seen.contains(n) { false } else { seen.push(*n); true });
+    names
+}
+
+/// The agent's tools at run time: `Skill` is there exactly when it has a skill to use, whatever its file says.
+fn agent_tools(a: &AgentDef, installed: &[String], attached: &IndexMap<String, Vec<String>>) -> Vec<String> {
+    let mut tools: Vec<String> = a.tools.iter().filter(|t| *t != "Skill").cloned().collect();
+    if !agent_skill_names(a, installed, attached).is_empty() {
+        tools.push("Skill".into());
+    }
+    tools
 }
 
 /// Names of the skills in a project folder (`.claude/skills/<name>/SKILL.md`).
@@ -1102,11 +1117,11 @@ fn agent_list(agents: &IndexMap<String, AgentDef>) -> String {
 }
 
 /// The orchestrator's tools plus every agent's: the session's tool list also limits its subagents.
-fn session_tools(agents: &IndexMap<String, AgentDef>) -> Vec<String> {
+fn session_tools(agents: &IndexMap<String, AgentDef>, installed: &[String], attached: &IndexMap<String, Vec<String>>) -> Vec<String> {
     let mut tools: Vec<String> = ORCHESTRATOR_TOOLS.iter().map(|s| s.to_string()).collect();
-    for t in agents.values().flat_map(|a| a.tools.iter()) {
-        if !tools.contains(t) {
-            tools.push(t.clone());
+    for t in agents.values().flat_map(|a| agent_tools(a, installed, attached)) {
+        if !tools.contains(&t) {
+            tools.push(t);
         }
     }
     tools
@@ -1327,7 +1342,22 @@ mod tests {
         let mut agents = IndexMap::new();
         agents.insert("eng".into(), agent("eng", &["Read", "Edit", "Write"]));
         agents.insert("web".into(), agent("web", &["Edit", "WebFetch"]));
-        assert_eq!(session_tools(&agents), ["Agent", "Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebFetch"]);
+        assert_eq!(session_tools(&agents, &[], &IndexMap::new()), ["Agent", "Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebFetch"]);
+    }
+
+    #[test]
+    fn skill_tool_follows_the_agents_skills() {
+        let mut agents = IndexMap::new();
+        agents.insert("eng".into(), agent("eng", &["Skill", "Edit"]));
+        let none = IndexMap::new();
+        let have = ["brand".to_string()];
+        assert_eq!(agent_tools(&agents["eng"], &have, &none), ["Edit"], "no skills: a stored Skill is dropped");
+        let attached: IndexMap<String, Vec<String>> = [("eng".to_string(), vec!["brand".to_string(), "missing".to_string()])].into_iter().collect();
+        assert_eq!(agent_tools(&agents["eng"], &have, &attached), ["Edit", "Skill"]);
+        assert_eq!(agent_tools(&agents["eng"], &[], &attached), ["Edit"], "attached but not installed");
+        assert!(session_tools(&agents, &have, &attached).contains(&"Skill".to_string()));
+        agents["eng"].skills = vec![AgentSkill { name: "brand".into(), source: None }];
+        assert_eq!(agent_tools(&agents["eng"], &have, &none), ["Edit", "Skill"]);
     }
 
     #[test]
@@ -1354,7 +1384,7 @@ mod tests {
         let attached: IndexMap<String, Vec<String>> = [("eng".to_string(), vec!["other".to_string(), "add-endpoint".to_string(), "absent".to_string()])].into_iter().collect();
         let v = agents_json(&with_skills, &models, "# Where you work", &learned, &briefed, &["add-endpoint".to_string(), "other".to_string()], &attached);
         assert_eq!(v["eng"]["skills"], json!(["add-endpoint", "other"]));
-        assert_eq!(v["eng"]["tools"], json!(["Edit"]));
+        assert_eq!(v["eng"]["tools"], json!(["Edit", "Skill"]));
         assert_eq!(v["eng"]["model"], "opus");
         assert!(v["eng"].get("effort").is_none());
     }

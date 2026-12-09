@@ -132,7 +132,6 @@ pub fn router(state: AppState) -> Router {
         .route("/skill-setups/{sid}/write", post(write_setup))
         .route("/skill-setups/{sid}/save", post(save_setup))
         .route("/skill-setups/{sid}", delete(discard_setup))
-        .route("/projects/{id}/agents/{name}/allow-skills", post(allow_skills))
         .route("/projects/{id}/agent-skills", get(agent_skills))
         .route("/projects/{id}/agent-skills/install", post(install_agent_skills))
         .route("/projects/{id}/agent-skills/set", post(set_agent_skill))
@@ -406,20 +405,6 @@ async fn save_setup(UrlPath(sid): UrlPath<String>, body: Option<Json<SaveBody>>)
 async fn discard_setup(UrlPath(sid): UrlPath<String>) -> ApiResult {
     skill_setup::discard(&sid).await?;
     ok()
-}
-
-/// Give an agent the `Skill` tool: edits the project's own definition, or makes a project copy of a library one.
-async fn allow_skills(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResult {
-    let project = projects::get_project(&id)?;
-    let agents = library::load_project_agents(&project);
-    let a = agents.get(&name).ok_or_else(|| coded("NOT_FOUND", format!("no agent named \"{name}\" in this project")))?;
-    let mut tools = a.tools.clone();
-    if !tools.iter().any(|t| t == "Skill") {
-        tools.push("Skill".into());
-    }
-    let input = AgentInput { name: a.name.clone(), description: a.description.clone(), model: a.model.clone(), effort: a.effort.clone(), tools, skills: a.skills.clone(), group: a.group.clone(), prompt: a.prompt.clone() };
-    library::save_agent(Layer::Project, &input, Some(&project.path))?;
-    Ok(Json(json!({ "ok": true, "copied": a.source != Layer::Project })))
 }
 
 /// Skills the project's agents use that it doesn't have yet.
