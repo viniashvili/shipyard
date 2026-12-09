@@ -297,7 +297,7 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
     try {
       const p = await api<SkillPreview>('POST', '/library/skills/preview', { source: url.trim() });
       if (!p.skills.length) setError('No skills found there.');
-      else { setPreview(p); setPicked(p.skills.filter((s) => !s.exists).map((s) => s.name)); }
+      else { setPreview(p); setPicked([]); }
     } catch (e) { setError(msg(e)); }
     setBusy(false);
   };
@@ -311,6 +311,10 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
     } catch (e) { setError(msg(e)); setBusy(false); }
   };
   const toggle = (n: string) => setPicked((c) => (c.includes(n) ? c.filter((x) => x !== n) : [...c, n]));
+
+  const installable = preview ? preview.skills.filter((s) => !s.exists).map((s) => s.name) : [];
+  const allPicked = installable.length > 0 && installable.every((n) => picked.includes(n));
+  const toggleAll = () => setPicked(allPicked ? [] : installable);
 
   return (
     <Modal wide title="Install from GitHub" className="soft" onClose={onClose} initialFocus={input} footer={
@@ -333,7 +337,11 @@ export function InstallSkillModal({ onClose, onInstalled }: { onClose: () => voi
         </div>
       ) : (
         <div className="stack">
-          <p className="hint">From {preview.resolved}{preview.sha ? ` at ${preview.sha.slice(0, 7)}` : ''}</p>
+          <div className="row">
+            <p className="hint">From {preview.resolved}{preview.sha ? ` at ${preview.sha.slice(0, 7)}` : ''}</p>
+            <span className="muted">{picked.length} selected</span>
+            <button type="button" className="btn ghost" disabled={busy || installable.length === 0} onClick={toggleAll}>{allPicked ? 'Uncheck all' : 'Check all'}</button>
+          </div>
           <p className="note warn">Skills are instructions your agents will follow. Read them before you install.</p>
           {preview.skills.map((s) => (
             <div key={s.name} className="ac-box">

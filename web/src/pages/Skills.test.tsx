@@ -75,6 +75,15 @@ describe('Skills page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     expect(await screen.findByText('Already in your library')).toBeTruthy();
     expect(calls.filter((c) => c.includes('/install'))).toHaveLength(0);
+    const cb = (n: string) => screen.getByRole('checkbox', { name: new RegExp(`^${n}`) }) as HTMLInputElement;
+    expect(cb('a').checked).toBe(false);
+    expect((screen.getByRole('button', { name: 'Install 0 skills' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Check all' }));
+    expect(cb('a').checked).toBe(true);
+    expect(cb('b').checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Uncheck all' }));
+    expect(cb('a').checked).toBe(false);
+    fireEvent.click(cb('a'));
     fireEvent.click(screen.getByRole('button', { name: 'Install 1 skill' }));
     await waitFor(() => expect(calls.some((c) => c.includes('/install') && c.includes('"names":["a"]') && c.includes('"previewId":"p1"'))).toBe(true));
   });
