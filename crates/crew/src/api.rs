@@ -22,6 +22,7 @@ use crate::engine::Engine;
 use crate::error::{Coded, coded};
 use crate::export::export_claude_agents;
 use crate::generate;
+use crate::global_skills;
 use crate::groups;
 use crate::library::{self, AgentInput};
 use crate::paths::web_dist;
@@ -150,6 +151,12 @@ pub fn router(state: AppState) -> Router {
         .route("/library/groups/{gid}", patch(rename_group).delete(delete_group))
         .route("/library/groups/{gid}/agents", post(assign_group_agent))
         .route("/library/groups/agents/{name}", delete(unassign_group_agent))
+        .route("/library/skills", get(list_library_skills).post(create_library_skill))
+        .route("/library/skills/generate", post(generate_library_skill))
+        .route("/library/skills/preview", post(preview_library_skills))
+        .route("/library/skills/install", post(install_library_skills))
+        .route("/library/skills/migrate", post(migrate_library_skills))
+        .route("/library/skills/{name}", get(get_library_skill).put(update_library_skill).delete(delete_library_skill))
         .route("/library/generate", post(generate_def))
         .route("/library/revise", post(revise_def))
         .route("/library/agents", put(put_agent))
@@ -682,7 +689,101 @@ async fn get_library(Query(q): Query<Scope>) -> ApiResult {
         Some(id) => library::load_project_agents(&projects::get_project(id)?),
         None => library::load_agents(None),
     };
-    Ok(Json(json!({ "agents": agents.into_values().collect::<Vec<_>>(), "groups": groups::list() })))
+    let agents: Vec<Value> = agents
+        .into_values()
+        .map(|a| {
+            let mut v = serde_json::to_value(&a).unwrap_or_default();
+            if !a.skills.is_empty() {
+                v["skills"] = a.skills.iter().map(|s| json!({ "name": s.name, "source": s.source, "missing": !global_skills::exists(&s.name) })).collect();
+            }
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "agents": agents, "groups": groups::list() })))
+}
+
+// ---------------------------------------------------------------- global skills
+
+async fn list_library_skills() -> ApiResult {
+    Ok(Json(json!({ "skills": global_skills::list() })))
+}
+
+async fn get_library_skill(UrlPath(name): UrlPath<String>) -> ApiResult {
+    to_json(global_skills::get(&name)?)
+}
+
+#[derive(Deserialize)]
+struct SkillBody {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    body: String,
+}
+
+async fn create_library_skill(Json(b): Json<SkillBody>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    Ok((StatusCode::CREATED, to_json(global_skills::create(&b.name, &b.description, &b.body)?)?))
+}
+
+async fn update_library_skill(UrlPath(name): UrlPath<String>, Json(b): Json<SkillBody>) -> ApiResult {
+    to_json(global_skills::update(&name, &b.description, &b.body)?)
+}
+
+#[derive(Deserialize, Default)]
+struct ForceQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn delete_library_skill(UrlPath(name): UrlPath<String>, Query(q): Query<ForceQuery>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    Ok(match global_skills::delete(&name, q.force)? {
+        global_skills::Deleted::Done { detached } => (StatusCode::OK, Json(json!({ "ok": true, "detached": detached }))),
+        global_skills::Deleted::InUse(agents) => {
+            let msg = format!("{name} is used by {}: remove it from them first, or delete anyway", agents.join(", "));
+            (StatusCode::CONFLICT, Json(json!({ "error": msg, "code": "CONFLICT", "agents": agents })))
+        }
+    })
+}
+
+#[derive(Deserialize)]
+struct GenerateSkillBody {
+    #[serde(default)]
+    description: String,
+    model: Option<String>,
+}
+
+async fn generate_library_skill(Json(b): Json<GenerateSkillBody>) -> ApiResult {
+    let description = generate::validate_description(&b.description)?;
+    let model = generate::validate_model(b.model.as_deref())?;
+    let mut ctx = generate::context_for(None, model);
+    ctx.existing = global_skills::list().into_iter().map(|s| s.name).collect();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _stop = cancel.clone().drop_guard();
+    to_json(global_skills::generate_skill(&description, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
+}
+
+async fn preview_library_skills(Json(b): Json<SourceBody>) -> ApiResult {
+    to_json(global_skills::preview(&b.source).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallLibrarySkillsBody {
+    #[serde(default)]
+    preview_id: String,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn install_library_skills(Json(b): Json<InstallLibrarySkillsBody>) -> ApiResult {
+    to_json(global_skills::install(&b.preview_id, &b.names, b.replace)?)
+}
+
+async fn migrate_library_skills() -> ApiResult {
+    to_json(global_skills::migrate())
 }
 
 #[derive(Deserialize)]
