@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, GraduationCap, Library as LibraryIcon, Plus, RefreshCw, Target, X } from 'lucide-react';
+import { BookOpen, GraduationCap, Library as LibraryIcon, Plus, RefreshCw, Sparkles, Target, Trash2, X } from 'lucide-react';
 import { api, fetchCatalog, setEnabled, useFetch, type AgentDef, type CatalogItem, type Library } from '../api.ts';
-import { Action, Chev, Markdown, toast } from '../components.tsx';
+import { Action, Chev, ErrorNote, Markdown, Modal, Tabs, toast } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { agentLabel } from '../icons.tsx';
 import type { Briefs, Guide, Lessons } from '../types.ts';
@@ -21,6 +21,7 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
   const lessons = useFetch<Lessons>(`/projects/${projectId}/lessons`);
   const briefs = useFetch<Briefs>(`/projects/${projectId}/briefs`);
   const guides = useFetch<Guide[]>(`/projects/${projectId}/guides`);
+  const skills = useFetch<ProjectSkills>(`/projects/${projectId}/skills`);
   /** The agent open in the edit dialog; `customize` for a library one (saving makes a project copy). */
   const [editing, setEditing] = useState<{ def: AgentDef; customize: boolean }>();
   const [creating, setCreating] = useState(false);
@@ -127,6 +128,10 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
             ))}
           </GroupSection>
         ))}
+        {skills.data && (
+          <SkillsSection projectId={projectId} data={skills.data} agents={items} reload={() => { skills.reload(); needed.reload(); }}
+            shipyard={['project-playbook', ...(guides.data ?? []).map((g) => g.name)]} />
+        )}
         {briefs.data && <BriefsSection projectId={projectId} briefs={briefs.data} agents={items.map((i) => i.name)} onChange={briefs.setData} />}
         {guides.data && <GuidesSection projectId={projectId} guides={guides.data} onChange={guides.setData} />}
         {lessons.data && <LessonsSection projectId={projectId} lessons={lessons.data} onChange={lessons.setData} />}
@@ -242,5 +247,126 @@ function GuidesSection({ projectId, guides, onChange }: { projectId: string; gui
         </div>
       )}
     </section>
+  );
+}
+
+interface ProjectSkills { skills: { name: string; description: string }[]; agentSkills?: Record<string, string[]> }
+
+/**
+ * The project's skills (not the ones Shipyard keeps itself), and which agents start with each: from the agent's own
+ * file (fixed here), or given by this project (add and remove without touching the agent).
+ */
+function SkillsSection({ projectId, data, agents, shipyard, reload }: {
+  projectId: string; data: ProjectSkills; agents: AgentDef[]; shipyard: string[]; reload: () => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const attached = data.agentSkills ?? {};
+  const list = data.skills.filter((s) => !shipyard.includes(s.name) && !s.name.startsWith('lessons-'));
+  const own = (skill: string) => agents.filter((a) => a.skills?.some((s) => s.name === skill)).map((a) => a.name);
+  const given = (skill: string) => Object.entries(attached).filter(([, l]) => l.includes(skill)).map(([a]) => a);
+  const set = async (agent: string, skill: string, on: boolean) => {
+    await api('POST', `/projects/${projectId}/agent-skills/set`, { agent, skill, on });
+    reload();
+  };
+  const remove = async (name: string) => {
+    await api('DELETE', `/projects/${projectId}/skills/${name}?commit=true`);
+    reload();
+    toast({ text: `Removed the ${name} skill` });
+  };
+  return (
+    <section className="def-group" aria-label="Skills">
+      <h2 className="def-group-title">
+        <Sparkles size={13} /> Skills <span className="def-group-count">{list.length}</span>
+        <span className="spacer" />
+        <button className="btn small ghost" onClick={() => setAdding(true)}><Plus size={12} /> Add a skill</button>
+      </h2>
+      {list.length === 0 ? (
+        <p className="hint">No skills yet. A skill teaches agents how to do something well (a design system, a release checklist). Every agent here can use the project's skills; pick the ones that should start with it.</p>
+      ) : (
+        <div className="stack" style={{ gap: 8 }}>
+          {list.map((s) => {
+            const fixed = own(s.name);
+            const extra = given(s.name).filter((a) => !fixed.includes(a));
+            const free = agents.map((a) => a.name).filter((a) => !fixed.includes(a) && !extra.includes(a));
+            return (
+              <div key={s.name} className="ac-box skill-row">
+                <div className="skill-head">
+                  <b>{s.name}</b>
+                  <span className="muted guide-desc">{s.description}</span>
+                  <Action small kind="ghost" destructive confirm={`Remove the ${s.name} skill from this project (and commit it)?`} onRun={() => remove(s.name)}><Trash2 size={13} /></Action>
+                </div>
+                <div className="skill-agents">
+                  <span className="hint">Starts with it:</span>
+                  {fixed.map((a) => <span key={a} className="chip static" title="Set in the agent's own file">{agentLabel(a)}</span>)}
+                  {extra.map((a) => (
+                    <span key={a} className="chip static">
+                      {agentLabel(a)}
+                      <button className="x" title={`${agentLabel(a)} stops starting with it here`} aria-label={`Remove ${a}`} onClick={() => set(a, s.name, false)}><X size={11} /></button>
+                    </span>
+                  ))}
+                  {!fixed.length && !extra.length && <span className="hint">no one yet (any agent can still open it)</span>}
+                  {free.length > 0 && (
+                    <select className="skill-add" aria-label={`Give ${s.name} to an agent`} value="" onChange={(e) => e.target.value && set(e.target.value, s.name, true)}>
+                      <option value="">+ Agent</option>
+                      {free.map((a) => <option key={a} value={a}>{agentLabel(a)}</option>)}
+                    </select>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {adding && <AddSkillDialog projectId={projectId} onClose={() => setAdding(false)} onAdded={(names) => { setAdding(false); reload(); toast({ text: `Added ${names.join(', ')}` }); }} />}
+    </section>
+  );
+}
+
+/** Add a skill from a source (owner/repo, git URL, folder), or write a new one. Either way it is committed. */
+function AddSkillDialog({ projectId, onClose, onAdded }: { projectId: string; onClose: () => void; onAdded: (names: string[]) => void }) {
+  const [mode, setMode] = useState<'source' | 'write'>('source');
+  const [source, setSource] = useState('');
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [body, setBody] = useState('');
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const run = async (f: () => Promise<string[]>) => {
+    setBusy(true);
+    setError(undefined);
+    try { onAdded(await f()); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+  const fromSource = () => run(async () => {
+    const preview = await api<{ id: string; skills: { name: string; exists: boolean }[] }>('POST', `/projects/${projectId}/skills/preview`, { source });
+    const names = preview.skills.filter((s) => !s.exists).map((s) => s.name);
+    if (!names.length) throw new Error(preview.skills.length ? 'The project already has every skill there.' : 'No skills found there.');
+    const r = await api<{ names: string[] }>('POST', `/projects/${projectId}/skills/install`, { previewId: preview.id, names, commit: true });
+    return r.names;
+  });
+  const write = () => run(async () => (await api<{ names: string[] }>('POST', `/projects/${projectId}/skills/new`, { name, description, body })).names);
+  const ready = mode === 'source' ? !!source.trim() : !!(name.trim() && description.trim() && body.trim());
+  return (
+    <Modal title="Add a skill" onClose={onClose} footer={
+      <>
+        <button className="btn ghost" onClick={onClose}>Cancel</button>
+        <button className="btn light" disabled={busy || !ready} onClick={mode === 'source' ? fromSource : write}>{busy ? 'Adding…' : 'Add'}</button>
+      </>
+    }>
+      <Tabs<'source' | 'write'> value={mode} onChange={setMode} tabs={[['source', 'From a source'], ['write', 'Write one']]} />
+      {mode === 'source' ? (
+        <label className="field">
+          <span>Where it is</span>
+          <input autoFocus value={source} onChange={(e) => setSource(e.target.value)} placeholder="owner/repo, a git URL or a folder" onKeyDown={(e) => e.key === 'Enter' && ready && void fromSource()} />
+        </label>
+      ) : (
+        <>
+          <label className="field"><span>Name</span><input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="release-checklist" /></label>
+          <label className="field"><span>When to use it</span><input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="How we release: version, changelog, tag. Use for any release." /></label>
+          <label className="field"><span>Instructions</span><textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} placeholder={'Steps, conventions, how to check, common mistakes.'} /></label>
+        </>
+      )}
+      <p className="hint">It's committed to the project, so runs see it.</p>
+      <ErrorNote error={error} />
+    </Modal>
   );
 }

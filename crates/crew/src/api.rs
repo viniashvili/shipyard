@@ -134,6 +134,8 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/agents/{name}/allow-skills", post(allow_skills))
         .route("/projects/{id}/agent-skills", get(agent_skills))
         .route("/projects/{id}/agent-skills/install", post(install_agent_skills))
+        .route("/projects/{id}/agent-skills/set", post(set_agent_skill))
+        .route("/projects/{id}/skills/new", post(create_skill))
         .route("/projects/{id}/lessons", get(get_lessons))
         .route("/projects/{id}/briefs", get(get_briefs))
         .route("/projects/{id}/briefs/regenerate", post(regenerate_briefs))
@@ -283,7 +285,33 @@ async fn set_enabled(id: &str, names: &[String], enabled: bool) -> ApiResult {
 async fn list_skills(UrlPath(id): UrlPath<String>) -> ApiResult {
     let project = projects::get_project(&id)?;
     let root = Path::new(&project.path);
-    Ok(Json(json!({ "skills": skills::list(root), "personal": skills::personal(), "setUp": skill_setup::set_up(root).await })))
+    let agent_skills = projects::load_config(&project).agent_skills.unwrap_or_default();
+    Ok(Json(json!({ "skills": skills::list(root), "personal": skills::personal(), "setUp": skill_setup::set_up(root).await, "agentSkills": agent_skills })))
+}
+
+#[derive(Deserialize)]
+struct AgentSkillBody {
+    agent: String,
+    skill: String,
+    on: bool,
+}
+
+/// An agent starts with a skill in this project (or no longer does).
+async fn set_agent_skill(UrlPath(id): UrlPath<String>, Json(b): Json<AgentSkillBody>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    Ok(Json(json!({ "agentSkills": library::set_agent_skill(&project, &b.agent, &b.skill, b.on)? })))
+}
+
+#[derive(Deserialize)]
+struct NewSkillBody {
+    name: String,
+    description: String,
+    body: String,
+}
+
+async fn create_skill(UrlPath(id): UrlPath<String>, Json(b): Json<NewSkillBody>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    to_json(skills::create(Path::new(&project.path), &b.name, &b.description, &b.body).await?)
 }
 
 #[derive(Deserialize)]

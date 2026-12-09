@@ -488,6 +488,10 @@ details[open] > summary { margin-bottom: 8px; }
 .guide summary .icon-btn { opacity: 0; }
 .guide summary:hover .icon-btn, .guide summary .icon-btn:focus-visible { opacity: 1; }
 @media (hover: none) { .guide summary .icon-btn { opacity: 1; } }
+.skill-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.skill-agents { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip.static { cursor: default; }
+.skill-add { width: auto; padding: 2px 26px 2px 8px; font-size: 12px; }
 .lessons { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 12px; }
 .lessons-group { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; background: color-mix(in srgb, var(--card) 55%, transparent); }
 .lessons-group > b { font-size: 12.5px; }

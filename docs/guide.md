@@ -62,8 +62,13 @@ change move into its guide. Guides are kept in Shipyard's data (`~/.agents-orche
 each run's copy of the project while it works (never in its commits, so parallel runs can't clash on them) and
 written into the project on merge. The Team tab lists them and removes any.
 
-**Agents' skills load up front.** The skills an agent lists in `skills:` are preloaded when it starts, not left for it
-to find.
+**Skills.** Any skill in the project's `.claude/skills/` is open to every agent there (by its description). The Team
+tab's **Skills** section lists them (the ones Shipyard keeps itself are shown in their own sections), adds one from a
+source (`owner/repo`, a git URL, a folder) or one you write, removes one, and sets which agents **start with** each:
+the ones from an agent's own `skills:` line, plus any you give it for this project only (`agentSkills` in
+`.orchestrator/config.yaml`; the agent's file is left alone). Added and removed skills are committed, since runs only
+see committed files. When a general skill's advice conflicts with the project's own rules (an agent's brief, the
+lessons, `CLAUDE.md`), agents are told the project's rules win.
 
 **Stop** stops the orchestrator and its agents; **Resume** continues a failed, stopped or interrupted run in the same
 orchestrator session. An agent stopped mid-step leaves half-done edits; before the run continues they are saved as a

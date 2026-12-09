@@ -73,6 +73,8 @@ pub struct ProjectConfig {
     pub enabled_agents: Option<Vec<String>>,
     /// Legacy; read only by the migration to enabledAgents.
     pub disabled_agents: Option<Vec<String>>,
+    /// Skills an agent starts with in this project, on top of its own `skills:` line, e.g. { tester: [e2e] }.
+    pub agent_skills: Option<IndexMap<String, Vec<String>>>,
 }
 
 

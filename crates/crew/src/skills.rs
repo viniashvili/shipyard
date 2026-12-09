@@ -499,6 +499,28 @@ pub async fn install(project: &Path, preview_id: &str, names: &[String], replace
     Ok(Change { names, committed })
 }
 
+/// Write a new skill by hand (`.claude/skills/<name>/SKILL.md`), committed so runs see it.
+pub async fn create(project: &Path, name: &str, description: &str, body: &str) -> Result<Change> {
+    let name = name.trim();
+    let valid = (2..=60).contains(&name.len()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !name.starts_with('-');
+    if !valid {
+        return Err(coded("BAD_REQUEST", "use a short name of lowercase letters, digits and dashes, e.g. release-checklist"));
+    }
+    let (description, body) = (description.trim(), body.trim());
+    if description.is_empty() || body.is_empty() {
+        return Err(coded("BAD_REQUEST", "a skill needs a description (agents pick skills by it) and instructions"));
+    }
+    let dir = skills_dir(project).join(name);
+    if dir.exists() {
+        return Err(coded("CONFLICT", format!("the project already has a skill named \"{name}\"")));
+    }
+    fs::create_dir_all(&dir)?;
+    let description = serde_json::to_string(description)?;
+    fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"))?;
+    let committed = git::commit_paths(project, &[format!("{SKILLS_DIR}/{name}")], &format!("Add skill {name}")).await?;
+    Ok(Change { names: vec![name.to_string()], committed })
+}
+
 pub async fn remove(project: &Path, name: &str, commit: bool) -> Result<Change> {
     if name.is_empty() || name.contains('/') || name.contains("..") {
         return Err(coded("BAD_REQUEST", "invalid skill name"));
@@ -698,5 +720,21 @@ mod tests {
         assert!(rt.block_on(install(&p, "../etc", &["x".into()], false, false)).is_err());
         assert!(rt.block_on(install(&p, "00ff", &["x".into()], false, false)).unwrap_err().to_string().contains("expired"));
         assert!(rt.block_on(install(&p, "00ff", &[], false, false)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_hand_written_skill_is_created_and_committed() {
+        let dir = std::env::temp_dir().join(format!("shipyard-newskill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        git::init_repo(&dir).await.unwrap();
+        let change = create(&dir, "release-checklist", "How we release: version, changelog, tag.", "1. Bump the version").await.unwrap();
+        assert!(change.committed);
+        let text = fs::read_to_string(dir.join(".claude/skills/release-checklist/SKILL.md")).unwrap();
+        assert!(text.starts_with("---\nname: release-checklist\ndescription: \"How we release: version, changelog, tag.\"\n---"), "{text}");
+        assert!(create(&dir, "release-checklist", "x", "y").await.is_err(), "names are unique");
+        assert!(create(&dir, "Bad Name", "x", "y").await.is_err());
+        assert!(create(&dir, "empty", "", "y").await.is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

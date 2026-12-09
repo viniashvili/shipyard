@@ -656,7 +656,8 @@ impl Engine {
         self.put_guides_in(ctx);
         let installed = installed_skills(&ctx.worktree);
         let context = self.agent_context(ctx, &artifacts, &learned);
-        fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &context, &learned, &briefed, &installed))?)?;
+        let attached = ctx.config.agent_skills.clone().unwrap_or_default();
+        fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &context, &learned, &briefed, &installed, &attached))?)?;
         let model = model_override.clone().unwrap_or_else(|| resolve_chat_model(None, ctx.config.models.as_ref(), &ctx.settings));
         let tools = session_tools(&agents);
 
@@ -888,6 +889,7 @@ impl Engine {
             "- Do not run git commands that change history or branches (commit, merge, rebase, checkout, reset, stash, push). Shipyard commits the work.".into(),
             "- Be quick: read only what the task needs, and write only what someone will use. A document is as short as it can be (decisions and facts, no essays, no restating the brief); nobody reads the long version.".into(),
             "- End with a short report for the orchestrator, a few lines: what you did, how you checked it, and anything left open. It reads your files when it needs the details.".into(),
+            "- If a skill's advice conflicts with this project's own rules (your part in this project, the lessons, CLAUDE.md), the project's rules win.".into(),
             "- If you had to find out something about this project that would have saved you time (a command, a quirk, a convention), add it as a last line: `Lesson: <one short rule>`.".into(),
         ];
         if let Some(cmd) = ctx.config.test_command.as_ref().filter(|c| !c.trim().is_empty()) {
@@ -1006,7 +1008,15 @@ fn new_session_id() -> String {
 }
 
 /// The project's agents as Claude Code subagents (`--agents`): each one's role prompt plus where it works.
-fn agents_json(agents: &IndexMap<String, AgentDef>, models: &HashMap<String, String>, context: &str, learned: &Lessons, briefed: &briefs::Briefs, installed: &[String]) -> Value {
+fn agents_json(
+    agents: &IndexMap<String, AgentDef>,
+    models: &HashMap<String, String>,
+    context: &str,
+    learned: &Lessons,
+    briefed: &briefs::Briefs,
+    installed: &[String],
+    attached: &IndexMap<String, Vec<String>>,
+) -> Value {
     let mut out = serde_json::Map::new();
     for a in agents.values() {
         let model = models.get(&a.name).cloned().unwrap_or_else(|| "inherit".into());
@@ -1022,8 +1032,11 @@ fn agents_json(agents: &IndexMap<String, AgentDef>, models: &HashMap<String, Str
         if let Some(e) = effective_effort(&model, a.effort.as_deref()) {
             def["effort"] = json!(e);
         }
-        // Its skills that the project has: loaded when it starts, not left for it to find.
-        let preload: Vec<&str> = a.skills.iter().map(|s| s.name.as_str()).filter(|n| installed.iter().any(|i| i == n)).collect();
+        // Its skills (its own, plus the ones this project gives it) that the project has: loaded when it starts.
+        let mut preload: Vec<&str> = a.skills.iter().map(|s| s.name.as_str()).chain(attached.get(&a.name).into_iter().flatten().map(String::as_str)).collect();
+        preload.retain(|n| installed.iter().any(|i| i == n));
+        let mut seen = vec![];
+        preload.retain(|n| if seen.contains(n) { false } else { seen.push(*n); true });
         if !preload.is_empty() {
             def["skills"] = json!(preload);
         }
@@ -1303,20 +1316,24 @@ mod tests {
         agents.insert("eng".into(), agent("eng", &["Edit"]));
         let models = HashMap::from([("eng".to_string(), "opus".to_string())]);
         let none = briefs::Briefs::default();
-        let v = agents_json(&agents, &models, "# Where you work", &Lessons::default(), &none, &[]);
+        let v = agents_json(&agents, &models, "# Where you work", &Lessons::default(), &none, &[], &IndexMap::new());
         assert_eq!(v["eng"]["description"], "eng role");
         assert_eq!(v["eng"]["prompt"], "You are eng.\n\n# Where you work");
         let learned = Lessons { agents: [("eng".to_string(), vec!["Use pnpm".to_string()])].into_iter().collect(), ..Default::default() };
-        let v = agents_json(&agents, &models, "# Where you work", &learned, &none, &[]);
+        let v = agents_json(&agents, &models, "# Where you work", &learned, &none, &[], &IndexMap::new());
         assert_eq!(v["eng"]["prompt"], "You are eng.\n\n# Where you work\n\n# Your lessons in this project (from earlier runs; follow them)\n- Use pnpm");
         assert!(v["eng"].get("skills").is_none());
         // Its brief comes before its lessons; its skills the project has are preloaded, missing ones aren't.
         let briefed = briefs::Briefs { agents: [("eng".to_string(), "- Owns src/api".to_string())].into_iter().collect() };
         let mut with_skills = agents.clone();
         with_skills["eng"].skills = vec![AgentSkill { name: "add-endpoint".into(), source: None }, AgentSkill { name: "absent".into(), source: None }];
-        let v = agents_json(&with_skills, &models, "# Where you work", &learned, &briefed, &["add-endpoint".to_string(), "other".to_string()]);
+        let v = agents_json(&with_skills, &models, "# Where you work", &learned, &briefed, &["add-endpoint".to_string(), "other".to_string()], &IndexMap::new());
         assert!(v["eng"]["prompt"].as_str().unwrap().contains("# Where you work\n\n# Your part in this project\n- Owns src/api\n\n# Your lessons"));
         assert_eq!(v["eng"]["skills"], json!(["add-endpoint"]));
+        // The project can give it more skills (each once), without touching its file.
+        let attached: IndexMap<String, Vec<String>> = [("eng".to_string(), vec!["other".to_string(), "add-endpoint".to_string(), "absent".to_string()])].into_iter().collect();
+        let v = agents_json(&with_skills, &models, "# Where you work", &learned, &briefed, &["add-endpoint".to_string(), "other".to_string()], &attached);
+        assert_eq!(v["eng"]["skills"], json!(["add-endpoint", "other"]));
         assert_eq!(v["eng"]["tools"], json!(["Edit"]));
         assert_eq!(v["eng"]["model"], "opus");
         assert!(v["eng"].get("effort").is_none());

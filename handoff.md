@@ -61,8 +61,11 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
   (body starts with a `Kept by Shipyard` marker; other skills are never replaced). Placed in the worktree before each
   session (`put_guides_in`) and restored before each commit (`take_guides_out`), so run branches never contain them;
   merge writes them to the repo with the lessons. `GET /projects/{id}/guides`, `POST …/guides/remove`.
-- **Skill preload:** an agent's `skills:` that exist in the worktree go into its `--agents` definition as
-  `"skills": [...]` (verified: preloaded content is in the subagent's context).
+- **Skill preload:** an agent's `skills:` plus the project's `agentSkills[agent]` (config) that exist in the worktree go
+  into its `--agents` definition as `"skills": [...]` (verified: preloaded content is in the subagent's context).
+  Team tab "Skills": list, add from a source or write one (`POST /projects/{id}/skills/new`, committed), remove,
+  and give/take a skill per agent for this project (`POST /projects/{id}/agent-skills/set`). Every agent is told the
+  project's rules (brief, lessons, CLAUDE.md) win over a general skill.
 
 ## UI (web/src)
 
@@ -81,7 +84,7 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 - **Finish every change with:** check no runs are working (`curl -s http://127.0.0.1:4317/api/runs`, status
   running/queued — reinstalling restarts the app and interrupts them), `npm run install:mac`, commit (end message with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin simplify`. Don't ask first.
-- **Tests:** `cargo test -p crew` (175), `npm run typecheck`, `npx vitest run` (78), `npm run build`,
+- **Tests:** `cargo test -p crew` (180), `npm run typecheck`, `npx vitest run` (91), `npm run build`,
   `cargo clippy -p crew -p shipyard-cli` (one old warning in `connections.rs`).
 - **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, register with
   `POST /api/projects {"path":…}`, start runs with `"modelOverride":"haiku","uncommitted":"ignore"`. Don't use port 4317.

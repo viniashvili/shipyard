@@ -329,6 +329,25 @@ pub fn set_enabled(project: &Project, names: &[String], enabled: bool) -> Result
     Ok(list)
 }
 
+/// Make an agent start (or stop starting) with a skill in this project only; its own file is left alone.
+pub fn set_agent_skill(project: &Project, agent: &str, skill: &str, on: bool) -> Result<IndexMap<String, Vec<String>>> {
+    if agent.trim().is_empty() || skill.trim().is_empty() {
+        return Err(coded("BAD_REQUEST", "agent and skill are needed"));
+    }
+    let raw = projects::read_config_raw(project);
+    let cfg: ProjectConfig = serde_yaml::from_str::<Option<ProjectConfig>>(&raw).map_err(|e| anyhow!("invalid YAML in config.yaml: {e}"))?.unwrap_or_default();
+    let mut map = cfg.agent_skills.unwrap_or_default();
+    let list = map.entry(agent.to_string()).or_default();
+    list.retain(|s| s != skill);
+    if on {
+        list.push(skill.to_string());
+    }
+    map.retain(|_, l| !l.is_empty());
+    let next = if map.is_empty() { projects::remove_config_key(&raw, "agentSkills") } else { projects::set_config_key(&raw, "agentSkills", &serde_json::to_string(&map)?) };
+    projects::save_config_raw(project, &next)?;
+    Ok(map)
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogItem {
@@ -722,4 +741,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    #[test]
+    fn project_skill_attachments_live_in_its_config() {
+        let dir = std::env::temp_dir().join(format!("shipyard-attach-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let project = Project { id: "p".into(), name: "p".into(), path: dir.display().to_string(), added_at: String::new() };
+        set_agent_skill(&project, "tester", "e2e", true).unwrap();
+        let map = set_agent_skill(&project, "designer", "brand", true).unwrap();
+        assert_eq!(map["tester"], ["e2e"]);
+        assert_eq!(projects::load_config(&project).agent_skills.unwrap()["designer"], ["brand"]);
+        set_agent_skill(&project, "tester", "e2e", false).unwrap();
+        let map = set_agent_skill(&project, "designer", "brand", false).unwrap();
+        assert!(map.is_empty());
+        assert!(projects::load_config(&project).agent_skills.is_none(), "an empty map leaves the config");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
