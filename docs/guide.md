@@ -62,13 +62,9 @@ change move into its guide. Guides are kept in Shipyard's data (`~/.agents-orche
 each run's copy of the project while it works (never in its commits, so parallel runs can't clash on them) and
 written into the project on merge. The Team tab lists them and removes any.
 
-**Skills.** Any skill in the project's `.claude/skills/` is open to every agent there (by its description). The Team
-tab's **Skills** section lists them (the ones Shipyard keeps itself are shown in their own sections), adds one from a
-source (`owner/repo`, a git URL, a folder) or one you write, removes one, and sets which agents **start with** each:
-the ones from an agent's own `skills:` line, plus any you give it for this project only (`agentSkills` in
-`.orchestrator/config.yaml`; the agent's file is left alone). Added and removed skills are committed, since runs only
-see committed files. When a general skill's advice conflicts with the project's own rules (an agent's brief, the
-lessons, `CLAUDE.md`), agents are told the project's rules win.
+**Skills.** See [Skills](#skills) below: your skills library, attached to agents, given to them in every run. When a
+general skill's advice conflicts with the project's own rules (an agent's brief, the lessons, `CLAUDE.md`), agents are
+told the project's rules win.
 
 **Stop** stops the orchestrator and its agents; **Resume** continues a failed, stopped or interrupted run in the same
 orchestrator session. An agent stopped mid-step leaves half-done edits; before the run continues they are saved as a
@@ -150,8 +146,9 @@ skills:                                             # optional: skills it uses, 
 You are a data engineer. …
 ```
 
-When a project has an agent whose skills it doesn't have yet, the **Team** tab says so and **Install** fetches and
-commits them (the built-in designer uses `impeccable`).
+Skills named in `skills:` come from your skills library (see Skills below); the source next to a name says where to
+get it. If a skill is in neither the library nor the project, the **Team** tab says so and can install it into the
+project (the built-in designer uses `impeccable`).
 
 Every agent added to a project is one the orchestrator can call.
 
@@ -172,31 +169,29 @@ advise: the orchestrator asks them when a task needs a decision on approach, sco
 change code. Your own agents join a group with `group:` in their file (or the Group field in the editor); without one
 they show under **Other**.
 
-**Skills.** Claude Code skills in a project's `.claude/skills/` are available to every agent that has the `Skill`
-tool (the built-in frontend-engineer, designer and tester do; add it to others in the agent editor). A project's
-**Skills** tab lists them and installs new ones:
-- **Add skill** takes `owner/repo`, a GitHub link (also to a folder or a `SKILL.md` inside a repo), a git URL, or a
-  local folder, plus one-click picks from your personal `~/.claude/skills`. Shipyard clones it with git (nothing in it
-  runs), shows every skill it found with its `SKILL.md`, file list and any scripts, and copies only the ones you pick
-  into `.claude/skills/<name>`. Repositories that ship a copy per tool are shown once, preferring the Claude Code copy.
-- It commits just the skill's files by default (your other uncommitted work isn't touched), because runs start from
-  your last commit: an uncommitted skill never reaches the agents. Runs already in progress keep the skills they started with.
-- **Remove** deletes the skill; for skills installed by `npx skills` it also removes the folder the link points to and
-  the skill's `skills-lock.json` entry, and commits that.
-- The tab lists agents without the `Skill` tool, with a button to allow each (a library agent gets a project copy).
-- **Set up** (on every skill; highlighted when its SKILL.md names a setup step or context files, and offered right
-  after installing such a skill) opens a dialog with three steps. An agent reads the skill and the project in a scratch
-  checkout (read-only, about a minute) and returns the files the skill needs, e.g. Impeccable's PRODUCT.md and
-  DESIGN.md, plus the few questions only you can answer, each prefilled with a suggestion from your project. You change
-  only what's wrong; the agent writes the files; you review the changes and **Save**, which copies them into the project
-  and commits just them ("Set up skill <name>"). Set-up skills are tagged in the list. Nothing touches the project
-  before Save, and closing the dialog stops the agent.
+### Skills
 
-API: `GET /projects/{id}/skills`, `POST /projects/{id}/skills/preview {source}`,
-`POST /projects/{id}/skills/install {previewId, names, replace?, commit?}`, `DELETE /projects/{id}/skills/{name}?commit=true`,
-`POST /projects/{id}/skills/{name}/setup {commitSkill?}` (the plan and questions; `NOT_COMMITTED` if the skill isn't
-committed and `commitSkill` isn't set), `POST /skill-setups/{sid}/write {answers}`, `POST /skill-setups/{sid}/save {overwrite?}`,
-`DELETE /skill-setups/{sid}`, `POST /projects/{id}/agents/{name}/allow-skills`.
+**Your skills library.** Skills live in one library shared by every project: **Library → Skills**
+(`~/.agents-orchestrator/library/skills/<name>/SKILL.md`). There you can:
+- **Add** from `owner/repo`, a GitHub link (also to a folder or a `SKILL.md` inside a repo), a git URL or a local
+  folder. Shipyard clones it with git (nothing in it runs), shows every skill it found with its files and any scripts,
+  and copies only the ones you pick.
+- **Write** one, or have one **generated** from a description.
+- **Attach** skills to agents (in the agent's editor). A skill's page shows which agents use it.
+
+**In a run,** Shipyard copies the library skills that the run's agents use into the run's copy of the project (a
+project skill of the same name wins), preloads each agent's own skills, and gives it the `Skill` tool exactly when it
+has skills. The copies are taken out before anything is committed, so nothing needs installing per project and the
+repository stays clean.
+
+**Project skills** still work: skills committed in a project's `.claude/skills/` (including ones installed with
+`npx skills`) are open to every agent there, and the **Team** tab lists them. A project can also give an agent a skill
+for that project only (`agentSkills` in `.orchestrator/config.yaml`), without changing the agent's file.
+
+API: `GET|POST /library/skills`, `POST /library/skills/preview {source}`, `POST /library/skills/install {previewId, names}`,
+`POST /library/skills/generate`, `GET|PUT|DELETE /library/skills/{name}`; per project: `GET /projects/{id}/skills`,
+`POST /projects/{id}/skills/new`, `DELETE /projects/{id}/skills/{name}?commit=true`,
+`POST /projects/{id}/agent-skills/set {agent, skill, on}`.
 
 **Per-project settings** live in `<project>/.orchestrator/config.yaml`: project notes every agent
 sees, test command, per-agent model overrides (`lead` is the orchestrator and the chat), and which Claude Code

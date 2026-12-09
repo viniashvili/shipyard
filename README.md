@@ -105,7 +105,7 @@ The orchestrator is a Claude Code session; your agents are its subagents. There 
   <img src="docs/screenshots/crew.png" alt="Crew: the orchestrator in the middle and the agents it called around it">
 </p>
 
-**Agents** are Markdown files, the same format as Claude Code subagents, in groups: Engineering, Product & design, Quality, Leadership, C-level, Marketing & growth. A project starts with the first three; add a group or single agents in its **Team** tab, or write your own for one project or all of them. An agent can list the skills it needs (e.g. a design skill); the Team tab installs them and the agent starts with them loaded.
+**Agents** are Markdown files, the same format as Claude Code subagents, in groups: Engineering, Product & design, Quality, Leadership, C-level, Marketing & growth. A project starts with the first three; add a group or single agents in its **Team** tab, or write your own for one project or all of them. **Skills** live in a library shared by all your projects (**Library → Skills**): add one from GitHub or a folder, write one, or have one generated, then attach it to agents. Every run gives each agent its skills, already loaded, with nothing to install per project.
 
 **The crew learns.** Per project, Shipyard keeps three things that every later run gets:
 
