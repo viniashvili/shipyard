@@ -21,7 +21,7 @@ pub const DEFAULT_MODEL: &str = "sonnet";
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 pub const MAX_DESCRIPTION: usize = 4000;
 
-const DEFAULT_TOOLS: [&str; 10] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill", "WebSearch", "WebFetch", "NotebookEdit"];
+const DEFAULT_TOOLS: [&str; 9] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "WebSearch", "WebFetch", "NotebookEdit"];
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -486,7 +486,7 @@ mod tests {
         v.as_object_mut().unwrap().remove("tools");
         let defaulted = parse_agent_output(&v).unwrap().tools;
         assert_eq!(defaulted, DEFAULT_TOOLS);
-        assert!(defaulted.iter().any(|t| t == "Skill"), "agents can use the project's skills by default");
+        assert!(!defaulted.iter().any(|t| t == "Skill"), "Skill is added at run time, not stored");
         v["model"] = json!(" ");
         let a = parse_agent_output(&v).unwrap();
         assert_eq!(a.model, "sonnet");

@@ -16,7 +16,7 @@ use crate::projects;
 use crate::types::{AgentDef, AgentSkill, Layer, Project, ProjectConfig};
 
 /// Tools of an agent file without a `tools` list. `Skill` = the project's installed Claude Code skills.
-const DEFAULT_TOOLS: [&str; 10] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill", "WebSearch", "WebFetch", "NotebookEdit"];
+const DEFAULT_TOOLS: [&str; 9] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "WebSearch", "WebFetch", "NotebookEdit"];
 
 fn layer_dirs(project_path: Option<&str>) -> Vec<(Layer, PathBuf)> {
     let mut dirs = vec![(Layer::Builtin, builtin_library()), (Layer::Global, global_library())];
@@ -251,7 +251,7 @@ pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) 
     let effort = validate_effort(input.effort.as_deref())?;
     let name = slugify(&input.name);
     let file = target_dir(layer, "agents", project_path)?.join(format!("{name}.md"));
-    let tools = Value::Sequence(input.tools.iter().map(|t| Value::String(t.clone())).collect());
+    let tools = Value::Sequence(input.tools.iter().filter(|t| *t != "Skill").map(|t| Value::String(t.clone())).collect());
     fs::write(&file, agent_to_markdown(&name, &input.description, input.group.as_deref(), input.model.as_deref(), effort.as_deref(), tools, &input.skills, &input.prompt))?;
     Ok(file)
 }
@@ -465,6 +465,17 @@ mod tests {
         let err = save_agent(Layer::Project, &input, Some(dir.to_str().unwrap())).unwrap_err().to_string();
         assert!(err.contains("effort must be one of low, medium, high, xhigh, max"), "{err}");
         assert!(!dir.exists(), "nothing may be created");
+    }
+
+    #[test]
+    fn save_agent_does_not_store_the_skill_tool() {
+        let dir = std::env::temp_dir().join(format!("shipyard-skilltool-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".claude/agents")).unwrap();
+        let input = AgentInput { name: "dev".into(), description: String::new(), model: None, effort: None, tools: vec!["Read".into(), "Skill".into()], skills: vec![], group: None, prompt: "p".into() };
+        let file = save_agent(Layer::Project, &input, Some(dir.to_str().unwrap())).unwrap();
+        assert_eq!(parse_agent(&file, Layer::Project).unwrap().tools, vec!["Read"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
