@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, GraduationCap, Library as LibraryIcon, Plus, RefreshCw, Sparkles, Target, Trash2, X } from 'lucide-react';
+import { BookOpen, GraduationCap, Library as LibraryIcon, Plus, RefreshCw, Target, Trash2, X } from 'lucide-react';
 import { api, fetchCatalog, setEnabled, useFetch, type AgentDef, type CatalogItem, type Library } from '../api.ts';
 import { Action, Chev, ErrorNote, Markdown, Modal, Tabs, toast } from '../components.tsx';
 import { useUi } from '../ui.tsx';
@@ -17,11 +17,9 @@ const SOURCE_LABEL: Record<string, string> = { project: 'Project', global: 'Your
 export function ProjectDefs({ projectId }: { projectId: string }) {
   const ui = useUi();
   const lib = useFetch<Library>(`/library?project=${projectId}`);
-  const needed = useFetch<{ needed: { name: string; source?: string; agents: string[] }[] }>(`/projects/${projectId}/agent-skills`);
   const lessons = useFetch<Lessons>(`/projects/${projectId}/lessons`);
   const briefs = useFetch<Briefs>(`/projects/${projectId}/briefs`);
   const guides = useFetch<Guide[]>(`/projects/${projectId}/guides`);
-  const skills = useFetch<ProjectSkills>(`/projects/${projectId}/skills`);
   /** The agent open in the edit dialog; `customize` for a library one (saving makes a project copy). */
   const [editing, setEditing] = useState<{ def: AgentDef; customize: boolean }>();
   const [creating, setCreating] = useState(false);
@@ -43,14 +41,7 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
 
   useEffect(() => { setCreating(false); setEditing(undefined); }, [projectId]);
 
-  const reload = () => { lib.reload(); needed.reload(); ui.reloadProjects(); };
-  const missing = needed.data?.needed ?? [];
-  const installSkills = async () => {
-    const r = await api<{ names: string[] }>('POST', `/projects/${projectId}/agent-skills/install`, { names: missing.map((s) => s.name) });
-    needed.reload();
-    toast({ text: `Installed ${r.names.join(', ')}` });
-  };
-
+  const reload = () => { lib.reload(); ui.reloadProjects(); };
   /** A library agent leaves this project only (with undo); the project's own file is deleted. */
   const remove = async (item: AgentDef) => {
     if (item.source === 'project') {
@@ -100,16 +91,6 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
         <div className="note bad row"><span>{lib.error}</span><span className="spacer" /><button className="btn small" onClick={lib.reload}>Retry</button></div>
       ) : !lib.data ? <p className="hint">Loading…</p> : (
         <>
-        {missing.length > 0 && (
-          <div className="note info row wrap">
-            <span>
-              Your agents use skills this project doesn't have yet:{' '}
-              {missing.map((s, i) => <span key={s.name}>{i > 0 && ', '}<b>{s.name}</b> ({s.agents.join(', ')})</span>)}.
-            </span>
-            <span className="spacer" />
-            <Action small onRun={installSkills}>Install {missing.length === 1 ? 'it' : 'them'}</Action>
-          </div>
-        )}
         <div className="row wrap">
           {addable.length > 0 && <span className="hint">Add a group:</span>}
           {addable.map(([g, names]) => (
@@ -128,10 +109,6 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
             ))}
           </GroupSection>
         ))}
-        {skills.data && (
-          <SkillsSection data={skills.data}
-            shipyard={['project-playbook', ...(guides.data ?? []).map((g) => g.name)]} />
-        )}
         {briefs.data && <BriefsSection projectId={projectId} briefs={briefs.data} agents={items.map((i) => i.name)} onChange={briefs.setData} />}
         {guides.data && <GuidesSection projectId={projectId} guides={guides.data} onChange={guides.setData} />}
         {lessons.data && <LessonsSection projectId={projectId} lessons={lessons.data} onChange={lessons.setData} />}
@@ -246,27 +223,6 @@ function GuidesSection({ projectId, guides, onChange }: { projectId: string; gui
           ))}
         </div>
       )}
-    </section>
-  );
-}
-
-interface ProjectSkills { skills: { name: string; description: string }[]; agentSkills?: Record<string, string[]> }
-
-/** The project's own skills (committed in its repo), read-only. Add and manage skills in Library > Skills. */
-function SkillsSection({ data, shipyard }: { data: ProjectSkills; shipyard: string[] }) {
-  const list = data.skills.filter((s) => !shipyard.includes(s.name) && !s.name.startsWith('lessons-'));
-  if (list.length === 0) return null;
-  return (
-    <section className="def-group" aria-label="Skills">
-      <h2 className="def-group-title"><Sparkles size={13} /> Project skills <span className="def-group-count">{list.length}</span></h2>
-      <div className="stack" style={{ gap: 8 }}>
-        {list.map((s) => (
-          <div key={s.name} className="ac-box skill-row">
-            <div className="skill-head"><b>{s.name}</b><span className="muted guide-desc">{s.description}</span></div>
-          </div>
-        ))}
-      </div>
-      <p className="hint">Skills for all your projects live in Library &gt; Skills.</p>
     </section>
   );
 }
