@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, Check, Minus, Orbit, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Check, Minus, Orbit, X } from 'lucide-react';
 import { navigate, usePath, type Run } from '../api.ts';
 import { Link, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
@@ -27,49 +27,57 @@ export function crewNodes(run: Run): Node[] {
   });
 }
 
-/** Runs the Crew page shows: the picked one, else every working run, else the most recent run. */
-export function crewRuns(runs: Run[], picked?: string | null): Run[] {
+/** Runs the list shows: every working run (oldest first), else the most recent run. */
+export function crewRuns(runs: Run[]): Run[] {
   const sorted = [...runs].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const chosen = picked && sorted.find((r) => r.id === picked);
-  if (chosen) return [chosen];
   const live = sorted.filter(isLive).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return live.length ? live : sorted.slice(0, 1);
 }
 
-/** Every working run's crew: the orchestrator in the middle, the agents it called around it. One box per run. */
+/** The short "what is happening now" line of a run. */
+export function crewDoing(run: Run): string | undefined {
+  if (!isLive(run)) return undefined;
+  const working = crewNodes(run).filter((n) => n.state === 'working').length;
+  return working ? `${working} agent${working === 1 ? '' : 's'} working` : run.status === 'queued' ? 'Waiting to start' : 'Orchestrator is planning';
+}
+
+/** Working runs as compact cards; a card opens that run's crew (?run=<id>). */
 export function CrewPage() {
   const ui = useUi();
   const path = usePath();
   const picked = new URLSearchParams(path.split('?')[1] ?? '').get('run');
-  const shown = crewRuns(ui.runs, picked);
+  const detail = picked ? ui.runs.find((r) => r.id === picked) : undefined;
+  const shown = crewRuns(ui.runs);
   const live = ui.runs.filter(isLive).length;
   const [, tick] = useState(0);
+  const ticking = detail ? isLive(detail) : shown.some(isLive);
 
   useEffect(() => {
-    if (!shown.some(isLive)) return;
+    if (!ticking) return;
     const t = setInterval(() => tick((x) => x + 1), 1000);
     return () => clearInterval(t);
-  }, [shown.some(isLive)]);
+  }, [ticking]);
 
-  const recent = [...ui.runs].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 30);
-  const picker = recent.length > 0 && (
-    <select aria-label="Show a run" value={picked && shown[0]?.id === picked ? picked : ''} onChange={(e) => navigate(e.target.value ? `/crew?run=${e.target.value}` : '/crew')} className="crew-pick">
-      <option value="">{live ? `Working now (${live})` : 'Latest run'}</option>
-      {recent.map((r) => <option key={r.id} value={r.id}>{isLive(r) ? '● ' : ''}{firstLine(r.prompt).slice(0, 60)}</option>)}
-    </select>
-  );
-  const sub = picked && shown[0]?.id === picked ? undefined : live ? `${live} working` : 'nothing working';
+  if (detail) {
+    return (
+      <>
+        <Topbar icon={<Orbit size={17} className="muted" />} title="Crew" />
+        <div className="scroll"><div className="page"><CrewDetail run={detail} /></div></div>
+      </>
+    );
+  }
 
   return (
     <>
-      <Topbar icon={<Orbit size={17} className="muted" />} title="Crew" sub={sub} actions={picker} />
+      <Topbar icon={<Orbit size={17} className="muted" />} title="Crew" sub={live ? `${live} working` : 'nothing working'} />
       <div className="scroll">
         <div className="page">
+          {picked && <p className="hint">That run no longer exists.</p>}
           {shown.length === 0 ? <p className="hint">No runs yet. Start one from a project's chat, and its crew shows up here.</p> : (
             <>
-              {!live && !picked && <p className="hint">Nothing is working right now. This is the latest run.</p>}
-              <div className={`crew-grid ${shown.length > 1 ? 'many' : ''}`}>
-                {shown.map((r) => <CrewBox key={r.id} run={r} compact={shown.length > 1} />)}
+              {!live && <p className="hint">Nothing is working right now. This is the latest run.</p>}
+              <div className="crew-list">
+                {shown.map((r) => <CrewCard key={r.id} run={r} />)}
               </div>
             </>
           )}
@@ -79,34 +87,64 @@ export function CrewPage() {
   );
 }
 
-/** One run: what it is, where, how long and how busy on the outside; its crew as a star inside. */
-function CrewBox({ run, compact }: { run: Run; compact: boolean }) {
+function useMeta(run: Run) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === run.projectId);
-  const nodes = crewNodes(run);
-  const working = nodes.filter((n) => n.state === 'working').length;
-  const state = runState(run);
   const live = isLive(run);
   const calls = run.invocations.filter((i) => i.agent && i.agent !== 'orchestrator').length;
-  const doing = live ? (working ? `${working} agent${working === 1 ? '' : 's'} working` : 'Orchestrator is planning') : undefined;
+  return { project, live, calls, state: runState(run), doing: crewDoing(run) };
+}
 
+function Meta({ run }: { run: Run }) {
+  const { project, live, calls, doing } = useMeta(run);
   return (
-    <section className="block crew-box" aria-label={firstLine(run.prompt)}>
+    <div className="meta-line">
+      {project && <b>{project.name}</b>}
+      <span>{duration(run.createdAt, live ? undefined : run.updatedAt)}</span>
+      <span>{calls} agent call{calls === 1 ? '' : 's'}</span>
+      {doing && <span className="crew-doing">{doing}</span>}
+    </div>
+  );
+}
+
+/** Metadata only: title, project, status, time, calls, what is happening now. */
+function CrewCard({ run }: { run: Run }) {
+  const { state } = useMeta(run);
+  const open = () => navigate(`/crew?run=${run.id}`);
+  return (
+    <div
+      className="block run-card"
+      role="link"
+      tabIndex={0}
+      aria-label={`Show crew: ${firstLine(run.prompt)}`}
+      onClick={open}
+      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); }}
+    >
       <div className="block-head">
-        <StatusIcon status={run.merged ? 'done' : run.status} size={15} />
-        <span className="title crew-title">{firstLine(run.prompt)}</span>
-        <span className="aside">
-          <span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span>
-          <Link to={`/runs/${run.id}`} className="btn small ghost">Open run <ArrowUpRight size={13} /></Link>
-        </span>
+        <StatusIcon status={run.merged ? 'done' : run.status} size={16} />
+        <span className="title run-card-title">{firstLine(run.prompt)}</span>
+        <span className="aside"><span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span></span>
       </div>
-      <div className="meta-line crew-meta">
-        {project && <b>{project.name}</b>}
-        <span>{duration(run.createdAt, live ? undefined : run.updatedAt)}</span>
-        <span>{calls} agent call{calls === 1 ? '' : 's'}</span>
-        {doing && <span className="crew-doing">{doing}</span>}
+      <div className="block-body"><Meta run={run} /></div>
+    </div>
+  );
+}
+
+/** One run's full schema: the orchestrator in the middle, the agents it called around it. */
+function CrewDetail({ run }: { run: Run }) {
+  const { state } = useMeta(run);
+  const nodes = crewNodes(run);
+  return (
+    <section className="crew-detail" aria-label={firstLine(run.prompt)}>
+      <Link to="/crew" className="btn small ghost crew-back"><ArrowLeft size={13} /> All crews</Link>
+      <div className="crew-detail-head">
+        <StatusIcon status={run.merged ? 'done' : run.status} size={16} />
+        <h2 className="crew-title">{firstLine(run.prompt)}</h2>
+        <span className={`badge tone-${BADGE[state.tone]}`}>{state.label}</span>
+        <Link to={`/runs/${run.id}`} className="btn small ghost">Open run <ArrowUpRight size={13} /></Link>
       </div>
-      <Star run={run} nodes={nodes} compact={compact} />
+      <Meta run={run} />
+      <Star run={run} nodes={nodes} compact={false} />
     </section>
   );
 }

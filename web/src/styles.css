@@ -433,18 +433,16 @@ details[open] > summary { margin-bottom: 8px; }
 .simple-details { align-self: flex-start; }
 .split.lib > .card { background: color-mix(in srgb, var(--card) 55%, transparent); border-color: var(--line); backdrop-filter: blur(12px); }
 /* Crew: one box per run; inside, the orchestrator in the middle and its agents on a soft ring around it. */
-.crew-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); width: 100%; max-width: 1240px; margin: 0 auto; }
-.crew-grid.many { grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); }
-.crew-pick { width: 280px; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
-.crew-box { display: flex; flex-direction: column; min-width: 0; border-radius: 14px; }
-.crew-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.crew-box .block-head .aside .btn { display: inline-flex; align-items: center; gap: 4px; }
-.crew-meta { padding: 10px 16px 0; }
+.crew-list { display: flex; flex-direction: column; gap: var(--gap); width: 100%; max-width: 1240px; margin: 0 auto; }
+.crew-detail { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 1240px; margin: 0 auto; min-width: 0; }
+.crew-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.crew-detail-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.crew-detail-head .btn { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.crew-title { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crew-doing { color: var(--run); }
 .crew-stage {
   /* The margins hold the labels of the top and bottom agents, which hang outside their points. */
   position: relative; aspect-ratio: 16 / 9; min-height: 380px; max-height: calc(100vh - 330px); margin: 64px 40px 60px;
-  background: radial-gradient(ellipse 45% 40% at 50% 50%, rgba(var(--ink-rgb), 0.035), transparent 70%);
 }
 .crew-stage.compact { aspect-ratio: 4 / 3; min-height: 300px; margin: 60px 28px 56px; }
 .crew-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
@@ -504,7 +502,6 @@ details[open] > summary { margin-bottom: 8px; }
   .crew-node, .crew-stage.compact .crew-node { width: 92px; }
   .crew-act { -webkit-line-clamp: 1; }
   .crew-node.center { width: 120px; }
-  .crew-box .block-head .badge { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .crew-line.working, .crew-node.working .crew-avatar { animation: none; } .crew-node, .crew-avatar { transition: none; } }
 .call-quiet { color: var(--text-3); }
