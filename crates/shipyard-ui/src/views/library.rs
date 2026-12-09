@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FontWeight, IntoElement, Render, SharedString,
-    Subscription, Window, deferred, div, px,
+    Subscription, Window, div, px,
 };
 use serde_json::{Value, json};
 
@@ -239,7 +239,7 @@ pub(crate) fn agent_box(t: &Theme, name: &str, size: f32) -> gpui::Div {
         .rounded(t.radius)
         .bg(with_alpha(c, 0.13))
         .text_color(c)
-        .child(icon(IconName::Bot, size))
+        .child(icon(crate::components::icons::agent_icon(name), size))
 }
 
 /// One agent as a card; the same in the Library and a project's Team tab.
@@ -336,6 +336,7 @@ pub(crate) fn def_card(
             div()
                 .text_size(px(12.5))
                 .text_color(t.text_dim)
+                .text_ellipsis()
                 .line_clamp(2)
                 .child(if def.description.is_empty() {
                     "No description.".to_string()
@@ -651,43 +652,12 @@ impl LibraryEditor {
     fn menu_button(
         &self,
         key: String,
-        t: &Theme,
+        _t: &Theme,
         items: Vec<MenuItem>,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.menu.as_deref() == Some(key.as_str());
-        let k2 = key.clone();
-        let trigger = btn(
-            SharedString::from(format!("menu-{key}")),
-            BtnKind::Ghost,
-            true,
-            true,
-            t,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.menu = if this.menu.as_deref() == Some(k2.as_str()) {
-                None
-            } else {
-                Some(k2.clone())
-            };
-            cx.stop_propagation();
-            cx.notify();
-        }))
-        .child(icon(IconName::MoreHorizontal, 15.0).text_color(t.text_dim));
-        div()
-            .relative()
-            .child(trigger)
-            .children(open.then(|| {
-                deferred(
-                    div()
-                        .absolute()
-                        .top_full()
-                        .right_0()
-                        .mt(px(4.0))
-                        .child(Menu::new(items)),
-                )
-                .with_priority(1)
-            }))
+        Menu::new(items)
+            .id(SharedString::from(format!("menu-{key}")))
             .into_any_element()
     }
 }

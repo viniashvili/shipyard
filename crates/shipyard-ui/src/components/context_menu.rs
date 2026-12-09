@@ -63,8 +63,7 @@ impl RenderOnce for ContextMenu {
         let key_state = state.clone();
         div()
             .id("context-backdrop")
-            .absolute()
-            .inset_0()
+            .size_full()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| Overlay::close_context(cx))
             .on_mouse_down(MouseButton::Right, |_, _, cx| Overlay::close_context(cx))

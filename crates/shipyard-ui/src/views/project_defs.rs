@@ -498,6 +498,7 @@ impl ProjectDefsView {
             )
             .child(
                 div()
+                    .text_ellipsis()
                     .line_clamp(2)
                     .text_color(t.text_dim)
                     .text_size(px(12.5))

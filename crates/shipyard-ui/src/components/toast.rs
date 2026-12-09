@@ -93,7 +93,7 @@ pub fn toast_error(cx: &mut App, text: impl Into<SharedString>) {
 }
 
 /// The stack of toasts; mount once above the app.
-pub fn host(cx: &App) -> AnyElement {
+pub fn host(window: &gpui::Window, cx: &App) -> AnyElement {
     let Some(state) = cx.try_global::<Toasts>() else {
         return div().into_any_element();
     };
@@ -145,15 +145,22 @@ pub fn host(cx: &App) -> AnyElement {
                     .on_click(move |_, cx| dismiss(cx, id)),
             )
     });
-    div()
-        .absolute()
-        .left(px(16.0))
-        .bottom(px(16.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .children(rows)
-        .into_any_element()
+    if state.items.is_empty() {
+        return div().into_any_element();
+    }
+    super::modal::layer(
+        window,
+        120,
+        div()
+            .absolute()
+            .left(px(16.0))
+            .bottom(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .children(rows),
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]
