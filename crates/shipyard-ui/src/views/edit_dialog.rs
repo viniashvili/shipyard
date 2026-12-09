@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::api::{ApiError, Client};
 use crate::components::icons::{IconName, icon};
-use crate::components::modal::{Modal, Overlay};
+use crate::components::modal::{Modal, Overlay, layer};
 use crate::components::tabs::RadioSeg;
 use crate::state::AppState;
 use crate::theme::Theme;
@@ -19,7 +19,7 @@ use crate::types::{Layer, Library};
 use gpui::AppContext;
 
 use super::dialogs::{AppCb, BtnKind, NameCb, btn_text, call_app, hint, run_cb, say, say_err};
-use super::edit_with_ai::EditWithAiView;
+use super::edit_with_ai::{EditWithAiEvent, EditWithAiView};
 use super::library::{AgentForm, AgentFormEvent, AgentFormProps};
 
 /// How the dialog edits.
@@ -160,14 +160,24 @@ impl EditDialogBody {
                 .map(|a| a.name.clone())
                 .unwrap_or_default();
             let project = self.project_id.clone();
-            self.ai = Some(cx.new(|cx| EditWithAiView::new(project, name, window, cx)));
+            let ai = cx.new(|cx| {
+                let mut v = EditWithAiView::new(project, name, window, cx);
+                v.embedded = true;
+                v
+            });
+            let sub = cx.subscribe_in(&ai, window, |this, _, ev, w, cx| match ev {
+                EditWithAiEvent::Applied(n) => (this.on_ai_applied)(n.clone(), cx),
+                EditWithAiEvent::Closed => this.set_how(How::Manual, w, cx),
+            });
+            self._subs.push(sub);
+            self.ai = Some(ai);
         }
         cx.notify();
     }
 }
 
 impl Render for EditDialogBody {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx).clone();
         let form = self.form.clone();
         let close = run_cb(cx, |this: &mut Self, _, cx| {
@@ -179,7 +189,7 @@ impl Render for EditDialogBody {
                 Overlay::close(cx);
             }
         });
-        let mut modal = Modal::new(self.title.clone(), close).wide(true);
+        let mut modal = Modal::new(self.title.clone(), close).tall(true);
         if self.current.is_some() {
             let how = self.how;
             modal = modal.child(
@@ -207,7 +217,10 @@ impl Render for EditDialogBody {
         }
         modal = match (self.how, &self.ai) {
             (How::Ai, Some(ai)) => modal.child(ai.clone()),
-            _ => modal.child(form),
+            _ => {
+                let foot = form.update(cx, |f, cx| f.foot(cx));
+                modal.child(form).footer(foot)
+            }
         };
         let leave = self.switch_to.map(|to| {
             Modal::new(
@@ -292,8 +305,11 @@ impl Render for EditDialogBody {
             )
             .child(format!("Delete {name}?"))
         });
-        let _ = &self.on_ai_applied;
-        div().child(modal).children(leave).children(delete)
+        div()
+            .size_full()
+            .child(modal)
+            .children(leave.map(|m| layer(window, 120, m)))
+            .children(delete.map(|m| layer(window, 120, m)))
     }
 }
 
