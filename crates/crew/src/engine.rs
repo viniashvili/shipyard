@@ -20,11 +20,13 @@ use crate::error::coded;
 use crate::git::{self, MergeResult};
 use crate::library::{load_project_agents, resolve_model};
 use crate::models::effective_effort;
-use crate::paths::{clip, ensure_dir, now, project_runs_dir, worktrees_root};
+use crate::paths::{clip, ensure_dir, now, orch_home, project_runs_dir, worktrees_root};
 use crate::projects::{get_project, load_config};
 use crate::settings::{self, Settings};
 use crate::store::{SharedRun, Store};
 use crate::system_agents::resolve_chat_model;
+use crate::briefs;
+use crate::guides;
 use crate::lessons::{self, Lessons};
 use crate::types::*;
 
@@ -92,6 +94,8 @@ struct Ctx {
     token: CancellationToken,
     /// Labels of agent calls still working when the last orchestrator session ended (and so were stopped).
     cut: Mutex<Vec<String>>,
+    /// Guides put into the worktree for the session (relative paths); taken out again before each commit.
+    placed: Mutex<Vec<String>>,
 }
 
 pub struct Engine {
@@ -193,6 +197,7 @@ impl Engine {
             session_id: None,
             summary: None,
             learned: vec![],
+            guides: vec![],
             invocations: vec![],
             error: None,
             merged: None,
@@ -349,7 +354,11 @@ impl Engine {
 
         // What the team has learned (from every run, merged or not) goes into the project's skills too.
         let learned = lessons::load(&project.id, repo);
-        match lessons::write_skills(repo, &learned) {
+        let written = lessons::write_skills(repo, &learned).and_then(|mut paths| {
+            paths.extend(guides::write_to_repo(repo, &guides::list(&project.id, repo))?);
+            Ok(paths)
+        });
+        match written {
             Ok(paths) if !paths.is_empty() => {
                 if let Err(e) = git::commit_paths(repo, &paths, "Shipyard: update what the agents learned").await {
                     self.info(run_id, format!("Couldn't commit the learned lessons: {e}"));
@@ -461,13 +470,18 @@ impl Engine {
             git::add_worktree(Path::new(&project.path), &worktree, &branch, &branch).await?;
             self.info(run_id, "Recreated this run's project copy from its branch.");
         }
-        let ctx = Ctx { run_id: run_id.to_string(), run, project, config, settings: settings::current(), worktree, token, cut: Mutex::default() };
+        let ctx = Ctx { run_id: run_id.to_string(), run, project, config, settings: settings::current(), worktree, token, cut: Mutex::default(), placed: Mutex::default() };
         self.set_aside_leftovers(&ctx).await?;
         link_dependencies(Path::new(&ctx.project.path), &ctx.worktree).await;
         let start = git::head_commit(&ctx.worktree).await?;
 
+        self.tailor_missing(&ctx).await;
+
         let title = ctx.run.lock().prompt.lines().next().unwrap_or_default().to_string();
-        self.update(&ctx.run, |r| r.learned.clear());
+        self.update(&ctx.run, |r| {
+            r.learned.clear();
+            r.guides.clear();
+        });
         let mut fix: Option<String> = None;
         for round in 0..=FIX_ROUNDS {
             let mut res = self.orchestrate(&ctx, fix.take()).await?;
@@ -490,6 +504,11 @@ impl Engine {
                 let changes: Vec<lessons::Change> = serde_json::from_value(changes.clone()).unwrap_or_default();
                 self.save_lessons(&ctx, &changes)?;
             }
+            if let Some(changes) = out.get("guides").filter(|v| v.is_array()) {
+                let changes: Vec<guides::Change> = serde_json::from_value(changes.clone()).unwrap_or_default();
+                self.save_guides(&ctx, &changes)?;
+            }
+            self.take_guides_out(&ctx).await;
 
             git::commit_all(&ctx.worktree, &format!("[orch] {}", clip(&title, 60))).await?;
             if git::head_commit(&ctx.worktree).await? != start {
@@ -524,6 +543,78 @@ impl Engine {
             self.store.log(run_id, None, LogKind::Error, error);
         }
         Ok(())
+    }
+
+    /// Write, update or remove how-to guides, as the orchestrator asked.
+    fn save_guides(&self, ctx: &Ctx, changes: &[guides::Change]) -> Result<()> {
+        let done = guides::apply(&ctx.project.id, Path::new(&ctx.project.path), changes)?;
+        if done.is_empty() {
+            return Ok(());
+        }
+        self.update(&ctx.run, |r| {
+            for name in &done {
+                if !r.guides.contains(name) {
+                    r.guides.push(name.clone());
+                }
+            }
+        });
+        self.info(&ctx.run_id, format!("Updated the how-to guides: {}.", done.join(", ")));
+        Ok(())
+    }
+
+    /// Put the project's current guides into the worktree as skills, for the session about to start.
+    fn put_guides_in(&self, ctx: &Ctx) {
+        match guides::place(&ctx.worktree, &guides::list(&ctx.project.id, Path::new(&ctx.project.path))) {
+            Ok(paths) => ctx.placed.lock().extend(paths),
+            Err(e) => self.info(&ctx.run_id, format!("Couldn't put the how-to guides in place: {e}")),
+        }
+    }
+
+    /// Take the guides out again before committing, so they never go into a run's branch (merges write them).
+    async fn take_guides_out(&self, ctx: &Ctx) {
+        let placed = std::mem::take(&mut *ctx.placed.lock());
+        for rel in placed {
+            let restored = git::git(&ctx.worktree, &["checkout", "HEAD", "--", &rel], true).await.is_ok_and(|o| o.code == 0);
+            if !restored {
+                let file = ctx.worktree.join(&rel);
+                let _ = fs::remove_file(&file);
+                if let Some(dir) = file.parent() {
+                    let _ = fs::remove_dir(dir);
+                }
+            }
+        }
+    }
+
+    /// Brief the project's agents that have no brief yet (the first run, or newly added agents).
+    async fn tailor_missing(&self, ctx: &Ctx) {
+        let agents = load_project_agents(&ctx.project);
+        let have = briefs::load(&ctx.project.id);
+        let missing: Vec<&AgentDef> = agents.values().filter(|a| !have.agents.contains_key(&a.name)).collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.info(&ctx.run_id, format!("Tailoring {} agent{} to this project…", missing.len(), if missing.len() == 1 { "" } else { "s" }));
+        let model = resolve_chat_model(None, ctx.config.models.as_ref(), &ctx.settings);
+        let log = match self.store.dir(&ctx.run_id) {
+            Ok(d) => d.join("logs").join("tailor.jsonl"),
+            Err(_) => return,
+        };
+        match briefs::generate(&ctx.worktree, &missing, &model, log, ctx.token.child_token()).await.and_then(|b| briefs::save(&ctx.project.id, &b).map(|_| b.len())) {
+            Ok(n) => self.info(&ctx.run_id, format!("Tailored {n} agent{} to this project.", if n == 1 { "" } else { "s" })),
+            Err(e) => self.info(&ctx.run_id, format!("Couldn't tailor the agents (they work without it): {e}")),
+        }
+    }
+
+    /// Rewrite every enabled agent's brief from the project as it is now.
+    pub async fn retailor(&self, project_id: &str) -> Result<briefs::Briefs> {
+        let project = get_project(project_id)?;
+        let config = load_config(&project);
+        let agents = load_project_agents(&project);
+        let list: Vec<&AgentDef> = agents.values().collect();
+        let model = resolve_chat_model(None, config.models.as_ref(), &settings::current());
+        let log = orch_home().join("briefs").join(format!("{project_id}.log.jsonl"));
+        let new = briefs::generate(Path::new(&project.path), &list, &model, log, CancellationToken::new()).await?;
+        briefs::save(project_id, &new)
     }
 
     /// Apply the orchestrator's lesson changes (for the project or its own agents) and note what was added.
@@ -561,7 +652,11 @@ impl Engine {
         let models: HashMap<String, String> = agents.values().map(|a| (a.name.clone(), self.agent_model(ctx, model_override.as_deref(), a))).collect();
         let agents_file = self.store.dir(&ctx.run_id)?.join("agents.json");
         let learned = lessons::load(&ctx.project.id, Path::new(&ctx.project.path));
-        fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &self.agent_context(ctx, &artifacts, &learned), &learned))?)?;
+        let briefed = briefs::load(&ctx.project.id);
+        self.put_guides_in(ctx);
+        let installed = installed_skills(&ctx.worktree);
+        let context = self.agent_context(ctx, &artifacts, &learned);
+        fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &context, &learned, &briefed, &installed))?)?;
         let model = model_override.clone().unwrap_or_else(|| resolve_chat_model(None, ctx.config.models.as_ref(), &ctx.settings));
         let tools = session_tools(&agents);
 
@@ -830,6 +925,13 @@ impl Engine {
             known.push(format!("## {agent}\n{}", bullets(rules)));
         }
         parts.push(format!("# What the team has learned (current lessons; each agent already gets the project's and its own)\n{}", known.join("\n\n")));
+        let guides = guides::list(&ctx.project.id, Path::new(&ctx.project.path));
+        parts.push(if guides.is_empty() {
+            "# How-to guides\nNone yet.".into()
+        } else {
+            let list: Vec<String> = guides.iter().map(|g| format!("- {} ({}): {}", g.name, guides::rel_path(&g.name), g.description)).collect();
+            format!("# How-to guides (project skills every agent can load; read one before updating it)\n{}", list.join("\n"))
+        });
         parts.join("\n\n")
     }
 
@@ -904,24 +1006,43 @@ fn new_session_id() -> String {
 }
 
 /// The project's agents as Claude Code subagents (`--agents`): each one's role prompt plus where it works.
-fn agents_json(agents: &IndexMap<String, AgentDef>, models: &HashMap<String, String>, context: &str, learned: &Lessons) -> Value {
+fn agents_json(agents: &IndexMap<String, AgentDef>, models: &HashMap<String, String>, context: &str, learned: &Lessons, briefed: &briefs::Briefs, installed: &[String]) -> Value {
     let mut out = serde_json::Map::new();
     for a in agents.values() {
         let model = models.get(&a.name).cloned().unwrap_or_else(|| "inherit".into());
+        let brief = briefed.agents.get(&a.name).map(|b| format!("\n\n# Your part in this project\n{b}")).unwrap_or_default();
         let own = learned.agent(&a.name);
         let own = if own.is_empty() { String::new() } else { format!("\n\n# Your lessons in this project (from earlier runs; follow them)\n{}", bullets(own)) };
         let mut def = json!({
             "description": if a.description.trim().is_empty() { a.name.clone() } else { a.description.clone() },
-            "prompt": format!("{}\n\n{context}{own}", a.prompt),
+            "prompt": format!("{}\n\n{context}{brief}{own}", a.prompt),
             "tools": a.tools,
             "model": model,
         });
         if let Some(e) = effective_effort(&model, a.effort.as_deref()) {
             def["effort"] = json!(e);
         }
+        // Its skills that the project has: loaded when it starts, not left for it to find.
+        let preload: Vec<&str> = a.skills.iter().map(|s| s.name.as_str()).filter(|n| installed.iter().any(|i| i == n)).collect();
+        if !preload.is_empty() {
+            def["skills"] = json!(preload);
+        }
         out.insert(a.name.clone(), def);
     }
     Value::Object(out)
+}
+
+/// Names of the skills in a project folder (`.claude/skills/<name>/SKILL.md`).
+fn installed_skills(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir.join(".claude/skills"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("SKILL.md").exists())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
 }
 
 /// The agents as a list under group headings, in the library's group order; ungrouped ones last.
@@ -964,6 +1085,21 @@ fn outcome_schema() -> Value {
         "properties": {
             "status": { "type": "string", "enum": ["done", "question"] },
             "summary": { "type": "string", "description": "For done: what changed, how it was checked, anything left open. For question: the question for the user." },
+            "guides": {
+                "type": "array",
+                "description": "Only when this run showed how a repeatable kind of change is done here: how-to guides to write, update (send the whole new guide) or remove. Omit otherwise.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Short kebab-case name of the kind of change, e.g. add-api-endpoint." },
+                        "description": { "type": "string", "description": "One sentence: what the guide covers and when to use it (agents pick guides by it)." },
+                        "body": { "type": "string", "description": "Markdown: conventions, steps, how to check, common mistakes. Under about 60 lines." },
+                        "remove": { "type": "boolean", "description": "True to delete the guide (description and body can then be empty)." }
+                    },
+                    "required": ["name", "description", "body"],
+                    "additionalProperties": false
+                }
+            },
             "lessons": {
                 "type": "array",
                 "description": "Only when this run taught something or proved a lesson wrong: changes to the lessons. Omit otherwise.",
@@ -1166,12 +1302,21 @@ mod tests {
         let mut agents = IndexMap::new();
         agents.insert("eng".into(), agent("eng", &["Edit"]));
         let models = HashMap::from([("eng".to_string(), "opus".to_string())]);
-        let v = agents_json(&agents, &models, "# Where you work", &Lessons::default());
+        let none = briefs::Briefs::default();
+        let v = agents_json(&agents, &models, "# Where you work", &Lessons::default(), &none, &[]);
         assert_eq!(v["eng"]["description"], "eng role");
         assert_eq!(v["eng"]["prompt"], "You are eng.\n\n# Where you work");
         let learned = Lessons { agents: [("eng".to_string(), vec!["Use pnpm".to_string()])].into_iter().collect(), ..Default::default() };
-        let v = agents_json(&agents, &models, "# Where you work", &learned);
+        let v = agents_json(&agents, &models, "# Where you work", &learned, &none, &[]);
         assert_eq!(v["eng"]["prompt"], "You are eng.\n\n# Where you work\n\n# Your lessons in this project (from earlier runs; follow them)\n- Use pnpm");
+        assert!(v["eng"].get("skills").is_none());
+        // Its brief comes before its lessons; its skills the project has are preloaded, missing ones aren't.
+        let briefed = briefs::Briefs { agents: [("eng".to_string(), "- Owns src/api".to_string())].into_iter().collect() };
+        let mut with_skills = agents.clone();
+        with_skills["eng"].skills = vec![AgentSkill { name: "add-endpoint".into(), source: None }, AgentSkill { name: "absent".into(), source: None }];
+        let v = agents_json(&with_skills, &models, "# Where you work", &learned, &briefed, &["add-endpoint".to_string(), "other".to_string()]);
+        assert!(v["eng"]["prompt"].as_str().unwrap().contains("# Where you work\n\n# Your part in this project\n- Owns src/api\n\n# Your lessons"));
+        assert_eq!(v["eng"]["skills"], json!(["add-endpoint"]));
         assert_eq!(v["eng"]["tools"], json!(["Edit"]));
         assert_eq!(v["eng"]["model"], "opus");
         assert!(v["eng"].get("effort").is_none());

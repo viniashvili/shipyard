@@ -129,6 +129,8 @@ export interface Run {
   summary?: string;
   /** Lessons this run added: for one agent, or (no agent) for the whole team. */
   learned?: Learned[];
+  /** How-to guides this run wrote or updated. */
+  guides?: string[];
   /** The orchestrator's sessions and every agent call it made, in order. */
   invocations: Invocation[];
   error?: string;
@@ -212,3 +214,9 @@ export interface Learned { agent?: string; rule: string }
 
 /** What a project's agents have learned: rules for the whole team and for each agent. */
 export interface Lessons { project: string[]; agents: Record<string, string[]> }
+
+/** A how-to guide: how one kind of change is done in a project (a project skill kept by the orchestrator). */
+export interface Guide { name: string; description: string; body: string }
+
+/** Each agent's brief for a project: what it owns there, how it checks its work, the project's hard rules. */
+export interface Briefs { agents: Record<string, string> }

@@ -1,6 +1,7 @@
 //! Shipyard core: an orchestrator that runs a team of AI agents on any git project.
 
 pub mod api;
+pub mod briefs;
 pub mod chat;
 pub mod checks;
 pub mod claude;
@@ -11,6 +12,7 @@ pub mod export;
 pub mod frontmatter;
 pub mod generate;
 pub mod git;
+pub mod guides;
 pub mod lessons;
 pub mod library;
 pub mod mcp;

@@ -175,6 +175,9 @@ pub struct Run {
     /// Lessons this run added: for every agent, or for one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learned: Vec<Learned>,
+    /// How-to guides this run wrote or updated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<String>,
     #[serde(default)]
     pub invocations: Vec<Invocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

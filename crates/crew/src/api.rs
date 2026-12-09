@@ -134,6 +134,10 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/agent-skills", get(agent_skills))
         .route("/projects/{id}/agent-skills/install", post(install_agent_skills))
         .route("/projects/{id}/lessons", get(get_lessons))
+        .route("/projects/{id}/briefs", get(get_briefs))
+        .route("/projects/{id}/briefs/regenerate", post(regenerate_briefs))
+        .route("/projects/{id}/guides", get(get_guides))
+        .route("/projects/{id}/guides/remove", post(remove_guide))
         .route("/projects/{id}/lessons/remove", post(remove_lesson))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/connections", get(get_connections))
@@ -394,6 +398,34 @@ async fn install_agent_skills(UrlPath(id): UrlPath<String>, Json(b): Json<NamesB
 async fn get_lessons(UrlPath(id): UrlPath<String>) -> ApiResult {
     let project = projects::get_project(&id)?;
     to_json(crate::lessons::load(&project.id, Path::new(&project.path)))
+}
+
+async fn get_briefs(UrlPath(id): UrlPath<String>) -> ApiResult {
+    projects::get_project(&id)?;
+    to_json(crate::briefs::load(&id))
+}
+
+/// Re-read the project and rewrite every enabled agent's brief (takes a minute or so).
+async fn regenerate_briefs(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    to_json(s.engine.retailor(&id).await?)
+}
+
+async fn get_guides(UrlPath(id): UrlPath<String>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    to_json(crate::guides::list(&project.id, Path::new(&project.path)))
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+/// Delete a how-to guide; it leaves the project with the next merge.
+async fn remove_guide(UrlPath(id): UrlPath<String>, Json(b): Json<NameBody>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    let repo = Path::new(&project.path);
+    crate::guides::apply(&project.id, repo, &[crate::guides::Change { name: b.name, remove: true, ..Default::default() }])?;
+    to_json(crate::guides::list(&project.id, repo))
 }
 
 #[derive(Deserialize)]

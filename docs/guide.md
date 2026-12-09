@@ -49,6 +49,22 @@ agent) in a commit of their own; a project seen for the first time starts from t
 learned; the Team tab shows everything learned, a count on each agent's card, and removes any rule. **When it has a question** it can't answer by assumption, the run stops as **Needs you** with the question;
 your answer (the message box) continues it.
 
+**Tailored to the project.** Before a project's first run (and for agents added later), Shipyard reads the project
+once and writes each agent a short brief: what it owns here, the exact commands that check its work, the rules it must
+keep (e.g. "never run `prisma migrate reset`"). Each agent gets its brief in every run. The Team tab shows them, and
+**Re-read the project** rewrites them after the project has changed. They're kept in
+`~/.agents-orchestrator/briefs/<project>.json`.
+
+**How-to guides.** When a run does a kind of change that will come up again (adding an endpoint, a migration), the
+orchestrator writes down how it's done here: conventions, steps, how to check, common mistakes. A guide is a project
+skill (`.claude/skills/<name>/SKILL.md`), so any agent doing that kind of change loads it; lessons about one kind of
+change move into its guide. Guides are kept in Shipyard's data (`~/.agents-orchestrator/guides/<project>/`), placed in
+each run's copy of the project while it works (never in its commits, so parallel runs can't clash on them) and
+written into the project on merge. The Team tab lists them and removes any.
+
+**Agents' skills load up front.** The skills an agent lists in `skills:` are preloaded when it starts, not left for it
+to find.
+
 **Stop** stops the orchestrator and its agents; **Resume** continues a failed, stopped or interrupted run in the same
 orchestrator session. An agent stopped mid-step leaves half-done edits; before the run continues they are saved as a
 patch in the run's `artifacts/leftovers/` and the branch goes back to its last commit.

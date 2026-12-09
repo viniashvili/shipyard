@@ -31,4 +31,10 @@ What the team learns (you keep it; Shipyard saves it and gives it to the agents 
 - Keep the lists sharp, not long: drop rules this run proved wrong, and when two rules overlap, remove both and add one merged rule. Each agent keeps at most 15, the project at most 30; the oldest go first.
 - If nothing was learned, leave `lessons` out.
 
+How-to guides (you keep them too; every agent can load them as project skills):
+- A guide says how one kind of change is done in this project, e.g. `add-api-endpoint` or `db-migration`: the conventions, the steps, how to check the result, and the common mistakes here.
+- When you brief an agent for a kind of change that has a guide, tell it to follow that guide.
+- Write a guide when this run did a kind of change that will come up again and took finding out (or 3 or more lessons are about the same kind of change: move them into the guide, and send a `lessons` change that removes them). Update a guide when this run showed it is wrong or missing a step: read it first, then send the whole new version.
+- Keep each guide short (under about 60 lines), specific to this project, and true for the code as it is now. Remove guides that no longer apply. If nothing changed, leave `guides` out.
+
 When you are done, return structured output: `status` "done" with a short summary for the user (what changed, how it was checked, anything left open), or `status` "question" with the question for the user.

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { GraduationCap, Library as LibraryIcon, Plus, X } from 'lucide-react';
+import { BookOpen, GraduationCap, Library as LibraryIcon, Plus, RefreshCw, Target, X } from 'lucide-react';
 import { api, fetchCatalog, setEnabled, useFetch, type AgentDef, type CatalogItem, type Library } from '../api.ts';
-import { Action, toast } from '../components.tsx';
+import { Action, Chev, Markdown, toast } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { agentLabel } from '../icons.tsx';
-import type { Lessons } from '../types.ts';
+import type { Briefs, Guide, Lessons } from '../types.ts';
 import { DefCard, GroupSection } from './Library.tsx';
 import { byGroup } from '../groups.ts';
 import { EditDialog } from './EditDialog.tsx';
@@ -19,6 +19,8 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
   const lib = useFetch<Library>(`/library?project=${projectId}`);
   const needed = useFetch<{ needed: { name: string; source?: string; agents: string[] }[] }>(`/projects/${projectId}/agent-skills`);
   const lessons = useFetch<Lessons>(`/projects/${projectId}/lessons`);
+  const briefs = useFetch<Briefs>(`/projects/${projectId}/briefs`);
+  const guides = useFetch<Guide[]>(`/projects/${projectId}/guides`);
   /** The agent open in the edit dialog; `customize` for a library one (saving makes a project copy). */
   const [editing, setEditing] = useState<{ def: AgentDef; customize: boolean }>();
   const [creating, setCreating] = useState(false);
@@ -125,6 +127,8 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
             ))}
           </GroupSection>
         ))}
+        {briefs.data && <BriefsSection projectId={projectId} briefs={briefs.data} agents={items.map((i) => i.name)} onChange={briefs.setData} />}
+        {guides.data && <GuidesSection projectId={projectId} guides={guides.data} onChange={guides.setData} />}
         {lessons.data && <LessonsSection projectId={projectId} lessons={lessons.data} onChange={lessons.setData} />}
         </>
       )}
@@ -173,6 +177,67 @@ function LessonsSection({ projectId, lessons, onChange }: { projectId: string; l
                 ))}
               </ul>
             </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A brief's first point, without its bullet and markup, as a one-line preview. */
+const firstPoint = (brief: string) => (brief.split('\n').find((l) => l.trim()) ?? '').replace(/^\s*[-*]\s*/, '').replace(/[`*]/g, '');
+
+/** Each agent's brief for this project: what it owns here, how it checks its work, the hard rules. */
+function BriefsSection({ projectId, briefs, agents, onChange }: { projectId: string; briefs: Briefs; agents: string[]; onChange: (b: Briefs) => void }) {
+  const shown = agents.filter((a) => briefs.agents[a]);
+  const regenerate = async () => {
+    onChange(await api<Briefs>('POST', `/projects/${projectId}/briefs/regenerate`));
+    toast({ text: 'Re-read the project and rewrote the briefs' });
+  };
+  return (
+    <section className="def-group" aria-label="Tailored to this project">
+      <h2 className="def-group-title">
+        <Target size={13} /> Tailored to this project <span className="def-group-count">{shown.length}</span>
+        <span className="spacer" />
+        <Action small kind="ghost" onRun={regenerate}><RefreshCw size={12} /> {shown.length ? 'Re-read the project' : 'Tailor now'}</Action>
+      </h2>
+      {shown.length === 0 ? (
+        <p className="hint">Before the first run, Shipyard reads the project and writes each agent a short brief: what it owns here, the commands that check its work, and the rules it must keep.</p>
+      ) : (
+        <div className="stack" style={{ gap: 8 }}>
+          {shown.map((a) => (
+            <details key={a} className="ac-box guide">
+              <summary><Chev /> <b>{agentLabel(a)}</b> <span className="muted guide-desc">{firstPoint(briefs.agents[a])}</span></summary>
+              <div className="brief"><Markdown source={briefs.agents[a]} /></div>
+            </details>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** How-to guides the orchestrator keeps: one per kind of change, loaded by agents as project skills. */
+function GuidesSection({ projectId, guides, onChange }: { projectId: string; guides: Guide[]; onChange: (g: Guide[]) => void }) {
+  const remove = async (name: string) => {
+    onChange(await api<Guide[]>('POST', `/projects/${projectId}/guides/remove`, { name }));
+    toast({ text: `Removed the ${name} guide` });
+  };
+  return (
+    <section className="def-group" aria-label="How-to guides">
+      <h2 className="def-group-title"><BookOpen size={13} /> How-to guides <span className="def-group-count">{guides.length}</span></h2>
+      {guides.length === 0 ? (
+        <p className="hint">None yet. When a run does a kind of change that will come up again (adding an endpoint, a migration…), the orchestrator writes down how it's done here, and later runs follow it.</p>
+      ) : (
+        <div className="stack" style={{ gap: 8 }}>
+          {guides.map((g) => (
+            <details key={g.name} className="ac-box guide">
+              <summary>
+                <Chev /> <b>{g.name}</b> <span className="muted guide-desc">{g.description}</span>
+                <button className="icon-btn" title="Remove this guide" aria-label={`Remove guide ${g.name}`} onClick={(e) => { e.preventDefault(); remove(g.name); }}><X size={13} /></button>
+              </summary>
+              <div className="brief"><Markdown source={g.body} /></div>
+            </details>
           ))}
         </div>
       )}
