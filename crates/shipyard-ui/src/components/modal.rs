@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderOnce,
@@ -24,6 +25,8 @@ pub struct Modal {
     pub title: SharedString,
     /// 920px wide instead of 640px.
     pub wide: bool,
+    /// Fixed height (`min(86vh, 860px)`) so the dialog does not resize with its content.
+    pub tall: bool,
     /// Footer buttons.
     pub footer: Option<AnyElement>,
     /// Body.
@@ -38,6 +41,7 @@ impl Modal {
         Modal {
             title: title.into(),
             wide: false,
+            tall: false,
             footer: None,
             children: Vec::new(),
             on_close,
@@ -47,6 +51,12 @@ impl Modal {
     /// Use the wide width.
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    /// Keep a fixed tall height whatever the content.
+    pub fn tall(mut self, tall: bool) -> Self {
+        self.tall = tall;
         self
     }
 
@@ -126,6 +136,11 @@ pub fn card(cx: &App, width: Pixels, max_h: Pixels) -> gpui::Stateful<gpui::Div>
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// Dialog height cap: `min(86vh, 860px)`.
+pub fn dialog_max_height(window: &Window) -> Pixels {
+    (window.viewport_size().height * 0.86).min(px(860.0))
+}
+
 /// Dialog width: `min(640|920, 100%)`.
 pub fn dialog_width(wide: bool) -> Pixels {
     px(if wide { 920.0 } else { 640.0 })
@@ -148,7 +163,8 @@ impl RenderOnce for Modal {
         let on_close = self.on_close.clone();
         let on_scrim = self.on_close.clone();
         let on_x = self.on_close.clone();
-        let max_h = window.viewport_size().height - px(48.0);
+        let max_h = dialog_max_height(window);
+        let tall = self.tall;
         div()
             .id("overlay")
             .size_full()
@@ -171,6 +187,7 @@ impl RenderOnce for Modal {
                     .w(dialog_width(self.wide))
                     .max_w_full()
                     .max_h(max_h)
+                    .when(tall, |d| d.h(max_h))
                     .overflow_hidden()
                     .bg(t.surface)
                     .border_1()
@@ -226,7 +243,7 @@ impl RenderOnce for Modal {
                             .pt(px(14.0))
                             .pb(px(18.0))
                             .bg(t.surface)
-                            .child(f)
+                            .child(div().flex_1().min_w_0().child(f))
                     })),
             )
     }

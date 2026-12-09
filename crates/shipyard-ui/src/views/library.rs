@@ -400,25 +400,37 @@ impl Render for LibraryView {
             .flex()
             .flex_col()
             .gap(t.gap)
-            .child(div().flex().child(Tabs::new(
-                vec![
-                    (false, SharedString::from("Agents")),
-                    (true, SharedString::from("Skills")),
-                ],
-                skills,
-                value_cb(cx, |this: &mut Self, to_skills: bool, _, cx| {
-                    this.tab = to_skills.then(|| "skills".to_string());
-                    navigate(
-                        if to_skills {
-                            "/library?tab=skills"
-                        } else {
-                            "/library"
-                        },
-                        cx,
-                    );
-                    cx.notify();
-                }),
-            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(Tabs::new(
+                        vec![
+                            (false, SharedString::from("Agents")),
+                            (true, SharedString::from("Skills")),
+                        ],
+                        skills,
+                        value_cb(cx, |this: &mut Self, to_skills: bool, _, cx| {
+                            this.tab = to_skills.then(|| "skills".to_string());
+                            navigate(
+                                if to_skills {
+                                    "/library?tab=skills"
+                                } else {
+                                    "/library"
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .children(if skills {
+                        Some(self.skills.update(cx, |v, cx| v.toolbar(cx)))
+                    } else {
+                        self.agents.update(cx, |v, cx| v.toolbar(cx))
+                    }),
+            )
             .child(if skills {
                 self.skills.clone().into_any_element()
             } else {
@@ -442,15 +454,48 @@ pub struct LibraryEditor {
     menu: Option<String>,
     /// The AI "new agent" chat, shown in place of the list.
     creating: Option<Entity<CreateChatView>>,
+    /// The plain "new agent" form, shown in place of the list.
+    manual: Option<Entity<AgentForm>>,
 }
 
 impl LibraryEditor {
+    /// Create / install buttons; the page puts them on the tab row.
+    pub fn toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.creating.is_some() || self.manual.is_some() {
+            return None;
+        }
+        let t = Theme::get(cx).clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(div().flex_1())
+                .child(
+                    btn("new-group", BtnKind::Plain, false, true, &t)
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.open_group_name(None, None, w, cx)),
+                        )
+                        .child(icon(IconName::FolderPlus, 14.0))
+                        .child("New group"),
+                )
+                .child(
+                    btn("new-agent", BtnKind::Light, false, true, &t)
+                        .on_click(cx.listener(|this, _, w, cx| this.open_create_chat(w, cx)))
+                        .child(icon(IconName::Plus, 14.0))
+                        .child("New agent"),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Build the editor and load the library.
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut e = LibraryEditor {
             lib: None,
             menu: None,
             creating: None,
+            manual: None,
         };
         e.reload(cx);
         e
@@ -583,7 +628,7 @@ impl LibraryEditor {
             }
             CreateChatEvent::Manual => {
                 this.creating = None;
-                this.open_new(window, cx);
+                this.show_manual(window, cx);
                 cx.notify();
             }
         })
@@ -592,27 +637,35 @@ impl LibraryEditor {
         cx.notify();
     }
 
-    fn open_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reload = self.reloader(cx);
-        let r2 = reload.clone();
-        let props = EditDialogProps {
-            customize: false,
-            current: None,
+    /// Show the plain new-agent form in place of the list.
+    fn show_manual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let props = AgentFormProps {
+            agent: None,
+            prefill: None,
+            generated: None,
             project_id: None,
             existing_names: self.names(),
-            on_saved: Rc::new(move |n, cx| {
-                Overlay::close(cx);
-                reload(cx);
-                say(cx, format!("Saved {n}"));
-            }),
-            on_ai_applied: Rc::new(move |_, cx| {
-                Overlay::close(cx);
-                r2(cx);
-            }),
-            on_delete: None,
+            customize: false,
+            bare: false,
+            with_delete: false,
         };
-        let view = cx.new(|cx| EditDialogView::ready(props, window, cx));
-        Overlay::open_modal(cx, view.into());
+        let form = cx.new(|cx| AgentForm::new(props, window, cx));
+        cx.subscribe(&form, |this, _, ev: &AgentFormEvent, cx| match ev {
+            AgentFormEvent::Saved(n) => {
+                this.manual = None;
+                this.reload(cx);
+                say(cx, format!("Saved {n}"));
+                cx.notify();
+            }
+            AgentFormEvent::Cancel | AgentFormEvent::Deleted => {
+                this.manual = None;
+                cx.notify();
+            }
+            AgentFormEvent::DeleteRequested => {}
+        })
+        .detach();
+        self.manual = Some(form);
+        cx.notify();
     }
 
     fn open_group_name(
@@ -665,6 +718,25 @@ impl LibraryEditor {
 impl Render for LibraryEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx).clone();
+        if let Some(form) = self.manual.clone() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div().flex().child(
+                        btn("library-back", BtnKind::Ghost, true, true, &t)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.manual = None;
+                                cx.notify();
+                            }))
+                            .child(icon(IconName::ArrowLeft, 13.0))
+                            .child("Back to the library"),
+                    ),
+                )
+                .child(form)
+                .into_any_element();
+        }
         if let Some(chat) = self.creating.clone() {
             return div()
                 .flex()
@@ -685,23 +757,6 @@ impl Render for LibraryEditor {
                 .child(chat)
                 .into_any_element();
         }
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(div().flex_1())
-            .child(
-                btn("new-group", BtnKind::Plain, false, true, &t)
-                    .on_click(cx.listener(|this, _, w, cx| this.open_group_name(None, None, w, cx)))
-                    .child(icon(IconName::FolderPlus, 14.0))
-                    .child("New group"),
-            )
-            .child(
-                btn("new-agent", BtnKind::Light, false, true, &t)
-                    .on_click(cx.listener(|this, _, w, cx| this.open_create_chat(w, cx)))
-                    .child(icon(IconName::Plus, 14.0))
-                    .child("New agent"),
-            );
         let body: AnyElement = match &self.lib {
             None => hint(&t, "Loading…").into_any_element(),
             Some(Err(e)) => note(&t, NoteTone::Bad, e.message.clone()).into_any_element(),
@@ -862,7 +917,6 @@ impl Render for LibraryEditor {
             .flex()
             .flex_col()
             .gap(t.gap)
-            .child(toolbar)
             .child(body)
             .into_any_element()
     }
@@ -1485,8 +1539,88 @@ impl AgentForm {
     }
 }
 
+impl AgentForm {
+    /// The Delete / Cancel / Save row. A dialog (`bare`) hosts it itself, pinned under the scrolling body.
+    pub fn foot(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = Theme::get(cx).clone();
+        let errors = self.errors(cx);
+        let submitted = self.submitted;
+        let count = errors.count();
+        let delete_global =
+            self.props
+                .agent
+                .as_ref()
+                .filter(|a| {
+                    self.props.project_id.is_none() && !self.props.bare && a.source == Layer::Global
+                })
+                .map(|a| {
+                    let confirm = format!(
+                        "Delete the global version of {}?{}",
+                        a.name,
+                        a.overrides
+                            .last()
+                            .map(|l| format!(" The {} version will be used again.", l.as_str()))
+                            .unwrap_or_default()
+                    );
+                    let route = format!("/library/agents/{}?layer=global", a.name);
+                    let mut act = Action::new(run_cb(cx, move |this: &mut Self, _, cx| {
+                        call::<Value, _, _>(cx, "DELETE", route.clone(), None, |_, res, cx| {
+                            match res {
+                                Ok(_) => cx.emit(AgentFormEvent::Deleted),
+                                Err(e) => say_err(cx, e.message),
+                            }
+                        });
+                        let _ = this;
+                    }));
+                    act.kind = ActionKind::Danger;
+                    act.confirm = Some(confirm.into());
+                    act.child("Delete global version")
+                });
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .children(self.props.with_delete.then(|| {
+                btn("form-delete", BtnKind::Danger, false, true, &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentFormEvent::DeleteRequested)))
+                    .child(icon(IconName::Trash, 14.0))
+                    .child("Delete")
+            }))
+            .children((submitted && count > 0).then(|| {
+                field_error(
+                    &t,
+                    format!(
+                        "Fix {count} {} to save",
+                        if count == 1 { "field" } else { "fields" }
+                    ),
+                )
+            }))
+            .child(div().flex_1())
+            .children(delete_global)
+            .child(btn_text(
+                "cancel",
+                "Cancel",
+                BtnKind::Plain,
+                false,
+                true,
+                &t,
+                cx.listener(|this, _, _, cx| this.cancel(cx)),
+            ))
+            .child(btn_text(
+                "save",
+                if self.busy { "Saving…" } else { "Save" },
+                BtnKind::Light,
+                false,
+                !self.busy,
+                &t,
+                cx.listener(|this, _, _, cx| this.save(cx)),
+            ))
+    }
+}
+
 impl Render for AgentForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx).clone();
         let errors = self.errors(cx);
         let submitted = self.submitted;
@@ -1495,7 +1629,7 @@ impl Render for AgentForm {
         let show_name = submitted || (!name_v.is_empty() && !locked);
         let suggestion = slugify(&name_v);
         let custom = self.custom;
-        let count = errors.count();
+        let bare = self.props.bare;
 
         let name_control: AnyElement = if locked {
             div()
@@ -1681,77 +1815,6 @@ impl Render for AgentForm {
                     .child(hint(&t, format!("{chars} chars"))),
             );
 
-        let delete_global =
-            self.props
-                .agent
-                .as_ref()
-                .filter(|a| {
-                    self.props.project_id.is_none() && !self.props.bare && a.source == Layer::Global
-                })
-                .map(|a| {
-                    let confirm = format!(
-                        "Delete the global version of {}?{}",
-                        a.name,
-                        a.overrides
-                            .last()
-                            .map(|l| format!(" The {} version will be used again.", l.as_str()))
-                            .unwrap_or_default()
-                    );
-                    let route = format!("/library/agents/{}?layer=global", a.name);
-                    let mut act = Action::new(run_cb(cx, move |this: &mut Self, _, cx| {
-                        call::<Value, _, _>(cx, "DELETE", route.clone(), None, |_, res, cx| {
-                            match res {
-                                Ok(_) => cx.emit(AgentFormEvent::Deleted),
-                                Err(e) => say_err(cx, e.message),
-                            }
-                        });
-                        let _ = this;
-                    }));
-                    act.kind = ActionKind::Danger;
-                    act.confirm = Some(confirm.into());
-                    act.child("Delete global version")
-                });
-
-        let foot = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .children(self.props.with_delete.then(|| {
-                btn("form-delete", BtnKind::Danger, false, true, &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentFormEvent::DeleteRequested)))
-                    .child(icon(IconName::Trash, 14.0))
-                    .child("Delete")
-            }))
-            .children((submitted && count > 0).then(|| {
-                field_error(
-                    &t,
-                    format!(
-                        "Fix {count} {} to save",
-                        if count == 1 { "field" } else { "fields" }
-                    ),
-                )
-            }))
-            .child(div().flex_1())
-            .children(delete_global)
-            .child(btn_text(
-                "cancel",
-                "Cancel",
-                BtnKind::Plain,
-                false,
-                true,
-                &t,
-                cx.listener(|this, _, _, cx| this.cancel(cx)),
-            ))
-            .child(btn_text(
-                "save",
-                if self.busy { "Saving…" } else { "Save" },
-                BtnKind::Light,
-                false,
-                !self.busy,
-                &t,
-                cx.listener(|this, _, _, cx| this.save(cx)),
-            ));
-
         let header = (!self.props.bare).then(|| {
             let title = if self.props.customize {
                 format!(
@@ -1848,8 +1911,8 @@ impl Render for AgentForm {
             .child(ErrorNote::new(
                 self.server_error.clone().map(SharedString::from),
             ))
-            .child(foot)
-            .children(discard)
+            .children((!bare).then(|| self.foot(cx)))
+            .children(discard.map(|m| crate::components::modal::layer(window, 120, m)))
     }
 }
 

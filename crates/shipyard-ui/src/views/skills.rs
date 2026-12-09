@@ -17,7 +17,7 @@ use crate::components::badge::ErrorNote;
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
 use crate::components::markdown::Markdown;
-use crate::components::modal::{Modal, Overlay};
+use crate::components::modal::{Modal, Overlay, layer};
 use crate::components::tabs::Tabs;
 use crate::route::navigate;
 use crate::theme::Theme;
@@ -220,6 +220,31 @@ pub struct SkillsView {
 }
 
 impl SkillsView {
+    /// Create / install buttons; the page puts them on the tab row.
+    pub fn toolbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = Theme::get(cx).clone();
+        let create = cx.listener(|this, _, w, cx| this.open_dialog(None, w, cx));
+        let install = cx.listener(|this, _, w, cx| this.open_install(w, cx));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().flex_1())
+            .child(
+                btn("install", BtnKind::Plain, false, true, &t)
+                    .on_click(install)
+                    .child(icon(IconName::Download, 14.0))
+                    .child("Install from GitHub"),
+            )
+            .child(
+                btn("create", BtnKind::Light, false, true, &t)
+                    .on_click(create)
+                    .child(icon(IconName::Plus, 14.0))
+                    .child("Create"),
+            )
+            .into_any_element()
+    }
+
     /// Build the view and load the skills.
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = SkillsView { list: None };
@@ -344,31 +369,12 @@ fn skill_card(
 impl Render for SkillsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx).clone();
-        let create = cx.listener(|this, _, w, cx| this.open_dialog(None, w, cx));
         let create2 = cx.listener(|this, _, w, cx| this.open_dialog(None, w, cx));
-        let install = cx.listener(|this, _, w, cx| this.open_install(w, cx));
         let install2 = cx.listener(|this, _, w, cx| this.open_install(w, cx));
         let retry = cx.listener(|this, _, _, cx| {
             this.list = None;
             this.reload(cx);
         });
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(div().flex_1())
-            .child(
-                btn("install", BtnKind::Plain, false, true, &t)
-                    .on_click(install)
-                    .child(icon(IconName::Download, 14.0))
-                    .child("Install from GitHub"),
-            )
-            .child(
-                btn("create", BtnKind::Light, false, true, &t)
-                    .on_click(create)
-                    .child(icon(IconName::Plus, 14.0))
-                    .child("Create"),
-            );
         let body = match &self.list {
             Some(Err(e)) => div()
                 .child(
@@ -458,12 +464,7 @@ impl Render for SkillsView {
                 sections.into_any_element()
             }
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(t.gap)
-            .child(toolbar)
-            .child(body)
+        div().flex().flex_col().gap(t.gap).child(body)
     }
 }
 
@@ -699,11 +700,11 @@ impl SkillDialog {
 }
 
 impl Render for SkillDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx).clone();
         let title = self.name.clone().unwrap_or_else(|| "New skill".into());
         let close = run_cb(cx, |this, _, cx| this.close(cx));
-        let mut modal = Modal::new(title, close).wide(true);
+        let mut modal = Modal::new(title, close).wide(true).tall(true);
 
         match (&self.name, &self.detail) {
             (Some(_), Some(Err(e))) => {
@@ -718,7 +719,13 @@ impl Render for SkillDialog {
                 )));
             }
             (Some(_), None) => modal = modal.child(hint(&t, "Loading…")),
-            _ => modal = modal.child(self.body(&t, cx)),
+            _ => {
+                let (form, foot) = self.body(&t, cx);
+                modal = modal.child(form);
+                if let Some(foot) = foot {
+                    modal = modal.footer(foot);
+                }
+            }
         }
 
         let discard = self.discard.then(|| {
@@ -817,12 +824,17 @@ impl Render for SkillDialog {
                     .map(|e| note(&t, NoteTone::Bad, e)),
             )
         });
-        div().child(modal).children(discard).children(delete)
+        div()
+            .size_full()
+            .child(modal)
+            .children(discard.map(|m| layer(window, 120, m)))
+            .children(delete.map(|m| layer(window, 120, m)))
     }
 }
 
 impl SkillDialog {
-    fn body(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The form, and its Cancel / Save row (kept out of the scrolling body so the dialog can pin it).
+    fn body(&self, t: &Theme, cx: &mut Context<Self>) -> (gpui::AnyElement, Option<gpui::Div>) {
         let new = self.name.is_none();
         let errors = self.errors(cx);
         let submitted = self.submitted;
@@ -845,7 +857,7 @@ impl SkillDialog {
         }
         if self.mode == SkillMode::Generate && new {
             let can = !self.gen_busy && !self.gen_in.read(cx).value().trim().is_empty();
-            return col
+            return (col
                 .child(field(
                     t,
                     "Describe what the skill should teach",
@@ -890,7 +902,7 @@ impl SkillDialog {
                             cx.listener(|this, _, _, cx| this.generate(cx)),
                         )),
                 )
-                .into_any_element();
+                .into_any_element(), None);
         }
 
         let used_by = match &self.detail {
@@ -1020,13 +1032,14 @@ impl SkillDialog {
                 t,
                 cx.listener(|this, _, _, cx| this.save(cx)),
             ));
-        col.child(basics)
+        let form = col
+            .child(basics)
             .child(instructions)
             .child(ErrorNote::new(
                 self.server_error.clone().map(SharedString::from),
             ))
-            .child(foot)
-            .into_any_element()
+            .into_any_element();
+        (form, Some(foot))
     }
 }
 
@@ -1590,7 +1603,9 @@ impl Render for SkillPicker {
             .open
             .as_ref()
             .map(|m| self.picker_modal(m, &t, window, cx));
-        div().child(g).children(modal)
+        div()
+            .child(g)
+            .children(modal.map(|m| layer(window, 130, m)))
     }
 }
 
