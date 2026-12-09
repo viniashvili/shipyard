@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Check, Minus, Orbit, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Orbit } from 'lucide-react';
 import { navigate, usePath, type Run } from '../api.ts';
 import { Link, duration } from '../components.tsx';
 import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
@@ -144,23 +144,25 @@ function CrewDetail({ run }: { run: Run }) {
         <Link to={`/runs/${run.id}`} className="btn small ghost">Open run <ArrowUpRight size={13} /></Link>
       </div>
       <Meta run={run} />
-      <Star run={run} nodes={nodes} compact={false} />
+      <Star run={run} nodes={nodes} />
     </section>
   );
 }
 
-function Star({ run, nodes, compact }: { run: Run; nodes: Node[]; compact: boolean }) {
+const NODE_STATUS: Record<State, string> = { working: 'running', done: 'done', failed: 'failed', stopped: 'cancelled' };
+
+function Star({ run, nodes }: { run: Run; nodes: Node[] }) {
   const orch = [...run.invocations].reverse().find((i) => i.agent === 'orchestrator');
   const live = isLive(run);
-  // Positions on an ellipse in percent of the stage, so the ring fills a wide stage; the first agent sits at the top.
+  // Points on an ellipse in percent of the stage, so the ring fills a wide stage; the first agent sits at the top.
   const at = (k: number) => {
     const a = (2 * Math.PI * k) / Math.max(nodes.length, 1) - Math.PI / 2;
-    return { x: 50 + 40 * Math.cos(a), y: 50 + 44 * Math.sin(a) };
+    return { x: 50 + 38 * Math.cos(a), y: 50 + 44 * Math.sin(a) };
   };
   const center = live ? shorten(orch?.activity ?? 'Thinking…') : run.status === 'completed' ? 'Done' : run.status.replace('_', ' ');
 
   return (
-    <div className={`crew-stage ${compact ? 'compact' : ''}`}>
+    <div className="crew-stage">
       <svg className="crew-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
         {nodes.map((n, k) => {
           const p = at(k);
@@ -168,26 +170,24 @@ function Star({ run, nodes, compact }: { run: Run; nodes: Node[]; compact: boole
         })}
       </svg>
       <div className={`crew-node center ${live ? 'working' : ''}`} style={{ left: '50%', top: '50%' }}>
-        <span className="crew-avatar"><AgentIcon name="orchestrator" size="lg" /></span>
+        <AgentIcon name="orchestrator" size="lg" />
         <span className="crew-text">
           <b>Orchestrator</b>
           <span className="crew-act">{center}</span>
         </span>
+        <StatusIcon status={run.merged ? 'done' : run.status} size={14} />
       </div>
       {nodes.length === 0 && <p className="crew-empty hint">No agents called yet</p>}
       {nodes.map((n, k) => {
         const p = at(k);
         return (
-          // Labels sit on the far side of the avatar from the centre, so the line never crosses them.
-          <div key={n.name} className={`crew-node ${n.state} ${p.y < 50 ? 'above' : ''}`} style={{ left: `${p.x}%`, top: `${p.y}%` }} title={n.label}>
-            <span className="crew-avatar">
-              <AgentIcon name={n.name} size="lg" />
-              {n.state !== 'working' && <span className="crew-mark">{{ done: <Check size={9} strokeWidth={3} />, failed: <X size={9} strokeWidth={3} />, stopped: <Minus size={9} strokeWidth={3} /> }[n.state]}</span>}
-            </span>
+          <div key={n.name} className={`crew-node ${n.state}`} style={{ left: `${p.x}%`, top: `${p.y}%` }} title={n.label}>
+            <AgentIcon name={n.name} size="lg" />
             <span className="crew-text">
               <b>{agentLabel(n.name)}{n.calls > 1 && <span className="crew-calls">×{n.calls}</span>}</b>
               <span className="crew-act">{n.state === 'working' ? shorten(n.activity ?? n.label ?? 'Working…') : n.label}</span>
             </span>
+            <StatusIcon status={NODE_STATUS[n.state]} size={14} />
           </div>
         );
       })}
