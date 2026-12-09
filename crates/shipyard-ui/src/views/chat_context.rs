@@ -13,7 +13,7 @@ use super::chat::{BtnKind, NoteTone, action_error, btn, hint, note, spinner};
 use crate::api::{self, ApiError};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::TextArea;
-use crate::components::modal::{Modal, Overlay};
+use crate::components::modal::{DialogSize, Modal, Overlay};
 use crate::theme::Theme;
 use crate::types::{ChatHandoff, ChatSummary};
 use crate::util::ago;
@@ -467,7 +467,7 @@ impl HandoffView {
     ) -> Self {
         let text = cx.new(|cx| {
             TextArea::new(window, cx)
-                .rows(18)
+                .rows(crate::theme::EDITOR_ROWS)
                 .mono()
                 .text_size(px(12.0))
                 .placeholder("Loading…")
@@ -601,7 +601,7 @@ impl Render for HandoffView {
                 me.update(cx, |v, cx| v.request_close(cx)).ok();
             }),
         )
-        .wide(true);
+        .size(DialogSize::Lg);
         let value = self.text.read(cx).value().to_string();
         let size = value.len();
         let over = size > HANDOFF_LIMIT;

@@ -17,7 +17,7 @@ use crate::components::badge::ErrorNote;
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
 use crate::components::markdown::Markdown;
-use crate::components::modal::{Modal, Overlay, layer};
+use crate::components::modal::{DialogSize, Modal, Overlay, layer};
 use crate::components::tabs::Tabs;
 use crate::route::navigate;
 use crate::theme::Theme;
@@ -514,7 +514,7 @@ impl SkillDialog {
         });
         let body_in = cx.new(|cx| {
             TextArea::new(window, cx)
-                .rows(20)
+                .rows(crate::theme::EDITOR_ROWS)
                 .placeholder("Steps, conventions, how to check, common mistakes.")
         });
         let gen_in = cx.new(|cx| {
@@ -704,7 +704,7 @@ impl Render for SkillDialog {
         let t = Theme::get(cx).clone();
         let title = self.name.clone().unwrap_or_else(|| "New skill".into());
         let close = run_cb(cx, |this, _, cx| this.close(cx));
-        let mut modal = Modal::new(title, close).wide(true).tall(true);
+        let mut modal = Modal::editor(title, close);
 
         match (&self.name, &self.detail) {
             (Some(_), Some(Err(e))) => {
@@ -736,6 +736,7 @@ impl Render for SkillDialog {
                     cx.notify();
                 }),
             )
+            .size(DialogSize::Sm)
             .footer(
                 div()
                     .flex()
@@ -787,6 +788,7 @@ impl Render for SkillDialog {
                     cx.notify();
                 }),
             )
+.size(DialogSize::Sm)
             .footer(
                 div()
                     .flex()
@@ -1181,8 +1183,7 @@ impl Render for InstallSkillDialog {
         let mut modal = Modal::new(
             "Install from GitHub",
             run_cb(cx, |_, _, cx| Overlay::close(cx)),
-        )
-        .wide(true);
+        );
         let busy = self.busy;
         let footer = {
             let mut f = div().flex().items_center().gap(px(10.0));
@@ -1678,7 +1679,7 @@ impl SkillPicker {
                 }),
             ));
         let mut modal = Modal::new("Add skills", close)
-            .wide(true)
+            .size(DialogSize::Lg)
             .footer(footer)
             .child(m.query.clone());
         if shown.is_empty() {

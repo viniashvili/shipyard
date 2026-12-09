@@ -22,10 +22,11 @@ use super::run_card::{
 };
 use crate::api::{Client, Msg};
 use crate::components::badge::{Action, ActionKind, ErrorNote, OnRun};
+use crate::components::composer::{composer, composer_area};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
 use crate::components::markdown::Markdown;
-use crate::components::modal::Modal;
+use crate::components::modal::{DialogSize, Modal};
 use crate::route::navigate;
 use crate::state::{AppEvent, AppState};
 use crate::theme::{Theme, with_alpha};
@@ -312,8 +313,7 @@ impl RunView {
 
         let this = cx.entity().downgrade();
         let follow = cx.new(|cx| {
-            TextArea::new(window, cx)
-                .rows(1)
+            composer_area(window, cx)
                 .placeholder("Ask for a change or something more…")
                 .on_submit({
                     let this = this.clone();
@@ -925,28 +925,16 @@ impl RunView {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(
+            .child(composer(
+                t,
+                &self.follow,
                 div()
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .gap(px(6.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .bg(t.surface)
-                    .border_1()
-                    .border_color(t.border)
-                    .rounded(t.radius)
-                    .text_size(px(15.0))
-                    .child(self.follow.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(div().flex_1())
-                            .child(action),
-                    ),
-            )
+                    .child(div().flex_1())
+                    .child(action),
+            ))
             .children(self.follow_err.clone().map(|e| action_error(t, e)))
             .children(follow_up_disabled(run.status).map(|h| hint(t, h)))
     }
@@ -1575,7 +1563,12 @@ impl Render for RunView {
                     .child(c.clone())
                     .into_any_element(),
             };
-            root = root.child(Modal::new(file.name.clone(), close).wide(true).child(body));
+            root = root.child(
+                Modal::new(file.name.clone(), close)
+                    .size(DialogSize::Lg)
+                    .tall(true)
+                    .child(body),
+            );
         }
         if let Some(msg) = self.dirty.clone() {
             root = root.child(self.render_dirty_modal(&t, &run, &env, &msg, &this));
@@ -1592,6 +1585,7 @@ impl Render for RunView {
             let weak_ok = this.clone();
             root = root.child(
                 Modal::new("Merged", close)
+                    .size(DialogSize::Sm)
                     .footer(
                         div().flex().child(div().flex_1()).child(
                             btn(&t, BtnKind::Light)

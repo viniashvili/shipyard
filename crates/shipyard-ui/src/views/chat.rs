@@ -25,10 +25,11 @@ use super::chat_context::{
 use super::run_card::RunCardView;
 use crate::api::{self, ApiError, Msg};
 use crate::components::badge::ErrorNote;
+use crate::components::composer::{composer, composer_area};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
 use crate::components::markdown::Markdown;
-use crate::components::modal::{Modal, Overlay};
+use crate::components::modal::{DialogSize, Modal, Overlay};
 use crate::route::{Route, navigate};
 use crate::state::{AppEvent, AppState};
 use crate::theme::{Theme, with_alpha};
@@ -672,7 +673,9 @@ impl Render for ConfirmView {
                     }),
             );
         }
-        let mut modal = Modal::new("", Rc::new(|_, cx| Overlay::close(cx))).footer(footer);
+        let mut modal = Modal::new("", Rc::new(|_, cx| Overlay::close(cx)))
+            .size(DialogSize::Sm)
+            .footer(footer);
         modal.title = self.title.clone();
         for l in &self.lines {
             modal = modal.child(match l {
@@ -1102,12 +1105,8 @@ impl ChatPane {
         };
         let me = cx.entity().downgrade();
         let input = cx.new(|cx| {
-            TextArea::new(window, cx)
+            composer_area(window, cx)
                 .placeholder(placeholder)
-                .bare()
-                .text_size(px(16.0))
-                .rows(1)
-                .max_rows(8)
                 .on_submit(move |_, _, cx| {
                     me.update(cx, |p, cx| p.submit(cx)).ok();
                 })
@@ -1714,7 +1713,7 @@ impl Render for ChatPane {
             .items_center()
             .gap(px(10.0))
             .px(px(if narrow { 12.0 } else { 24.0 }))
-            .min_h(px(36.0))
+            .min_h(px(crate::theme::PANE_HEADER_H))
             .border_b_1()
             .border_color(t.border)
             .when(narrow, |h| {
@@ -1817,24 +1816,7 @@ impl Render for ChatPane {
             .px(px(if narrow { 12.0 } else { 24.0 }))
             .pt(px(8.0))
             .pb(px(16.0))
-            .child(
-                card(&t)
-                    .py(px(10.0))
-                    .px(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .min_h(px(44.0))
-                            .max_h(px(200.0))
-                            .overflow_hidden()
-                            .text_size(px(16.0))
-                            .text_color(t.text)
-                            .child(self.input.clone()),
-                    )
-                    .child(foot),
-            );
+            .child(composer(&t, &self.input, foot));
 
         let new_below = self.new_below.then(|| {
             div()

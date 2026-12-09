@@ -944,7 +944,7 @@ impl EntityInputHandler for Editor {
         let s = self.doc.text();
         let r = utf16_to_utf8(s, range_utf16.start)..utf16_to_utf8(s, range_utf16.end);
         actual_range.replace(utf8_to_utf16(s, r.start)..utf8_to_utf16(s, r.end));
-        Some(s[r].to_string())
+        s.get(r).map(str::to_string)
     }
 
     fn selected_text_range(
@@ -1419,6 +1419,9 @@ impl WhenPlaceholder for gpui::Div {
 pub type OnText = Box<dyn Fn(&str, &mut Window, &mut Context<TextInput>)>;
 /// Callback with the new text of a [`TextArea`].
 pub type OnAreaText = Box<dyn Fn(&str, &mut Window, &mut Context<TextArea>)>;
+/// Submit callback. It runs deferred, after the input's own update has ended, so it may read or
+/// update the input (a handler called inside that update panics: "already being updated").
+pub type OnSubmit = std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// Single-line input; Enter submits.
 pub struct TextInput {
@@ -1429,7 +1432,7 @@ pub struct TextInput {
     /// Called on every edit.
     pub on_change: Option<OnText>,
     /// Called on Enter.
-    pub on_submit: Option<OnText>,
+    pub on_submit: Option<OnSubmit>,
     bare: bool,
     mono: bool,
     text_size: Option<Pixels>,
@@ -1451,8 +1454,9 @@ impl TextInput {
                     }
                 }
                 EditorEvent::Submit(v) => {
-                    if let Some(f) = &this.on_submit {
-                        f(v, window, cx);
+                    if let Some(f) = this.on_submit.clone() {
+                        let v = v.clone();
+                        window.defer(cx, move |window, cx| f(&v, window, cx));
                     }
                 }
             },
@@ -1532,11 +1536,8 @@ impl TextInput {
     }
 
     /// Set the submit callback.
-    pub fn on_submit(
-        mut self,
-        f: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Self {
-        self.on_submit = Some(Box::new(f));
+    pub fn on_submit(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_submit = Some(std::rc::Rc::new(f));
         self
     }
 }
@@ -1584,7 +1585,7 @@ pub struct TextArea {
     /// Called on every edit.
     pub on_change: Option<OnAreaText>,
     /// Called on Enter (Cmd/Ctrl+Enter when `submit_on_mod_enter`).
-    pub on_submit: Option<OnAreaText>,
+    pub on_submit: Option<OnSubmit>,
     /// Submit with Cmd/Ctrl+Enter instead of Enter.
     pub submit_on_mod_enter: bool,
     bare: bool,
@@ -1608,8 +1609,9 @@ impl TextArea {
                     }
                 }
                 EditorEvent::Submit(v) => {
-                    if let Some(f) = &this.on_submit {
-                        f(v, window, cx);
+                    if let Some(f) = this.on_submit.clone() {
+                        let v = v.clone();
+                        window.defer(cx, move |window, cx| f(&v, window, cx));
                     }
                 }
             },
@@ -1695,11 +1697,8 @@ impl TextArea {
     }
 
     /// Set the submit callback.
-    pub fn on_submit(
-        mut self,
-        f: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Self {
-        self.on_submit = Some(Box::new(f));
+    pub fn on_submit(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_submit = Some(std::rc::Rc::new(f));
         self
     }
 }
@@ -1741,6 +1740,33 @@ impl Render for TextArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Enter must be able to read the input in its submit handler (it used to panic with
+    /// "cannot read TextArea while it is already being updated").
+    #[cfg(feature = "snapshot")]
+    #[gpui::test]
+    fn submit_handler_can_read_the_input(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        cx.update(|cx| {
+            bind_keys(cx);
+            cx.set_global(crate::theme::Theme::build(&Default::default(), true));
+        });
+        let (area, cx) = cx.add_window_view(TextArea::new);
+        let seen = Rc::new(RefCell::new(None));
+        area.update_in(cx, |a, window, cx| {
+            let me = cx.entity();
+            let seen = seen.clone();
+            a.on_submit = Some(Rc::new(move |_, _, cx| {
+                *seen.borrow_mut() = Some(me.read(cx).value().to_string());
+            }));
+            a.focus(window, cx);
+        });
+        cx.simulate_input("hi");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().as_deref(), Some("hi"));
+    }
 
     #[test]
     fn boundaries_respect_multibyte_chars() {

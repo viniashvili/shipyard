@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::api::{ApiError, call, fetch};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::TextInput;
-use crate::components::modal::{Modal, Overlay};
+use crate::components::modal::{DialogSize, Modal, Overlay};
 use crate::components::tabs::Tabs;
 use crate::components::toast::{ToastInput, ToastKind, toast};
 use crate::groups::by_group;
@@ -229,7 +229,7 @@ impl Render for LibraryPickerView {
                 cx.listener(|this, _, _, cx| this.submit(cx)),
             ));
         let mut modal = Modal::new("Add agents from library", close)
-            .wide(true)
+            .size(DialogSize::Lg)
             .footer(footer)
             .child(self.query.clone());
 

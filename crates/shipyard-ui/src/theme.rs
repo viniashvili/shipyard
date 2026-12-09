@@ -165,6 +165,27 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+/// Horizontal padding of dialog head, body and foot, and the gap between body sections.
+pub const DIALOG_PAD_X: f32 = 20.0;
+/// Scrim padding around a dialog.
+pub const SCRIM_PAD_X: f32 = 16.0;
+/// See [`SCRIM_PAD_X`].
+pub const SCRIM_PAD_Y: f32 = 24.0;
+/// Composer card padding.
+pub const COMPOSER_PAD_X: f32 = 14.0;
+/// See [`COMPOSER_PAD_X`].
+pub const COMPOSER_PAD_Y: f32 = 10.0;
+/// Composer input wrapper heights.
+pub const COMPOSER_MIN_H: f32 = 44.0;
+/// See [`COMPOSER_MIN_H`].
+pub const COMPOSER_MAX_H: f32 = 200.0;
+/// Composer and chat/run content max width.
+pub const CONTENT_MAX_W: f32 = 920.0;
+/// Height of the chat pane sub-header (the app topbar is 58).
+pub const PANE_HEADER_H: f32 = 36.0;
+/// Rows of a prompt, body or skill editor.
+pub const EDITOR_ROWS: usize = 20;
+
 /// Agent names with a fixed colour slot (index into [`Theme::agents`] or [`Theme::agent_fallback`]).
 enum Slot {
     Main(usize),

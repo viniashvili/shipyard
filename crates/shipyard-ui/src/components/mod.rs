@@ -1,6 +1,7 @@
 //! Shared building blocks (owner: shell). Stateless pieces are `RenderOnce` builders named like their React twins.
 
 pub mod badge;
+pub mod composer;
 pub mod context_menu;
 pub mod drydock;
 pub mod icons;
