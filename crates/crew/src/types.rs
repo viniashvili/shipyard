@@ -31,11 +31,23 @@ pub struct AgentDef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub tools: Vec<String>,
+    /// Skills the agent uses, offered for install when the agent is in a project.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<AgentSkill>,
     pub prompt: String,
     pub source: Layer,
     pub path: String,
     /// Layers this name is also defined in, lower priority first.
     pub overrides: Vec<Layer>,
+}
+
+/// A skill an agent uses, and where to get it (anything Add skill accepts: owner/repo, a git URL, a folder).
+/// No source: it must already be installed or be one of your personal skills.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct AgentSkill {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]

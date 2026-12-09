@@ -7,6 +7,8 @@ export interface AgentDef {
   model?: string;
   effort?: string;
   tools: string[];
+  /** Skills it uses; `source` is where to install one from (owner/repo, git URL or folder). */
+  skills?: { name: string; source?: string }[];
   prompt: string;
   source: Layer;
   path: string;

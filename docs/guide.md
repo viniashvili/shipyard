@@ -19,6 +19,9 @@ request → orchestrator ─┬─ product-manager  (spec.md)
         → Shipyard commits the work → runs the project's test command → Ready to merge
 ```
 
+It sizes each task and staffs it to match: **small** (one agent), **normal** (an engineer builds, a reviewer or tester
+checks, fixes go back) or **big** (spec, plan, build in parallel parts, then review and test).
+
 The orchestrator only coordinates; its agents do the work. Its tool list is the union of its agents' tools
 (Claude Code applies the session's list to its subagents too), so it is kept from editing files by its instructions,
 not by permissions. Agents can run in parallel; they share the run's one worktree, and the orchestrator is told never to
@@ -106,13 +109,19 @@ Edit them in the UI (**Library**, or a project's **Team** tab) or as files.
 name: data-engineer
 description: Builds ETL jobs and SQL migrations.   # the orchestrator uses this to pick agents
 model: sonnet                                       # opus | sonnet | haiku | full model id
-tools: [Read, Glob, Grep, Write, Edit, Bash]
+tools: [Read, Glob, Grep, Write, Edit, Bash, Skill]
+skills:                                             # optional: skills it uses, and where to get them
+  dbt-helper: someone/dbt-skills                    # owner/repo, git URL or folder; no source = a personal skill
 ---
 You are a data engineer. …
 ```
 
+When a project has an agent whose skills it doesn't have yet, the **Team** tab says so and **Install** fetches and
+commits them (the built-in designer uses `impeccable`).
+
 Every agent added to a project is one the orchestrator can call. A project's **Team** tab adds agents from the
-library, creates new ones (by hand or by describing them to the AI) and edits them.
+library, creates new ones (by hand or by describing them to the AI) and edits them. In **Add from library**, the team buttons (Small fixes, Web app,
+Backend API) select a ready-made set of agents in one click.
 
 **Skills.** Claude Code skills in a project's `.claude/skills/` are available to every agent that has the `Skill`
 tool (the built-in frontend-engineer, designer and tester do; add it to others in the agent editor). A project's

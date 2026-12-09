@@ -935,6 +935,7 @@ mod tests {
             model: None,
             effort: None,
             tools: tools.iter().map(|s| s.to_string()).collect(),
+            skills: vec![],
             prompt: format!("You are {name}."),
             source: Layer::Builtin,
             path: String::new(),

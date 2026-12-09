@@ -28,7 +28,7 @@ pub fn export_claude_agents(project: &Project, overwrite: bool) -> Result<Export
             continue;
         }
         let tools = Value::String(a.tools.join(", "));
-        fs::write(&file, agent_to_markdown(&a.name, &a.description, a.model.as_deref(), None, tools, &a.prompt))?;
+        fs::write(&file, agent_to_markdown(&a.name, &a.description, a.model.as_deref(), None, tools, &a.skills, &a.prompt))?;
         written.push(a.name.clone());
     }
     Ok(ExportResult { dir: dir.display().to_string(), written, skipped })

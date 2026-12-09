@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Library as LibraryIcon, Plus } from 'lucide-react';
 import { api, setEnabled, useFetch, type AgentDef, type Library } from '../api.ts';
-import { toast } from '../components.tsx';
+import { Action, toast } from '../components.tsx';
 import { useUi } from '../ui.tsx';
 import { DefCard } from './Library.tsx';
 import { EditDialog } from './EditDialog.tsx';
@@ -14,6 +14,7 @@ const SOURCE_LABEL: Record<string, string> = { project: 'Project', global: 'Your
 export function ProjectDefs({ projectId }: { projectId: string }) {
   const ui = useUi();
   const lib = useFetch<Library>(`/library?project=${projectId}`);
+  const needed = useFetch<{ needed: { name: string; source?: string; agents: string[] }[] }>(`/projects/${projectId}/agent-skills`);
   /** The agent open in the edit dialog; `customize` for a library one (saving makes a project copy). */
   const [editing, setEditing] = useState<{ def: AgentDef; customize: boolean }>();
   const [creating, setCreating] = useState(false);
@@ -23,7 +24,13 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
 
   useEffect(() => { setCreating(false); setEditing(undefined); }, [projectId]);
 
-  const reload = () => { lib.reload(); ui.reloadProjects(); };
+  const reload = () => { lib.reload(); needed.reload(); ui.reloadProjects(); };
+  const missing = needed.data?.needed ?? [];
+  const installSkills = async () => {
+    const r = await api<{ names: string[] }>('POST', `/projects/${projectId}/agent-skills/install`, { names: missing.map((s) => s.name) });
+    needed.reload();
+    toast({ text: `Installed ${r.names.join(', ')}` });
+  };
 
   /** A library agent leaves this project only (with undo); the project's own file is deleted. */
   const remove = async (item: AgentDef) => {
@@ -73,6 +80,17 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
       {lib.error && !lib.data ? (
         <div className="note bad row"><span>{lib.error}</span><span className="spacer" /><button className="btn small" onClick={lib.reload}>Retry</button></div>
       ) : !lib.data ? <p className="hint">Loading…</p> : (
+        <>
+        {missing.length > 0 && (
+          <div className="note info row wrap">
+            <span>
+              Your agents use skills this project doesn't have yet:{' '}
+              {missing.map((s, i) => <span key={s.name}>{i > 0 && ', '}<b>{s.name}</b> ({s.agents.join(', ')})</span>)}.
+            </span>
+            <span className="spacer" />
+            <Action small onRun={installSkills}>Install {missing.length === 1 ? 'it' : 'them'}</Action>
+          </div>
+        )}
         <div className="def-grid">
           {items.map((i) => (
             <DefCard key={i.name} def={i} onOpen={() => setEditing({ def: i, customize: i.source !== 'project' })}
@@ -81,6 +99,7 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
           <button className="def-card new" onClick={() => setCreating(true)}><Plus size={18} /> New agent</button>
           <button ref={addBtn} className="def-card new" onClick={() => setPicker(true)}><LibraryIcon size={18} /> Add from library</button>
         </div>
+        </>
       )}
       {editor}
       {picker && (

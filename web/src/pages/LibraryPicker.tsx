@@ -7,6 +7,13 @@ import { modelLabel } from '../models.ts';
 
 type Source = 'all' | 'builtin' | 'global';
 
+/** Ready-made teams of built-in agents: one click selects them. */
+export const TEAMS: { name: string; agents: string[] }[] = [
+  { name: 'Small fixes', agents: ['engineer', 'reviewer'] },
+  { name: 'Web app', agents: ['product-manager', 'designer', 'frontend-engineer', 'backend-engineer', 'reviewer', 'tester'] },
+  { name: 'Backend API', agents: ['product-manager', 'architect', 'backend-engineer', 'reviewer', 'tester'] },
+];
+
 /** "Add from library" dialog: search, multi-select and one-click add of built-in/global agents. */
 export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback }: {
   projectId: string; onClose: () => void; onAdded: (names: string[]) => void;
@@ -41,6 +48,10 @@ export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback
   const hasGlobal = !!items?.some((i) => i.source === 'global');
   const everythingAdded = !!items?.length && items.every((i) => i.added);
 
+  // Teams whose agents the library has; picking one selects those not added yet.
+  const teams = TEAMS.map((t) => ({ ...t, agents: t.agents.filter((a) => items?.some((i) => i.name === a)) })).filter((t) => t.agents.length > 1);
+  const pickTeam = (agents: string[]) =>
+    setSelected((s) => [...new Set([...s, ...agents.filter((a) => items?.some((i) => i.name === a && !i.added))])]);
   const toggle = (name: string) => setSelected((s) => (s.includes(name) ? s.filter((n) => n !== name) : [...s, name]));
   const toggleAll = () => setSelected((s) => (allSelected ? s.filter((n) => !selectable.some((i) => i.name === n)) : [...new Set([...s, ...selectable.map((i) => i.name)])]));
 
@@ -91,6 +102,14 @@ export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback
             if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); }
           }}
         />
+        {teams.length > 0 && (
+          <div className="row wrap" role="group" aria-label="Teams">
+            <span className="hint">Teams:</span>
+            {teams.map((t) => (
+              <button key={t.name} type="button" className="chip" title={t.agents.join(', ')} disabled={busy} onClick={() => pickTeam(t.agents)}>{t.name}</button>
+            ))}
+          </div>
+        )}
         {hasGlobal && <div><Tabs<Source> value={source} onChange={setSource} tabs={[['all', 'All'], ['builtin', 'Built-in'], ['global', 'Global']]} /></div>}
         {!items && !loadError && <p className="muted">Loading library…</p>}
         {loadError && (

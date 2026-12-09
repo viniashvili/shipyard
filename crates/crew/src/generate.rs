@@ -515,6 +515,7 @@ mod tests {
             model: Some("sonnet".into()),
             effort: None,
             tools: vec!["Read".into(), "Grep".into()],
+            skills: vec![],
             prompt: "You are a reviewer.\nBe thorough.".into(),
             source: crate::types::Layer::Global,
             path: String::new(),

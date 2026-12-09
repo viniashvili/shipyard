@@ -119,7 +119,7 @@ export function EditWithAi({ current, projectId, dirty, onClose, onApplied, embe
       const a = result;
       await api('PUT', `/library/agents${q}`, {
         layer,
-        agent: { name, description: a.description, model: a.model, effort: a.effort || undefined, tools: a.tools, prompt: a.prompt },
+        agent: { name, description: a.description, model: a.model, effort: a.effort || undefined, tools: a.tools, skills: current.skills, prompt: a.prompt },
       });
       onApplied(name);
     } catch (e) {

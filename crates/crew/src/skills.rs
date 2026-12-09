@@ -14,6 +14,7 @@ use crate::error::coded;
 use crate::frontmatter;
 use crate::git;
 use crate::paths::{clip, expand_home, slugify};
+use crate::types::AgentDef;
 
 const SKILLS_DIR: &str = ".claude/skills";
 /// Where `npx skills` keeps the real folders that `.claude/skills` links to.
@@ -406,6 +407,59 @@ pub struct Change {
     pub committed: bool,
 }
 
+/// A skill the project's agents say they use that the project doesn't have.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NeededSkill {
+    pub name: String,
+    pub source: Option<String>,
+    /// The agents that use it.
+    pub agents: Vec<String>,
+}
+
+/// Skills named by `agents` that aren't installed in the project, each once (the first source given wins).
+pub fn needed<'a>(project: &Path, agents: impl IntoIterator<Item = &'a AgentDef>) -> Vec<NeededSkill> {
+    let installed: Vec<String> = list(project).into_iter().map(|s| s.name).collect();
+    let mut out: Vec<NeededSkill> = vec![];
+    for a in agents {
+        for s in a.skills.iter().filter(|s| !installed.contains(&s.name)) {
+            match out.iter_mut().find(|n| n.name == s.name) {
+                Some(n) => {
+                    n.agents.push(a.name.clone());
+                    if n.source.is_none() {
+                        n.source = s.source.clone();
+                    }
+                }
+                None => out.push(NeededSkill { name: s.name.clone(), source: s.source.clone(), agents: vec![a.name.clone()] }),
+            }
+        }
+    }
+    out
+}
+
+/// Install the needed skills named in `names` from their sources (a personal skill of the same name when an agent
+/// gives none), committing each. Stops at the first one that can't be installed.
+pub async fn install_needed(project: &Path, needed: &[NeededSkill], names: &[String]) -> Result<Change> {
+    let mut installed = vec![];
+    let mut committed = false;
+    for n in needed.iter().filter(|n| names.contains(&n.name)) {
+        let personal = expand_home("~/.claude/skills").join(&n.name);
+        let source = match &n.source {
+            Some(s) => s.clone(),
+            None if personal.join("SKILL.md").is_file() => personal.display().to_string(),
+            None => bail!("no source for skill \"{}\": add one to the agent ({}) or install it from the Skills tab", n.name, n.agents.join(", ")),
+        };
+        let p = preview(project, &source).await.map_err(|e| anyhow!("{}: {e}", n.name))?;
+        if !p.skills.iter().any(|s| s.name == n.name) {
+            bail!("skill \"{}\" isn't in {source}", n.name);
+        }
+        let c = install(project, &p.id, std::slice::from_ref(&n.name), false, true).await?;
+        committed |= c.committed;
+        installed.extend(c.names);
+    }
+    Ok(Change { names: installed, committed })
+}
+
 /// Install the chosen skills of a preview into the project; `replace` overwrites ones already installed.
 pub async fn install(project: &Path, preview_id: &str, names: &[String], replace: bool, commit: bool) -> Result<Change> {
     if names.is_empty() {
@@ -491,6 +545,41 @@ mod tests {
     fn skill(dir: &Path, name: &str, desc: &str) {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {desc}\n---\nDo things.\n")).unwrap();
+    }
+
+    fn agent(name: &str, skills: &[(&str, Option<&str>)]) -> AgentDef {
+        AgentDef {
+            name: name.into(),
+            description: String::new(),
+            model: None,
+            effort: None,
+            tools: vec![],
+            skills: skills.iter().map(|(n, s)| crate::types::AgentSkill { name: n.to_string(), source: s.map(String::from) }).collect(),
+            prompt: String::new(),
+            source: crate::types::Layer::Project,
+            path: String::new(),
+            overrides: vec![],
+        }
+    }
+
+    #[test]
+    fn needed_lists_missing_skills_once_with_their_agents() {
+        let root = tmp("needed");
+        skill(&root.join(".claude/skills/polish"), "polish", "p");
+        let agents = [
+            agent("designer", &[("impeccable", None), ("polish", None)]),
+            agent("frontend", &[("impeccable", Some("pbakaus/impeccable"))]),
+        ];
+        let n = needed(&root, agents.iter());
+        assert_eq!(n, [NeededSkill { name: "impeccable".into(), source: Some("pbakaus/impeccable".into()), agents: vec!["designer".into(), "frontend".into()] }]);
+    }
+
+    #[tokio::test]
+    async fn install_needed_refuses_a_skill_without_a_source() {
+        let root = tmp("nosource");
+        let n = [NeededSkill { name: "no-such-skill-xyz".into(), source: None, agents: vec!["designer".into()] }];
+        let e = install_needed(&root, &n, &["no-such-skill-xyz".into()]).await.unwrap_err().to_string();
+        assert!(e.contains("no source for skill \"no-such-skill-xyz\"") && e.contains("designer"), "{e}");
     }
 
     #[test]

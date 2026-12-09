@@ -15,7 +15,7 @@ use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir
 use crate::models::{is_effort_level, validate_effort};
 use crate::projects;
 use crate::settings::{self, LibraryMode};
-use crate::types::{AgentDef, Layer, Project, ProjectConfig};
+use crate::types::{AgentDef, AgentSkill, Layer, Project, ProjectConfig};
 
 /// Tools of an agent file without a `tools` list. `Skill` = the project's installed Claude Code skills.
 const DEFAULT_TOOLS: [&str; 10] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Skill", "WebSearch", "WebFetch", "NotebookEdit"];
@@ -78,6 +78,16 @@ fn agent_from_markdown(src: &str, file: &Path, source: Layer) -> AgentDef {
         Some(Value::String(s)) => s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
         _ => DEFAULT_TOOLS.iter().map(|s| s.to_string()).collect(),
     };
+    // `skills: [a, b]`, or with sources `skills: {impeccable: pbakaus/impeccable}`.
+    let skills = match get("skills") {
+        Some(Value::Sequence(items)) => items.iter().filter_map(|v| as_string(Some(v))).map(|name| AgentSkill { name, source: None }).collect(),
+        Some(Value::Mapping(m)) => m
+            .iter()
+            .filter_map(|(k, v)| Some(AgentSkill { name: as_string(Some(k))?, source: as_string(Some(v)).filter(|s| !s.trim().is_empty()) }))
+            .collect(),
+        Some(Value::String(s)) => s.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()).map(|name| AgentSkill { name: name.into(), source: None }).collect(),
+        _ => vec![],
+    };
     AgentDef {
         name: as_string(get("name")).unwrap_or_else(|| stem(file)),
         description: as_string(get("description")).unwrap_or_default(),
@@ -85,6 +95,7 @@ fn agent_from_markdown(src: &str, file: &Path, source: Layer) -> AgentDef {
         // An unknown level is ignored rather than failing the load.
         effort: as_string(get("effort")).filter(|e| is_effort_level(e)),
         tools,
+        skills,
         prompt: body.trim().to_string(),
         source,
         path: file.display().to_string(),
@@ -213,10 +224,12 @@ pub struct AgentInput {
     pub effort: Option<String>,
     #[serde(default)]
     pub tools: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<AgentSkill>,
     pub prompt: String,
 }
 
-pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, effort: Option<&str>, tools: Value, prompt: &str) -> String {
+pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, effort: Option<&str>, tools: Value, skills: &[AgentSkill], prompt: &str) -> String {
     frontmatter::stringify(
         vec![
             ("name", Value::String(name.into())),
@@ -224,9 +237,21 @@ pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, eff
             ("model", model.map(|m| Value::String(m.into())).unwrap_or(Value::Null)),
             ("effort", effort.map(|e| Value::String(e.into())).unwrap_or(Value::Null)),
             ("tools", tools),
+            ("skills", skills_value(skills)),
         ],
         prompt,
     )
+}
+
+/// A plain list when no skill has a source, else a name → source map (sourceless ones map to null).
+fn skills_value(skills: &[AgentSkill]) -> Value {
+    if skills.is_empty() {
+        return Value::Null;
+    }
+    if skills.iter().all(|s| s.source.is_none()) {
+        return Value::Sequence(skills.iter().map(|s| Value::String(s.name.clone())).collect());
+    }
+    Value::Mapping(skills.iter().map(|s| (Value::String(s.name.clone()), s.source.clone().map(Value::String).unwrap_or(Value::Null))).collect())
 }
 
 pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) -> Result<PathBuf> {
@@ -234,7 +259,7 @@ pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) 
     let name = slugify(&input.name);
     let file = target_dir(layer, "agents", project_path)?.join(format!("{name}.md"));
     let tools = Value::Sequence(input.tools.iter().map(|t| Value::String(t.clone())).collect());
-    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), effort.as_deref(), tools, &input.prompt))?;
+    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), effort.as_deref(), tools, &input.skills, &input.prompt))?;
     Ok(file)
 }
 
@@ -351,7 +376,7 @@ mod tests {
 
     fn md(effort: Option<&str>) -> String {
         let tools = Value::Sequence(vec![Value::String("Read".into()), Value::String("Edit".into())]);
-        agent_to_markdown("dev", "Does things", Some("claude-opus-4-1"), effort, tools, "Be careful.\n\nSecond.")
+        agent_to_markdown("dev", "Does things", Some("claude-opus-4-1"), effort, tools, &[], "Be careful.\n\nSecond.")
     }
 
     #[test]
@@ -365,6 +390,26 @@ mod tests {
         assert_eq!(a.effort.as_deref(), Some("high"));
         assert_eq!(a.tools, vec!["Read", "Edit"]);
         assert_eq!(a.prompt, "Be careful.\n\nSecond.");
+    }
+
+    #[test]
+    fn skills_round_trip_as_a_list_or_with_sources() {
+        let tools = Value::Sequence(vec![]);
+        let plain = [AgentSkill { name: "polish".into(), source: None }];
+        let out = agent_to_markdown("d", "", None, None, tools.clone(), &plain, "p");
+        assert!(out.contains("skills:\n- polish\n"), "{out}");
+        assert_eq!(agent_from_markdown(&out, Path::new("d.md"), Layer::Global).skills, plain);
+        let sourced = [AgentSkill { name: "impeccable".into(), source: Some("pbakaus/impeccable".into()) }, AgentSkill { name: "polish".into(), source: None }];
+        let out = agent_to_markdown("d", "", None, None, tools, &sourced, "p");
+        assert!(out.contains("skills:\n  impeccable: pbakaus/impeccable\n  polish: null\n"), "{out}");
+        assert_eq!(agent_from_markdown(&out, Path::new("d.md"), Layer::Global).skills, sourced);
+        assert!(agent_from_markdown("---\nname: d\n---\np", Path::new("d.md"), Layer::Global).skills.is_empty());
+    }
+
+    #[test]
+    fn builtin_designer_uses_impeccable() {
+        let d = load_agents_in(None, LibraryMode::Full).swap_remove("designer").unwrap();
+        assert_eq!(d.skills, [AgentSkill { name: "impeccable".into(), source: Some("pbakaus/impeccable".into()) }]);
     }
 
     #[test]
@@ -388,7 +433,7 @@ mod tests {
         assert_eq!(a.tools, vec!["Read"]);
         assert_eq!(a.prompt, "Be careful.");
         let tools = Value::Sequence(vec![Value::String("Read".into())]);
-        let out = agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.prompt);
+        let out = agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.skills, &a.prompt);
         assert!(!out.contains("maxBudgetUsd"));
         assert!(!md(Some("high")).contains("maxBudgetUsd"));
     }
@@ -411,6 +456,7 @@ mod tests {
             model: Some("sonnet".into()),
             effort: Some("turbo".into()),
             tools: vec![],
+            skills: vec![],
             prompt: "p".into(),
         };
         let err = save_agent(Layer::Project, &input, Some(dir.to_str().unwrap())).unwrap_err().to_string();
@@ -438,7 +484,7 @@ mod tests {
     }
 
     fn fake(name: &str, source: Layer) -> AgentDef {
-        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], prompt: "p".into(), source, path: String::new(), overrides: vec![] }
+        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], skills: vec![], prompt: "p".into(), source, path: String::new(), overrides: vec![] }
     }
 
     fn project_at(dir: &Path) -> Project {

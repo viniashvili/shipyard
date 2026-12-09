@@ -16,6 +16,7 @@ fn system_agent(name: &str, description: &str, prompt: &str) -> AgentDef {
         model: None,
         effort: None,
         tools: ["Read", "Glob", "Grep"].iter().map(|s| s.to_string()).collect(),
+        skills: vec![],
         prompt: prompt.into(),
         source: Layer::Builtin,
         path: String::new(),

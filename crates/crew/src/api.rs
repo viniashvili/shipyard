@@ -131,6 +131,8 @@ pub fn router(state: AppState) -> Router {
         .route("/skill-setups/{sid}/save", post(save_setup))
         .route("/skill-setups/{sid}", delete(discard_setup))
         .route("/projects/{id}/agents/{name}/allow-skills", post(allow_skills))
+        .route("/projects/{id}/agent-skills", get(agent_skills))
+        .route("/projects/{id}/agent-skills/install", post(install_agent_skills))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/settings/reset", post(reset_settings))
         .route("/settings/modes", get(get_modes))
@@ -370,9 +372,23 @@ async fn allow_skills(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResu
     if !tools.iter().any(|t| t == "Skill") {
         tools.push("Skill".into());
     }
-    let input = AgentInput { name: a.name.clone(), description: a.description.clone(), model: a.model.clone(), effort: a.effort.clone(), tools, prompt: a.prompt.clone() };
+    let input = AgentInput { name: a.name.clone(), description: a.description.clone(), model: a.model.clone(), effort: a.effort.clone(), tools, skills: a.skills.clone(), prompt: a.prompt.clone() };
     library::save_agent(Layer::Project, &input, Some(&project.path))?;
     Ok(Json(json!({ "ok": true, "copied": a.source != Layer::Project })))
+}
+
+/// Skills the project's agents use that it doesn't have yet.
+async fn agent_skills(UrlPath(id): UrlPath<String>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    let agents = library::load_project_agents(&project);
+    Ok(Json(json!({ "needed": skills::needed(Path::new(&project.path), agents.values()) })))
+}
+
+async fn install_agent_skills(UrlPath(id): UrlPath<String>, Json(b): Json<NamesBody>) -> ApiResult {
+    let project = projects::get_project(&id)?;
+    let root = Path::new(&project.path);
+    let needed = skills::needed(root, library::load_project_agents(&project).values());
+    to_json(skills::install_needed(root, &needed, &b.names).await?)
 }
 
 async fn hide_agent(UrlPath(name): UrlPath<String>) -> ApiResult {
@@ -617,7 +633,7 @@ async fn agent_raw(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> Ap
     let agents = library::load_agents(q.project_path()?.as_deref());
     let a = agents.get(&name).ok_or_else(|| anyhow::anyhow!("not found"))?;
     let tools = serde_yaml::Value::Sequence(a.tools.iter().map(|t| serde_yaml::Value::String(t.clone())).collect());
-    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.prompt) })))
+    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.skills, &a.prompt) })))
 }
 
 // ---------------------------------------------------------------- runs

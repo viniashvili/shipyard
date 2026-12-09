@@ -109,7 +109,7 @@ export function DefCard({ def, onOpen, tag }: { def: AgentDef; onOpen: () => voi
       <b className="def-card-name">{def.name}</b>
       <span className="def-card-desc">{def.description || 'No description.'}</span>
       <span className="def-card-meta">
-        {`${modelLabel(def.model) || 'default model'} · ${def.tools.length} tools`}
+        {`${modelLabel(def.model) || 'default model'} · ${def.tools.length} tools${def.skills?.length ? ` · ${def.skills.map((s) => s.name).join(', ')}` : ''}`}
       </span>
     </div>
   );
@@ -240,7 +240,7 @@ export function AgentForm({ agent, prefill, generated, projectId, existingNames 
     try {
       await api('PUT', `/library/agents${projectId ? `?project=${projectId}` : ''}`, {
         layer,
-        agent: { name: trimmed, description, model: model.trim(), effort: effort || undefined, tools, prompt },
+        agent: { name: trimmed, description, model: model.trim(), effort: effort || undefined, tools, skills: init && 'skills' in init ? init.skills : undefined, prompt },
       });
       initial.current = snapshot;
       onDirty?.(false);
