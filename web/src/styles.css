@@ -979,6 +979,20 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .create-form .form-foot { position: static; background: none; padding: 12px 0 16px; }
 .create-form textarea { min-height: 240px; }
 
-.def-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.def-cell > .def-card { flex: 1; }
-.def-group-pick { font-size: 12px; padding: 4px 6px; }
+/* group menus: hidden until hover/focus on pointer devices */
+.menu-wrap { position: relative; display: inline-flex; }
+.def-card-top .menu-trigger, .def-group-title .menu-trigger { opacity: 0; }
+.def-card:hover .menu-trigger, .def-group-title:hover .menu-trigger, .menu-trigger:focus-visible, .menu-trigger[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .def-card-top .menu-trigger, .def-group-title .menu-trigger { opacity: 1; } }
+.menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; min-width: 190px; padding: 4px; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: 0 12px 32px var(--shadow); text-transform: none; letter-spacing: normal; font-family: var(--font); font-weight: 400; text-align: left; }
+.menu-heading { padding: 6px 10px 4px; font-size: 11.5px; }
+.menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--tint-hover); outline: none; }
+.menu-item:disabled { color: var(--text-3); cursor: default; }
+.menu-item.danger { color: var(--red-fg); }
+.menu-item > span:not(.menu-gap) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-gap { width: 14px; flex: none; }
+.menu-sep { height: 1px; margin: 4px 2px; background: var(--line); }
+.def-card.empty-group { flex-direction: column; min-height: 96px; cursor: default; }
+.def-card.empty-group:hover { transform: none; border-color: var(--line); background: none; }
+.dialog.soft.compact { height: auto; max-width: 440px; }
