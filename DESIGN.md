@@ -102,7 +102,7 @@ components:
 
 **Creative North Star: "The Quiet Slipway"**
 
-Shipyard looks like a calm graphite workbench: a near-black ground, neutral gray surfaces and one silver accent. It is a long-session tool for watching agents work for minutes to hours, so it stays dense and low-contrast in structure and lets status do the talking. The atmosphere is modern and minimalist, and that is a fixed commitment: this document describes the look as it is and proposes no change to it. The nautical theme lives in the vocabulary (slipway, launch, crew) and the pixel-art ship logo, not in decoration.
+Shipyard looks like a calm graphite workbench: a near-black ground, neutral gray surfaces and one silver accent. It is a long-session tool for watching agents work for minutes to hours, so it stays dense and low-contrast in structure and lets status do the talking. The atmosphere is modern and minimalist, and that is a fixed commitment: this document describes the look as it is and proposes no change to it. The nautical theme lives in the name, "crew" and the pixel-art ship logo, not in decoration.
 
 Surfaces are translucent gray over a dark gradient ground, separated by hairline borders rather than heavy shadows. Colour is rare and meaningful: silver for interaction, cyan for running, green for done, amber for needs-you, red for failed. Light and dark themes share one token set.
 
@@ -123,7 +123,7 @@ A restrained graphite palette with one silver accent and four status hues that d
 ### Secondary (status)
 - **Run Cyan** (#4fd1e8): running work, the animated slipway segment, ship logo accent.
 - **Done Green** (#45d27c, `--green`): passed and completed.
-- **Attention Amber** (#ffd84a): awaiting a human at a gate.
+- **Attention Amber** (#ffd84a): a run that needs you (a question from the orchestrator).
 - **Failure Red** (#ff5470): failed and destructive.
 - **Violet** (#a78bfa): secondary signal. Each status has a lighter `-fg` variant for log and diff text (e.g. #8fe3f2, #7be3a4, #ffe27a, #ff9aaa).
 
@@ -190,7 +190,7 @@ Gently rounded: 7px (`--radius`) on buttons, inputs, cards, dialogs and nav item
 - **Icon button:** 28px square, 7px radius, muted until hover (`icon-btn`, or `tool-btn icon` inside a toolbar).
 - **No bare text actions.** An action is a button with one of the classes above. Plain coloured text is only for links inside a sentence.
 - **Show more / fold:** always the `disclose` pattern: a chevron (`<Chev />`) then a 13px, 550-weight label; the chevron turns when open. `<details>` summaries use the same look. No typed arrows (▸ ← →) in place of icons.
-- **Message composers** (chat, new agent/workflow, run follow-up): one card with the textarea and, at the bottom right, a primary Send button with the up-arrow icon. Enter sends, Shift+Enter adds a line.
+- **Message composers** (chat, new agent, run follow-up): one card with the textarea and, at the bottom right, a primary Send button with the up-arrow icon. Enter sends, Shift+Enter adds a line.
 - **Inputs:** one field style everywhere, dialogs included.
 
 ### Chips (badges, segmented control)

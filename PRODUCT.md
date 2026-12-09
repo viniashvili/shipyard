@@ -10,38 +10,37 @@ web
 Code-first: the UI is an app built in React and plain CSS, with no image-generation or mockup build path.
 
 ## Users
-Solo developers and small teams who already use the Claude Code CLI and want to delegate whole changes to a crew of AI agents on their own machine. They work in a git repository, hand over a plain-language request, then review the result: approve specs and plans at gates, confirm or waive acceptance criteria, and press Launch to merge. Solo developers on their own projects and small teams sharing a repository are both first-class; the UI stays single-user and local.
+Solo developers and small teams who already use the Claude Code CLI and want to delegate whole changes to a crew of AI agents on their own machine. They work in a git repository, describe a change in plain language, then review the result and press Accept & merge. Solo developers on their own projects and small teams sharing a repository are both first-class; the UI stays single-user and local.
 
 ## Product Purpose
-Shipyard turns a request into verified code: triage, spec with acceptance criteria, design, architecture, parallel builds in git worktrees, integration, review and tester verification, ending on a git branch the user launches. Success is a change the user can trust without re-reading every line, because each criterion has evidence.
+Shipyard turns a request into checked code. One orchestrator per run staffs the task with the project's agents (spec, build, review, test, advisers when a decision is needed), in parallel where it can, in the run's own git branch and worktree. Shipyard then commits the work and runs the project's tests, sending failures back. The team gets better at each project over time: agents are tailored to it, and lessons and how-to guides from real runs are kept and reused. Success is a change the user can trust without re-reading every line.
 
 ## Positioning
-A role-based pipeline with explicit acceptance criteria and proof, not a single prompt or a chat agent. Every run is isolated on its own branch and worktrees, the working copy is untouched until Launch, and it runs locally on the user's existing Claude Code login.
+A team with an orchestrator, not a single prompt or a chat agent, and no pipelines to define. Every run is isolated on its own branch and worktree, the working copy is untouched until Accept & merge, the tests are run by Shipyard itself, and it runs locally on the user's existing Claude Code login.
 
 ## Operating Context
 - Native desktop app (Tauri; macOS 11+, experimental Linux) plus a CLI (`shipyard`) sharing one local server on port 4317 and data in `~/.agents-orchestrator`. The React UI in `web/` is rendered in the Tauri WebView or a browser.
 - Open source under the MIT licence for now, with no commercial or hosted plan; positioning and copy never imply one.
 - Server binds to 127.0.0.1 with no auth; single user.
-- Main surfaces: project Chat (assistant proposes runs), Board (runs by state), Run page (pipeline, agent calls, criteria, diffs, approval gates), Agents, Workflows/Library, Skills, Settings, command palette.
+- Main surfaces: project Chat (assistant proposes runs), Board (runs by state), Run page (the orchestrator's sessions and agent calls, report, diff, what was learned, follow-ups), Crew (working runs; the orchestrator and its agents as a live star), Library (agents by group), the project's Team tab (its agents, briefs, how-to guides, lessons), Settings, command palette.
 - Long-running, streaming, cost-bearing work: users watch runs for minutes to hours and need live status, cost and clear "needs you" states.
-- Agents are Markdown, workflows are YAML, in the Claude Code subagent format; layered built-in, global, project.
+- Agents are Markdown in the Claude Code subagent format, in groups; layered built-in, global, project.
 
 ## Capabilities and Constraints
-- Terminology: run, stage, task, workflow, agent, acceptance criterion (AC-n), gate, Launch, follow-up, Board, slipway (running), Economy (all agents on Haiku).
-- Criteria states: passed, failed, needs-review, confirmed, waived.
+- Terminology: run, orchestrator, agent, group, crew, follow-up, Needs you, Ready to merge, Accept & merge, lessons, brief, how-to guide, Economy (all agents on Haiku).
 - Cost is shown per message, chat and run; nothing starts or costs money until the user presses Start.
 - UI is React 19 + Vite + plain CSS (`web/src/styles.css`), Inter and JetBrains Mono, lucide icons; there is a dark appearance and an appearance setting.
 
 ## Brand Commitments
-The nautical/shipbuilding vocabulary is part of the brand voice and is kept: the name "Shipyard", slipway (running), launch, crew. The pixel-art ship logo/favicon (`web/src/Logo.tsx`, `web/index.html`) in light greys with green and cyan accents is binding. Status colour (green/cyan) carries meaning on run cards.
+The nautical/shipbuilding theme lives in the name "Shipyard", the logo and "crew"; the UI otherwise uses plain words (Working, Needs you, Ready to merge, Accept & merge). The pixel-art ship logo/favicon (`web/src/Logo.tsx`, `web/index.html`) in light greys with green and cyan accents is binding. Status colour (green/cyan) carries meaning on run cards.
 
 Atmosphere: modern and minimalist, kept exactly as it is. No change may move the look away from that.
 
 ## Evidence on Hand
-Real screenshots in `docs/screenshots/` (board, run, library). No testimonials, customers or benchmarks exist; do not invent any.
+Real screenshots in `docs/screenshots/` (board, run, crew, team). No testimonials, customers or benchmarks exist; do not invent any.
 
 ## Product Principles
-1. Proof over promise: every claim of "done" shows its evidence.
+1. Proof over promise: "done" means the tests passed and the work was checked.
 2. The user stays in control: nothing starts, merges or spends without an explicit press.
 3. Status first: what is running, what needs me, what it cost, readable at a glance.
 4. Dense and calm: a long-session work tool, not a marketing surface.

@@ -6,7 +6,8 @@
 
 <p align="center">
   A crew of AI agents for your codebase.<br>
-  Describe a change. Shipyard specs it, plans it, builds it in parallel and proves it works.
+  Describe a change. An orchestrator staffs it with your agents, they build and check it in parallel,<br>
+  Shipyard runs your tests, and you merge. The crew gets better at your project with every run.
 </p>
 
 <p align="center">
@@ -17,18 +18,19 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/board.png" alt="Shipyard board: runs on the slipway, awaiting inspection, ready to launch and launched">
+  <img src="docs/screenshots/board.png" alt="Shipyard board: runs that are working, need you, are ready to merge, or are merged">
 </p>
 
 ## Why Shipyard
 
-- **A real team, not one prompt.** An orchestrator reads your request and calls the agents it needs: a product manager for the spec, engineers to build, a reviewer and a tester to check, and sends work back until it's right.
-- **Nothing lands unchecked.** When the orchestrator is done, Shipyard runs your test suite on the result. A failing run can't be merged until a follow-up fixes it.
-- **Your working copy stays yours.** Every run works on its own git branch and worktrees. You review the result and press **Launch** to merge it.
+- **A real team, not one prompt.** An orchestrator sizes the task and calls the agents it needs: a product manager for the spec, engineers to build (in parallel where they can), a reviewer and a tester to check, advisers when there's a decision to make. It sends work back until it's right, and it can't take shortcuts by editing files itself.
+- **Nothing lands unchecked.** When the team is done, Shipyard runs your test suite on the result itself. Failures go back to the orchestrator to fix; a run that still fails can't be merged.
+- **It learns your project.** Agents get a brief for each project (what they own, how to check their work, the rules to keep). After every run the orchestrator keeps lessons per agent and how-to guides for repeated kinds of change, and the next runs use them.
+- **Your working copy stays yours.** Every run works on its own git branch and worktree. You review the result and press **Accept & merge**.
 - **Runs on your machine.** A native app for macOS and Linux with a local server. Agents use your existing Claude Code login.
 
 <p align="center">
-  <img src="docs/screenshots/run.png" alt="A run: the agents the orchestrator called, and its report">
+  <img src="docs/screenshots/run.png" alt="A run: the request, each agent's report, the orchestrator's summary and a follow-up">
 </p>
 
 ## Install
@@ -94,13 +96,27 @@ Or add the folder in the app and describe the change in the project's chat. The 
 ## How a run works
 
 ```
-request → orchestrator → calls your agents (spec, build, review, test…) → commit → test suite → Accept & merge
+request → orchestrator → your agents (spec, build, review, test…) → commit → your tests → Accept & merge
 ```
 
-The orchestrator is a Claude Code session; your agents are its subagents. Agents are Markdown, in the same format as Claude Code subagents. Use the built-ins, or write your own for a single project or for all of them. There are no pipelines to define: the orchestrator decides who does what for each task.
+The orchestrator is a Claude Code session; your agents are its subagents. There are no pipelines to define: it decides who does what for each task, small tasks get one agent and big ones a spec, a plan and parallel builders. The **Crew** view shows each working run live: the orchestrator in the middle, the agents it called around it.
 
 <p align="center">
-  <img src="docs/screenshots/library.png" alt="The library: built-in agents with model, effort, tools and role prompt">
+  <img src="docs/screenshots/crew.png" alt="Crew: the orchestrator in the middle and the agents it called around it">
+</p>
+
+**Agents** are Markdown files, the same format as Claude Code subagents, in groups: Engineering, Product & design, Quality, Leadership, C-level, Marketing & growth. A project starts with the first three; add a group or single agents in its **Team** tab, or write your own for one project or all of them. An agent can list the skills it needs (e.g. a design skill); the Team tab installs them and the agent starts with them loaded.
+
+**The crew learns.** Per project, Shipyard keeps three things that every later run gets:
+
+- **Briefs**: before the first run, each agent gets a short brief from a read-only look at the code: what it owns, the commands that check its work, the rules it must keep.
+- **Lessons**: after each run, the orchestrator keeps short rules from what went wrong or had to be found out, for the whole team or for one agent, and drops the ones that proved wrong.
+- **How-to guides**: for kinds of change that come up again (adding an endpoint, a migration), how they're done here, as project skills any agent loads.
+
+Lessons and guides are saved after every run, merged or not, and written into the project's `.claude/skills/` when you merge. The Team tab shows all of it and removes anything you disagree with.
+
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="The library: agents by group, built-in and your own">
 </p>
 
 ## Build from source
@@ -115,7 +131,8 @@ npm run dist:linux     # → target/release/bundle/{deb,appimage}/ (on Linux)
 
 ## Learn more
 
-- **[Guide](docs/guide.md)**: chat, follow-ups, custom agents, the API, where data lives.
+- **[How Shipyard works](docs/how-shipyard-works.pdf)**: the whole flow on three pages, with an example run.
+- **[Guide](docs/guide.md)**: chat, follow-ups, custom agents, what the crew learns, the API, where data lives.
 - **[Spec](SPEC.md)**: the full requirements.
 
 > [!WARNING]

@@ -45,11 +45,14 @@ after the project's tests pass. It must work for **any** project on disk, not on
 
 ### R2 Agent definitions
 - R2.1 An agent is a Markdown file with YAML frontmatter: `name`, `description`,
-  `model`, `effort`, `tools` (list). The body is its role prompt.
+  `model`, `effort`, `tools` (list), optional `group` and `skills` (`{name: source}`). The body is its role prompt.
   (Same shape as Claude Code subagents.)
-- R2.2 Built-ins: product-manager, designer, architect, backend-engineer,
-  frontend-engineer, engineer (generalist), tester, reviewer.
+- R2.2 Built-ins: 20 agents in six groups (Engineering, Product & design, Quality, Leadership, C-level,
+  Marketing & growth). New projects start with Engineering, Product & design and Quality; the Team tab adds a
+  whole group in one click. Leadership and C-level agents are advisers.
 - R2.3 Agents can be created, edited and deleted from the UI.
+- R2.4 An agent's `skills` are offered for install when it is in a project (installed and committed into
+  `.claude/skills/`), and preloaded when the agent starts.
 
 ### R3 The orchestrator
 - R3.1 A run is one orchestrator: a `claude -p` session (prompt `crates/crew/prompts/orchestrator.md`) given the
@@ -57,7 +60,8 @@ after the project's tests pass. It must work for **any** project on disk, not on
   model). It decides which agents to call, in what order and in parallel, briefs them, checks their reports and sends
   work back. With no agents of its own it uses Claude Code's general-purpose agent.
 - R3.2 The session's tool list is the orchestrator's read tools plus every agent's tools (Claude Code applies it to
-  subagents too). The orchestrator is told not to edit files itself.
+  subagents too). A PreToolUse hook blocks the orchestrator's own file edits and file-writing shell commands
+  (its agents' calls carry an `agent_id` and pass), so the work always goes to an agent.
 - R3.3 It returns structured output: `status` `done` (with a summary) or `question` (the run waits for the user).
 - R3.4 Each subagent call is recorded as its own invocation (agent, model, label, live activity, result) from the
   session's `task_started` / `task_progress` / `task_notification` events and subagent messages.
@@ -130,10 +134,23 @@ after the project's tests pass. It must work for **any** project on disk, not on
 - F1.9 `POST /api/runs` and proposal start refuse with `DIRTY` when the project has uncommitted changes, unless
   `uncommitted` is `commit` (commit them first) or `ignore` (start from the last commit without them).
 
-### A1 Live agents panel
-- A1.1 Sidebar item "Agents" lists every running agent invocation across projects: role icon, model,
-  project, run title, what it was asked to do, latest action, elapsed time; live via WebSocket.
-- A1.2 Clicking an agent expands its live log; empty state when nothing is running.
+### L1 The team learns
+- L1.1 Lessons: after each run the orchestrator returns changes (`{for, add, remove}`) to short rules for the whole
+  team or one agent, from evidence (failures, fixes, user corrections, agents' `Lesson:` lines). Each agent gets the
+  team's and its own; caps 30 / 15. Saved after every run, merged or not.
+- L1.2 Briefs: before a project's first run (and for agents added later) one read-only pass writes each agent a
+  short brief for the project (what it owns, check commands, hard rules), given to it in every run. The Team tab
+  shows them and can re-read the project.
+- L1.3 How-to guides: the orchestrator writes and updates a procedure skill per kind of change (e.g.
+  `add-api-endpoint`). They are placed in each run's worktree while it works but never committed on run branches.
+- L1.4 Merging a run writes the lessons (`project-playbook`, `lessons-<agent>`) and guides into the project's
+  `.claude/skills/` in a commit of their own; a project seen for the first time starts from them. Shipyard never
+  replaces a skill it didn't write.
+
+### A1 Crew
+- A1.1 Sidebar item "Crew" (with the count of working agents) shows each working run as a card (prompt, status,
+  project, time, calls, agents working); a card opens its crew: the orchestrator in the middle and the agents it
+  called around it, live via WebSocket. A run page's Crew button opens its crew.
 
 ## Data layout
 
@@ -142,6 +159,9 @@ after the project's tests pass. It must work for **any** project on disk, not on
   projects.json                 registry
   library/agents/               global layer
   worktrees/<project>/<run>/main/
+  lessons/<project>.json        what the team learned
+  briefs/<project>.json         each agent's brief for the project
+  guides/<project>/<name>/SKILL.md   how-to guides
 <project>/.orchestrator/
   config.yaml
   agents/                       project layer
@@ -166,5 +186,5 @@ startCommit, delivered}`). Older runs' workflow fields are ignored when loaded.
   resets `merged`; a follow-up with a hint on a failed run continues on the same branch.
 - A7 Chats, messages and session memory persist across restarts; Stop kills a streaming reply and the
   chat stays usable.
-- A8 The Agents panel shows ≥2 agents working in parallel when the orchestrator runs them side by side.
+- A8 The Crew view shows ≥2 agents working at once when the orchestrator runs them side by side.
 - A9 `cargo clippy --workspace`, `npm run typecheck` and `cargo test --workspace` are clean.
