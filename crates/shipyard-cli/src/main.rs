@@ -1,6 +1,5 @@
 //! `shipyard` — Shipyard CLI. Talks to the local server; starts it in the background when needed.
 
-
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +14,11 @@ use crew::paths::{app_root, orch_home, web_dist};
 use crew::server::{HOST, default_port};
 
 #[derive(Parser)]
-#[command(name = "shipyard", version, about = "Shipyard — role-based AI agent pipelines on any project")]
+#[command(
+    name = "shipyard",
+    version,
+    about = "Shipyard — role-based AI agent pipelines on any project"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -80,7 +83,8 @@ fn log_file() -> PathBuf {
 }
 
 fn api(method: &str, route: &str, body: Option<Value>) -> Result<Value> {
-    let req = ureq::request(method, &format!("{}/api{route}", base())).timeout(Duration::from_secs(30));
+    let req =
+        ureq::request(method, &format!("{}/api{route}", base())).timeout(Duration::from_secs(30));
     let res = match body {
         Some(b) => req.send_json(b),
         None => req.call(),
@@ -100,7 +104,10 @@ fn api(method: &str, route: &str, body: Option<Value>) -> Result<Value> {
 }
 
 fn is_up() -> bool {
-    ureq::get(&format!("{}/api/projects", base())).timeout(Duration::from_millis(800)).call().is_ok()
+    ureq::get(&format!("{}/api/projects", base()))
+        .timeout(Duration::from_millis(800))
+        .call()
+        .is_ok()
 }
 
 fn ensure_ui_built() -> Result<()> {
@@ -112,7 +119,11 @@ fn ensure_ui_built() -> Result<()> {
         bail!("UI files not found at {}", web_dist().display());
     }
     println!("Building UI (first start)…");
-    let status = Command::new("npm").args(["run", "build", "--silent"]).current_dir(root).status().context("running npm")?;
+    let status = Command::new("npm")
+        .args(["run", "build", "--silent"])
+        .current_dir(root)
+        .status()
+        .context("running npm")?;
     if !status.success() {
         bail!("UI build failed");
     }
@@ -128,7 +139,10 @@ fn start(quiet: bool) -> Result<()> {
     }
     ensure_ui_built()?;
     fs::create_dir_all(orch_home())?;
-    let log = fs::OpenOptions::new().create(true).append(true).open(log_file())?;
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file())?;
     let child = Command::new(std::env::current_exe()?)
         .arg("serve")
         .stdin(Stdio::null())
@@ -140,7 +154,11 @@ fn start(quiet: bool) -> Result<()> {
     for _ in 0..50 {
         if is_up() {
             if !quiet {
-                println!("Shipyard running at {} (logs: {})", base(), log_file().display());
+                println!(
+                    "Shipyard running at {} (logs: {})",
+                    base(),
+                    log_file().display()
+                );
             }
             return Ok(());
         }
@@ -159,7 +177,12 @@ fn current_project() -> Result<Value> {
         .filter(|p| p["path"].as_str().is_some_and(|path| cwd.starts_with(path)))
         .max_by_key(|p| p["path"].as_str().map(str::len).unwrap_or(0))
         .cloned();
-    found.ok_or_else(|| anyhow!("{} is not a registered project — run \"shipyard init\" first", cwd.display()))
+    found.ok_or_else(|| {
+        anyhow!(
+            "{} is not a registered project — run \"shipyard init\" first",
+            cwd.display()
+        )
+    })
 }
 
 fn confirm(question: &str, yes: bool) -> bool {
@@ -174,8 +197,16 @@ fn confirm(question: &str, yes: bool) -> bool {
 }
 
 fn open_url(url: &str) {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = Command::new(opener).arg(url).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = Command::new(opener)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn serve() -> Result<()> {
@@ -183,12 +214,17 @@ fn serve() -> Result<()> {
     rt.block_on(async {
         let port = default_port();
         if let Err(e) = crew::server::start(port, None).await {
-            if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse) {
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse)
+            {
                 bail!("Port {port} is already in use — is Shipyard already running?");
             }
             return Err(e);
         }
-        println!("Shipyard → http://{HOST}:{port}  (data: {})", orch_home().display());
+        println!(
+            "Shipyard → http://{HOST}:{port}  (data: {})",
+            orch_home().display()
+        );
         // Stop agent processes with the server; their runs become "interrupted" and can be resumed.
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         tokio::select! {
@@ -211,11 +247,14 @@ fn main() -> Result<()> {
         }
         Cmd::Start { foreground: false } => start(false),
         Cmd::Stop => {
-            let pid: Option<i32> = fs::read_to_string(pid_file()).ok().and_then(|s| s.trim().parse().ok());
+            let pid: Option<i32> = fs::read_to_string(pid_file())
+                .ok()
+                .and_then(|s| s.trim().parse().ok());
             let Some(pid) = pid else {
                 println!("No background server found.");
                 return Ok(());
             };
+            // SAFETY: kill(2) has no memory-safety preconditions; a stale pid just fails.
             unsafe { libc::kill(pid, libc::SIGTERM) };
             let _ = fs::remove_file(pid_file());
             for _ in 0..50 {
@@ -224,7 +263,9 @@ fn main() -> Result<()> {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            println!("Stopped. Runs in progress are marked interrupted; resume them after the next start.");
+            println!(
+                "Stopped. Runs in progress are marked interrupted; resume them after the next start."
+            );
             Ok(())
         }
         Cmd::Open => {
@@ -235,33 +276,66 @@ fn main() -> Result<()> {
         Cmd::Init { dir, yes } => {
             start(true)?;
             let dir = dir.unwrap_or_else(|| PathBuf::from("."));
-            let dir = dir.canonicalize().with_context(|| format!("{} does not exist", dir.display()))?;
+            let dir = dir
+                .canonicalize()
+                .with_context(|| format!("{} does not exist", dir.display()))?;
             let path = dir.display().to_string();
             let result = match api("POST", "/projects", Some(json!({ "path": path }))) {
                 Err(e) if e.to_string().starts_with("NEEDS_GIT:") => {
-                    if !confirm(&format!("{path} is not a git repo with commits. Run \"git init\" and make an initial commit?"), yes) {
+                    if !confirm(
+                        &format!(
+                            "{path} is not a git repo with commits. Run \"git init\" and make an initial commit?"
+                        ),
+                        yes,
+                    ) {
                         return Ok(());
                     }
-                    api("POST", "/projects", Some(json!({ "path": path, "initGit": true })))?
+                    api(
+                        "POST",
+                        "/projects",
+                        Some(json!({ "path": path, "initGit": true })),
+                    )?
                 }
                 other => other?,
             };
             let p = &result["project"];
-            println!("Registered \"{}\" ({}).", p["name"].as_str().unwrap_or_default(), p["id"].as_str().unwrap_or_default());
-            println!("Settings: {}", Path::new(&path).join(".orchestrator").join("config.yaml").display());
+            println!(
+                "Registered \"{}\" ({}).",
+                p["name"].as_str().unwrap_or_default(),
+                p["id"].as_str().unwrap_or_default()
+            );
+            println!(
+                "Settings: {}",
+                Path::new(&path)
+                    .join(".orchestrator")
+                    .join("config.yaml")
+                    .display()
+            );
             println!("Project-only agents go in .orchestrator/agents.");
             Ok(())
         }
-        Cmd::Run { request, economy, model, uncommitted } => {
+        Cmd::Run {
+            request,
+            economy,
+            model,
+            uncommitted,
+        } => {
             let prompt = request.join(" ");
             start(true)?;
             let project = current_project()?;
             let model = model.or_else(|| economy.then(|| "haiku".to_string()));
-            let body = |uncommitted: Option<&str>| Some(json!({ "projectId": project["id"], "prompt": prompt, "modelOverride": model, "uncommitted": uncommitted }));
+            let body = |uncommitted: Option<&str>| {
+                Some(
+                    json!({ "projectId": project["id"], "prompt": prompt, "modelOverride": model, "uncommitted": uncommitted }),
+                )
+            };
             let run = match api("POST", "/runs", body(uncommitted.as_deref())) {
                 Err(e) if e.to_string().starts_with("DIRTY:") => {
                     println!("{}", e.to_string().trim_start_matches("DIRTY:"));
-                    let choice = if confirm("Commit them before starting, so the run includes them?", false) {
+                    let choice = if confirm(
+                        "Commit them before starting, so the run includes them?",
+                        false,
+                    ) {
                         "commit"
                     } else if confirm("Start from the last commit without them?", false) {
                         "ignore"
@@ -272,32 +346,78 @@ fn main() -> Result<()> {
                 }
                 other => other?,
             };
-            println!("Started run {} on branch {}", run["id"].as_str().unwrap_or_default(), run["branch"].as_str().unwrap_or_default());
-            println!("Watch it: {}/runs/{}", base(), run["id"].as_str().unwrap_or_default());
+            println!(
+                "Started run {} on branch {}",
+                run["id"].as_str().unwrap_or_default(),
+                run["branch"].as_str().unwrap_or_default()
+            );
+            println!(
+                "Watch it: {}/runs/{}",
+                base(),
+                run["id"].as_str().unwrap_or_default()
+            );
             Ok(())
         }
         Cmd::Status => {
             start(true)?;
             let project = current_project()?;
-            let runs = api("GET", &format!("/runs?project={}", project["id"].as_str().unwrap_or_default()), None)?;
+            let runs = api(
+                "GET",
+                &format!(
+                    "/runs?project={}",
+                    project["id"].as_str().unwrap_or_default()
+                ),
+                None,
+            )?;
             let runs = runs.as_array().cloned().unwrap_or_default();
             if runs.is_empty() {
                 println!("No runs yet.");
             }
             for r in runs.iter().take(15) {
-                let title: String = r["prompt"].as_str().unwrap_or_default().lines().next().unwrap_or_default().chars().take(60).collect();
-                println!("{}  {:<17}  {title}", r["id"].as_str().unwrap_or_default(), r["status"].as_str().unwrap_or_default());
+                let title: String = r["prompt"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(60)
+                    .collect();
+                println!(
+                    "{}  {:<17}  {title}",
+                    r["id"].as_str().unwrap_or_default(),
+                    r["status"].as_str().unwrap_or_default()
+                );
             }
             Ok(())
         }
         Cmd::ExportClaude { overwrite } => {
             start(true)?;
             let project = current_project()?;
-            let r = api("POST", &format!("/projects/{}/export-claude", project["id"].as_str().unwrap_or_default()), Some(json!({ "overwrite": overwrite })))?;
-            let skipped: Vec<&str> = r["skipped"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            print!("Wrote {} agent(s) to {}", r["written"].as_array().map(Vec::len).unwrap_or(0), r["dir"].as_str().unwrap_or_default());
+            let r = api(
+                "POST",
+                &format!(
+                    "/projects/{}/export-claude",
+                    project["id"].as_str().unwrap_or_default()
+                ),
+                Some(json!({ "overwrite": overwrite })),
+            )?;
+            let skipped: Vec<&str> = r["skipped"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            print!(
+                "Wrote {} agent(s) to {}",
+                r["written"].as_array().map(Vec::len).unwrap_or(0),
+                r["dir"].as_str().unwrap_or_default()
+            );
             if !skipped.is_empty() {
-                print!("; skipped existing: {} (use --overwrite)", skipped.join(", "));
+                print!(
+                    "; skipped existing: {} (use --overwrite)",
+                    skipped.join(", ")
+                );
             }
             println!();
             Ok(())

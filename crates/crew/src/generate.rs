@@ -12,17 +12,32 @@ use tokio_util::sync::CancellationToken;
 
 use crate::claude::{self, AgentCall, AgentResult};
 use crate::error::coded;
+use crate::fsutil::asyncfs;
 use crate::library;
 use crate::models;
 use crate::system_agents;
 use crate::types::{AgentDef, Project};
 
+/// Model used for drafting when nothing else is set.
 pub const DEFAULT_MODEL: &str = "sonnet";
+/// Models a caller may ask for.
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
+/// Longest description or instruction accepted, in characters.
 pub const MAX_DESCRIPTION: usize = 4000;
 
-const DEFAULT_TOOLS: [&str; 9] = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "WebSearch", "WebFetch", "NotebookEdit"];
+const DEFAULT_TOOLS: [&str; 9] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "Write",
+    "Edit",
+    "Bash",
+    "WebSearch",
+    "WebFetch",
+    "NotebookEdit",
+];
 
+/// Body of a request to draft an agent.
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateRequest {
@@ -33,6 +48,7 @@ pub struct GenerateRequest {
     pub model: Option<String>,
 }
 
+/// Body of a request to revise an existing agent.
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviseRequest {
@@ -52,6 +68,7 @@ pub struct GenContext {
     pub existing: Vec<String>,
 }
 
+/// One model call: prompts, model alias and the JSON schema the reply must match.
 #[derive(Clone, Debug)]
 pub struct ModelRequest {
     pub system_prompt: String,
@@ -60,6 +77,7 @@ pub struct ModelRequest {
     pub json_schema: Value,
 }
 
+/// A validated, unsaved agent definition.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedAgent {
@@ -72,38 +90,51 @@ pub struct GeneratedAgent {
     pub prompt: String,
 }
 
+/// What generate and revise return.
 #[derive(Serialize, Debug)]
 pub struct Generated {
     pub agent: GeneratedAgent,
 }
 
+/// A trimmed description; empty or too long is BAD_REQUEST.
 pub fn validate_description(d: &str) -> Result<String> {
     let d = d.trim();
     if d.is_empty() {
         return Err(coded("BAD_REQUEST", "description is required"));
     }
     if d.chars().count() > MAX_DESCRIPTION {
-        return Err(coded("BAD_REQUEST", format!("description must be at most {MAX_DESCRIPTION} characters")));
+        return Err(coded(
+            "BAD_REQUEST",
+            format!("description must be at most {MAX_DESCRIPTION} characters"),
+        ));
     }
     Ok(d.to_string())
 }
 
+/// A trimmed instruction; empty or too long is BAD_REQUEST.
 pub fn validate_instruction(i: &str) -> Result<String> {
     let i = i.trim();
     if i.is_empty() {
         return Err(coded("BAD_REQUEST", "instruction is required"));
     }
     if i.chars().count() > MAX_DESCRIPTION {
-        return Err(coded("BAD_REQUEST", format!("instruction must be at most {MAX_DESCRIPTION} characters")));
+        return Err(coded(
+            "BAD_REQUEST",
+            format!("instruction must be at most {MAX_DESCRIPTION} characters"),
+        ));
     }
     Ok(i.to_string())
 }
 
+/// An optional model override; only the known aliases pass.
 pub fn validate_model(m: Option<&str>) -> Result<Option<String>> {
     match m {
         None => Ok(None),
         Some(m) if MODELS.contains(&m) => Ok(Some(m.to_string())),
-        Some(_) => Err(coded("BAD_REQUEST", format!("model must be one of {}", MODELS.join(", ")))),
+        Some(_) => Err(coded(
+            "BAD_REQUEST",
+            format!("model must be one of {}", MODELS.join(", ")),
+        )),
     }
 }
 
@@ -113,7 +144,10 @@ pub fn context_for(project: Option<&Project>, model_override: Option<String>) ->
         Some(p) => library::load_project_agents(p),
         None => library::load_agents(None),
     };
-    GenContext { model: model_override.unwrap_or_else(|| system_agents::chat_model(project, None)), existing: agents.keys().cloned().collect() }
+    GenContext {
+        model: model_override.unwrap_or_else(|| system_agents::chat_model(project, None)),
+        existing: agents.keys().cloned().collect(),
+    }
 }
 
 const AGENT_RULES: &str = "\
@@ -148,26 +182,42 @@ fn agent_schema() -> Value {
 const INTRO: &str = "You write agent definitions for Shipyard, where an orchestrator runs a team of Claude Code agents. \
 Reply with only one JSON object matching the schema, no prose, no code fences.\n\n";
 
+/// The model call that drafts a new agent.
 pub fn build_request(description: &str, ctx: &GenContext) -> ModelRequest {
     let mut system = format!("{INTRO}{AGENT_RULES}");
     if !ctx.existing.is_empty() {
-        system.push_str(&format!("\n\nDo not reuse these names: {}.", name_list(&ctx.existing)));
+        system.push_str(&format!(
+            "\n\nDo not reuse these names: {}.",
+            name_list(&ctx.existing)
+        ));
     }
-    ModelRequest { system_prompt: system, prompt: description.to_string(), model: ctx.model.clone(), json_schema: agent_schema() }
+    ModelRequest {
+        system_prompt: system,
+        prompt: description.to_string(),
+        model: ctx.model.clone(),
+        json_schema: agent_schema(),
+    }
 }
 
 fn strip_fences(s: &str) -> &str {
     let s = s.trim();
-    let s = s.strip_prefix("```json").or_else(|| s.strip_prefix("```")).unwrap_or(s);
+    let s = s
+        .strip_prefix("```json")
+        .or_else(|| s.strip_prefix("```"))
+        .unwrap_or(s);
     s.trim().strip_suffix("```").unwrap_or(s).trim()
 }
 
+/// The JSON object in a model result: structured output first, else the text (fences stripped).
 pub fn extract_json(res: &AgentResult) -> Result<Value> {
     if res.cancelled {
         bail!("generation cancelled");
     }
     if !res.ok {
-        bail!("generation failed: {}", res.error.as_deref().unwrap_or("unknown error"));
+        bail!(
+            "generation failed: {}",
+            res.error.as_deref().unwrap_or("unknown error")
+        );
     }
     if let Some(v) = &res.structured {
         return Ok(v.clone());
@@ -187,30 +237,45 @@ pub fn extract_json(res: &AgentResult) -> Result<Value> {
 
 fn valid_name(s: &str) -> bool {
     let mut chars = s.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 fn str_field(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).map(|s| s.trim().to_string())
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
 }
 
+/// Check and normalise a model-produced agent definition.
 pub fn parse_agent_output(v: &Value) -> Result<GeneratedAgent> {
     if !v.is_object() {
         bail!("generated agent is invalid: expected a JSON object");
     }
     let name = str_field(v, "name").unwrap_or_default();
     if !valid_name(&name) {
-        bail!("generated agent is invalid: name \"{name}\" must be lowercase letters, digits, dashes");
+        bail!(
+            "generated agent is invalid: name \"{name}\" must be lowercase letters, digits, dashes"
+        );
     }
     let prompt = str_field(v, "prompt").unwrap_or_default();
     if prompt.is_empty() {
         bail!("generated agent is invalid: the prompt is empty");
     }
-    let model = str_field(v, "model").filter(|m| !m.is_empty()).unwrap_or_else(|| "sonnet".into());
-    let effort = str_field(v, "effort").filter(|e| models::is_effort_level(e) && models::supported_efforts(&model).contains(&e.as_str()));
+    let model = str_field(v, "model")
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "sonnet".into());
+    let effort = str_field(v, "effort").filter(|e| {
+        models::is_effort_level(e) && models::supported_efforts(&model).contains(&e.as_str())
+    });
     let raw_tools: Vec<String> = match v.get("tools") {
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .collect(),
         Some(Value::String(s)) => s.split(',').map(|t| t.trim().to_string()).collect(),
         _ => DEFAULT_TOOLS.iter().map(|t| t.to_string()).collect(),
     };
@@ -220,9 +285,17 @@ pub fn parse_agent_output(v: &Value) -> Result<GeneratedAgent> {
             tools.push(t);
         }
     }
-    Ok(GeneratedAgent { name, description: str_field(v, "description").unwrap_or_default(), model, effort, tools, prompt })
+    Ok(GeneratedAgent {
+        name,
+        description: str_field(v, "description").unwrap_or_default(),
+        model,
+        effort,
+        tools,
+        prompt,
+    })
 }
 
+/// Draft an agent from a description; `run` makes the model call.
 pub async fn generate<F, Fut>(description: &str, ctx: &GenContext, run: F) -> Result<Generated>
 where
     F: FnOnce(ModelRequest) -> Fut,
@@ -230,18 +303,24 @@ where
 {
     let description = validate_description(description)?;
     let res = run(build_request(&description, ctx)).await;
-    Ok(Generated { agent: parse_agent_output(&extract_json(&res)?)? })
+    Ok(Generated {
+        agent: parse_agent_output(&extract_json(&res)?)?,
+    })
 }
 
 /// Looks the agent up the way GET /library does (built-ins included).
+/// The current agent of that name.
 pub fn find_current(name: &str, project: Option<&Project>) -> Result<AgentDef> {
     let mut agents = match project {
         Some(p) => library::load_project_agents(p),
         None => library::load_agents(None),
     };
-    agents.swap_remove(name).ok_or_else(|| coded("NOT_FOUND", format!("no agent named \"{name}\"")))
+    agents
+        .swap_remove(name)
+        .ok_or_else(|| coded("NOT_FOUND", format!("no agent named \"{name}\"")))
 }
 
+/// The model call that revises `a` as `instruction` asks.
 pub fn build_revise_request(a: &AgentDef, instruction: &str, ctx: &GenContext) -> ModelRequest {
     let current = format!(
         "Current agent definition:\nname: {}\ndescription: {}\nmodel: {}\neffort: {}\ntools: {}\nprompt:\n{}",
@@ -257,10 +336,21 @@ pub fn build_revise_request(a: &AgentDef, instruction: &str, ctx: &GenContext) -
 Change only what the instruction asks for and keep everything else as it is. Keep the name exactly `{}`.",
         a.name
     );
-    ModelRequest { system_prompt: system, prompt: format!("{current}\n\nInstruction: {instruction}"), model: ctx.model.clone(), json_schema: agent_schema() }
+    ModelRequest {
+        system_prompt: system,
+        prompt: format!("{current}\n\nInstruction: {instruction}"),
+        model: ctx.model.clone(),
+        json_schema: agent_schema(),
+    }
 }
 
-pub async fn revise<F, Fut>(current: &AgentDef, instruction: &str, ctx: &GenContext, run: F) -> Result<Generated>
+/// Revise an agent; the name is kept. `run` makes the model call.
+pub async fn revise<F, Fut>(
+    current: &AgentDef,
+    instruction: &str,
+    ctx: &GenContext,
+    run: F,
+) -> Result<Generated>
 where
     F: FnOnce(ModelRequest) -> Fut,
     Fut: Future<Output = AgentResult>,
@@ -274,9 +364,13 @@ where
 
 /// The real model call, in a scratch directory that is removed afterwards. Never touches the library or a project.
 pub async fn run_model(req: ModelRequest, cancel: CancellationToken) -> AgentResult {
-    let tmp: PathBuf = std::env::temp_dir().join(format!("shipyard-generate-{:016x}", rand::random::<u64>()));
-    if let Err(e) = std::fs::create_dir_all(&tmp) {
-        return AgentResult { error: Some(format!("could not create a scratch directory: {e}")), ..Default::default() };
+    let tmp: PathBuf =
+        std::env::temp_dir().join(format!("shipyard-generate-{:016x}", rand::random::<u64>()));
+    if let Err(e) = tokio::fs::create_dir_all(&tmp).await {
+        return AgentResult {
+            error: Some(format!("could not create a scratch directory: {e}")),
+            ..Default::default()
+        };
     }
     let res = claude::run_agent(AgentCall {
         cwd: tmp.clone(),
@@ -300,7 +394,7 @@ pub async fn run_model(req: ModelRequest, cancel: CancellationToken) -> AgentRes
         on_subagent: None,
     })
     .await;
-    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = asyncfs::remove_path(&tmp).await;
     res
 }
 
@@ -310,21 +404,31 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn ctx() -> GenContext {
-        GenContext { model: "haiku".into(), existing: vec!["old".into()] }
+        GenContext {
+            model: "haiku".into(),
+            existing: vec!["old".into()],
+        }
     }
 
     fn structured(v: Value) -> AgentResult {
-        AgentResult { ok: true, structured: Some(v), ..Default::default() }
+        AgentResult {
+            ok: true,
+            structured: Some(v),
+            ..Default::default()
+        }
     }
 
     fn text(t: &str) -> AgentResult {
-        AgentResult { ok: true, text: t.into(), ..Default::default() }
+        AgentResult {
+            ok: true,
+            text: t.into(),
+            ..Default::default()
+        }
     }
 
     async fn gen_agent(res: AgentResult) -> Result<Generated> {
         generate("a reviewer", &ctx(), |_| async move { res }).await
     }
-
 
     fn agent_json() -> Value {
         json!({ "name": "security-reviewer", "description": "Reviews code", "model": "sonnet", "effort": "high",
@@ -336,9 +440,18 @@ mod tests {
     }
 
     fn tmp_project() -> (PathBuf, Project) {
-        let dir = std::env::temp_dir().join(format!("gen-model-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!(
+            "gen-model-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
-        let p = Project { id: "p".into(), name: "p".into(), path: dir.to_string_lossy().into(), added_at: String::new() };
+        let p = Project {
+            id: "p".into(),
+            name: "p".into(),
+            path: dir.to_string_lossy().into(),
+            added_at: String::new(),
+        };
         (dir, p)
     }
 
@@ -370,7 +483,9 @@ mod tests {
     #[test]
     fn context_model_follows_the_chat_model_resolution() {
         let (dir, p) = tmp_project();
-        let model = |project: Option<&Project>, o: Option<&str>| context_for(project, o.map(String::from)).model;
+        let model = |project: Option<&Project>, o: Option<&str>| {
+            context_for(project, o.map(String::from)).model
+        };
         let mut st = crate::settings::Settings::default();
         crate::settings::with_settings(st.clone(), || assert_eq!(model(None, None), "sonnet"));
         st.default_model = Some("opus".into());
@@ -385,7 +500,11 @@ mod tests {
             let cfg = std::path::Path::new(&p.path).join(".orchestrator");
             std::fs::create_dir_all(&cfg).unwrap();
             std::fs::write(cfg.join("config.yaml"), "models: {lead: opus}\n").unwrap();
-            assert_eq!(model(Some(&p), None), "opus", "project models.lead beats the Settings value");
+            assert_eq!(
+                model(Some(&p), None),
+                "opus",
+                "project models.lead beats the Settings value"
+            );
             assert_eq!(model(Some(&p), Some("sonnet")), "sonnet");
             assert_eq!(model(None, None), "haiku");
         });
@@ -399,7 +518,10 @@ mod tests {
             assert!(e.contains("opus, sonnet, haiku"), "{e}");
         }
         assert_eq!(validate_model(None).unwrap(), None);
-        assert_eq!(validate_model(Some("sonnet")).unwrap().as_deref(), Some("sonnet"));
+        assert_eq!(
+            validate_model(Some("sonnet")).unwrap().as_deref(),
+            Some("sonnet")
+        );
     }
 
     #[tokio::test]
@@ -423,7 +545,8 @@ mod tests {
         let a = agent_of(gen_agent(structured(agent_json())).await.unwrap());
         assert_eq!(a.name, "security-reviewer");
         assert_eq!(a.effort.as_deref(), Some("high"));
-        let input: library::AgentInput = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+        let input: library::AgentInput =
+            serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
         assert_eq!(input.name, "security-reviewer");
         assert_eq!(input.tools, vec!["Read", "Grep"]);
     }
@@ -431,7 +554,10 @@ mod tests {
     #[tokio::test]
     async fn fenced_json_text_is_accepted() {
         let t = format!("```json\n{}\n```", agent_json());
-        assert_eq!(agent_of(gen_agent(text(&t)).await.unwrap()).name, "security-reviewer");
+        assert_eq!(
+            agent_of(gen_agent(text(&t)).await.unwrap()).name,
+            "security-reviewer"
+        );
         let t = format!("Here you go: {}", agent_json());
         assert!(gen_agent(text(&t)).await.is_ok());
     }
@@ -444,20 +570,43 @@ mod tests {
 
     #[tokio::test]
     async fn failed_run_is_reported() {
-        let res = AgentResult { ok: false, error: Some("boom".into()), ..Default::default() };
-        assert_eq!(gen_agent(res).await.unwrap_err().to_string(), "generation failed: boom");
-        let res = AgentResult { cancelled: true, ..Default::default() };
-        assert_eq!(gen_agent(res).await.unwrap_err().to_string(), "generation cancelled");
+        let res = AgentResult {
+            ok: false,
+            error: Some("boom".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            gen_agent(res).await.unwrap_err().to_string(),
+            "generation failed: boom"
+        );
+        let res = AgentResult {
+            cancelled: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            gen_agent(res).await.unwrap_err().to_string(),
+            "generation cancelled"
+        );
     }
 
     #[test]
     fn bad_name_and_empty_prompt_are_rejected() {
         let mut v = agent_json();
         v["name"] = json!("Security Reviewer");
-        assert!(parse_agent_output(&v).unwrap_err().to_string().starts_with("generated agent is invalid"));
+        assert!(
+            parse_agent_output(&v)
+                .unwrap_err()
+                .to_string()
+                .starts_with("generated agent is invalid")
+        );
         let mut v = agent_json();
         v["prompt"] = json!("  ");
-        assert!(parse_agent_output(&v).unwrap_err().to_string().contains("prompt"));
+        assert!(
+            parse_agent_output(&v)
+                .unwrap_err()
+                .to_string()
+                .contains("prompt")
+        );
         let mut v = agent_json();
         v.as_object_mut().unwrap().remove("prompt");
         assert!(parse_agent_output(&v).is_err());
@@ -486,12 +635,14 @@ mod tests {
         v.as_object_mut().unwrap().remove("tools");
         let defaulted = parse_agent_output(&v).unwrap().tools;
         assert_eq!(defaulted, DEFAULT_TOOLS);
-        assert!(!defaulted.iter().any(|t| t == "Skill"), "Skill is added at run time, not stored");
+        assert!(
+            !defaulted.iter().any(|t| t == "Skill"),
+            "Skill is added at run time, not stored"
+        );
         v["model"] = json!(" ");
         let a = parse_agent_output(&v).unwrap();
         assert_eq!(a.model, "sonnet");
     }
-
 
     #[test]
     fn request_names_taken_names() {
@@ -504,7 +655,10 @@ mod tests {
 
     #[test]
     fn generated_serializes_with_contract_keys() {
-        let a = serde_json::to_value(Generated { agent: parse_agent_output(&agent_json()).unwrap() }).unwrap();
+        let a = serde_json::to_value(Generated {
+            agent: parse_agent_output(&agent_json()).unwrap(),
+        })
+        .unwrap();
         assert_eq!(a["agent"]["name"], "security-reviewer");
         assert!(a["agent"].get("maxBudgetUsd").is_none());
     }
@@ -525,7 +679,6 @@ mod tests {
         }
     }
 
-
     async fn rev(cur: &AgentDef, instruction: &str, res: AgentResult) -> Result<Generated> {
         revise(cur, instruction, &ctx(), |_| async move { res }).await
     }
@@ -533,7 +686,14 @@ mod tests {
     #[test]
     fn revise_prompt_for_agent() {
         let r = build_revise_request(&cur_agent(), "be stricter", &ctx());
-        for s in ["name: reviewer", "description: Reviews code", "model: sonnet", "effort: none", "tools: Read, Grep", "You are a reviewer.\nBe thorough."] {
+        for s in [
+            "name: reviewer",
+            "description: Reviews code",
+            "model: sonnet",
+            "effort: none",
+            "tools: Read, Grep",
+            "You are a reviewer.\nBe thorough.",
+        ] {
             assert!(r.prompt.contains(s), "{s}");
         }
         assert!(r.prompt.starts_with("Current agent definition:"));
@@ -547,9 +707,20 @@ mod tests {
 
     #[test]
     fn instruction_is_validated() {
-        assert_eq!(validate_instruction("").unwrap_err().to_string(), "instruction is required");
-        assert_eq!(validate_instruction(" \n").unwrap_err().to_string(), "instruction is required");
-        assert!(validate_instruction(&"x".repeat(MAX_DESCRIPTION + 1)).unwrap_err().to_string().contains("at most 4000"));
+        assert_eq!(
+            validate_instruction("").unwrap_err().to_string(),
+            "instruction is required"
+        );
+        assert_eq!(
+            validate_instruction(" \n").unwrap_err().to_string(),
+            "instruction is required"
+        );
+        assert!(
+            validate_instruction(&"x".repeat(MAX_DESCRIPTION + 1))
+                .unwrap_err()
+                .to_string()
+                .contains("at most 4000")
+        );
         assert_eq!(validate_instruction("  hi ").unwrap(), "hi");
     }
 
@@ -610,9 +781,15 @@ mod tests {
     #[test]
     fn find_current_reports_unknown_and_finds_builtins() {
         let e = find_current("no-such-agent-xyz", None).unwrap_err();
-        assert!(e.to_string().contains("no agent named \"no-such-agent-xyz\""));
+        assert!(
+            e.to_string()
+                .contains("no agent named \"no-such-agent-xyz\"")
+        );
         let agents = library::load_agents(None);
-        if let Some(b) = agents.values().find(|a| a.source == crate::types::Layer::Builtin) {
+        if let Some(b) = agents
+            .values()
+            .find(|a| a.source == crate::types::Layer::Builtin)
+        {
             assert_eq!(find_current(&b.name, None).unwrap().name, b.name);
         }
     }

@@ -10,9 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::error::coded;
 use crate::paths::{orch_home, read_json, slugify, write_json};
 
+/// A named set of agents.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Group {
+    /// Slug of the name, unique among groups.
     pub id: String,
+    /// Display name, unique case-insensitively.
     pub name: String,
     /// Names of the agents in this group, in the order they were added.
     #[serde(default)]
@@ -42,20 +45,32 @@ fn clean_name(name: &str) -> Result<String> {
 }
 
 fn check_unique(file: &File, name: &str, except: Option<&str>) -> Result<()> {
-    if file.groups.iter().any(|g| Some(g.id.as_str()) != except && g.name.eq_ignore_ascii_case(name)) {
-        return Err(coded("CONFLICT", format!("a group named {name} already exists")));
+    if file
+        .groups
+        .iter()
+        .any(|g| Some(g.id.as_str()) != except && g.name.eq_ignore_ascii_case(name))
+    {
+        return Err(coded(
+            "CONFLICT",
+            format!("a group named {name} already exists"),
+        ));
     }
     Ok(())
 }
 
 fn position(file: &File, id: &str) -> Result<usize> {
-    file.groups.iter().position(|g| g.id == id).ok_or_else(|| coded("NOT_FOUND", format!("unknown group {id}")))
+    file.groups
+        .iter()
+        .position(|g| g.id == id)
+        .ok_or_else(|| coded("NOT_FOUND", format!("unknown group {id}")))
 }
 
+/// Groups stored in file `f`.
 pub fn list_in(f: &Path) -> Vec<Group> {
     load(f).groups
 }
 
+/// Add a group named `name`; `BAD_REQUEST` for a bad name, `CONFLICT` for a duplicate.
 pub fn create_in(f: &Path, name: &str) -> Result<Group> {
     let name = clean_name(name)?;
     let mut data = load(f);
@@ -67,12 +82,17 @@ pub fn create_in(f: &Path, name: &str) -> Result<Group> {
         id = format!("{base}-{n}");
         n += 1;
     }
-    let g = Group { id, name, agents: vec![] };
+    let g = Group {
+        id,
+        name,
+        agents: vec![],
+    };
     data.groups.push(g.clone());
     write_json(f, &data)?;
     Ok(g)
 }
 
+/// Rename group `id`.
 pub fn rename_in(f: &Path, id: &str, name: &str) -> Result<Group> {
     let name = clean_name(name)?;
     let mut data = load(f);
@@ -109,6 +129,7 @@ pub fn assign_in(f: &Path, id: &str, agent: &str) -> Result<Group> {
     Ok(g)
 }
 
+/// Take the agent out of whatever group it is in.
 pub fn unassign_in(f: &Path, agent: &str) -> Result<()> {
     let mut data = load(f);
     for g in &mut data.groups {
@@ -117,21 +138,27 @@ pub fn unassign_in(f: &Path, agent: &str) -> Result<()> {
     write_json(f, &data)
 }
 
+/// [`list_in`] on the app's groups file.
 pub fn list() -> Vec<Group> {
     list_in(&file())
 }
+/// [`create_in`] on the app's groups file.
 pub fn create(name: &str) -> Result<Group> {
     create_in(&file(), name)
 }
+/// [`rename_in`] on the app's groups file.
 pub fn rename(id: &str, name: &str) -> Result<Group> {
     rename_in(&file(), id, name)
 }
+/// [`delete_in`] on the app's groups file.
 pub fn delete(id: &str) -> Result<()> {
     delete_in(&file(), id)
 }
+/// [`assign_in`] on the app's groups file.
 pub fn assign(id: &str, agent: &str) -> Result<Group> {
     assign_in(&file(), id, agent)
 }
+/// [`unassign_in`] on the app's groups file.
 pub fn unassign(agent: &str) -> Result<()> {
     unassign_in(&file(), agent)
 }
@@ -163,8 +190,14 @@ mod tests {
         let r = rename_in(&f, "design", "Visual").unwrap();
         assert_eq!(r.name, "Visual");
         assert_eq!(rename_in(&f, "design", "Visual").unwrap().id, "design");
-        assert_eq!(code(rename_in(&f, "design-2", "visual").unwrap_err()), Some("CONFLICT"));
-        assert_eq!(code(rename_in(&f, "nope", "x").unwrap_err()), Some("NOT_FOUND"));
+        assert_eq!(
+            code(rename_in(&f, "design-2", "visual").unwrap_err()),
+            Some("CONFLICT")
+        );
+        assert_eq!(
+            code(rename_in(&f, "nope", "x").unwrap_err()),
+            Some("NOT_FOUND")
+        );
         assert_eq!(list_in(&f).len(), 2);
     }
 
@@ -179,7 +212,10 @@ mod tests {
         assert_eq!(b.agents, vec!["dev"]);
         let groups = list_in(&f);
         assert!(groups[0].agents.is_empty());
-        assert_eq!(code(assign_in(&f, "zzz", "dev").unwrap_err()), Some("NOT_FOUND"));
+        assert_eq!(
+            code(assign_in(&f, "zzz", "dev").unwrap_err()),
+            Some("NOT_FOUND")
+        );
         unassign_in(&f, "dev").unwrap();
         assert!(list_in(&f).iter().all(|g| g.agents.is_empty()));
         assign_in(&f, "a", "dev").unwrap();

@@ -7,7 +7,9 @@ use crate::projects;
 use crate::settings::{self, Settings};
 use crate::types::{AgentDef, Layer, Project};
 
+/// Name of the built-in orchestrator agent.
 pub const HARBORMASTER: &str = "harbormaster";
+/// Models selectable for chat and the orchestrator.
 pub const CHAT_MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 fn system_agent(name: &str, description: &str, prompt: &str) -> AgentDef {
     AgentDef {
@@ -15,7 +17,10 @@ fn system_agent(name: &str, description: &str, prompt: &str) -> AgentDef {
         description: description.into(),
         model: None,
         effort: None,
-        tools: ["Read", "Glob", "Grep"].iter().map(|s| s.to_string()).collect(),
+        tools: ["Read", "Glob", "Grep"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
         skills: vec![],
         group: None,
         prompt: prompt.into(),
@@ -25,8 +30,13 @@ fn system_agent(name: &str, description: &str, prompt: &str) -> AgentDef {
     }
 }
 
+/// The built-in orchestrator agent definition.
 pub fn harbormaster() -> AgentDef {
-    system_agent(HARBORMASTER, "Project chat assistant.", include_str!("../prompts/harbormaster.md"))
+    system_agent(
+        HARBORMASTER,
+        "Project chat assistant.",
+        include_str!("../prompts/harbormaster.md"),
+    )
 }
 
 /// Some(normalized) when `m` (trimmed, lowercased) is one of `CHAT_MODELS`.
@@ -41,20 +51,40 @@ fn non_empty(m: Option<&String>) -> Option<&str> {
 
 /// choice (alias only) > project `models.lead` > settings `chatModel` (alias only) > settings `models.lead`
 /// > settings `defaultModel` > sonnet. Invalid or empty values are skipped.
-pub fn resolve_chat_model(choice: Option<&str>, project_models: Option<&IndexMap<String, String>>, settings: &Settings) -> String {
+pub fn resolve_chat_model(
+    choice: Option<&str>,
+    project_models: Option<&IndexMap<String, String>>,
+    settings: &Settings,
+) -> String {
     choice
         .and_then(normalize_chat_model)
         .or_else(|| non_empty(project_models.and_then(|m| m.get("lead"))).map(String::from))
-        .or_else(|| settings.chat_model.as_deref().and_then(normalize_chat_model))
+        .or_else(|| {
+            settings
+                .chat_model
+                .as_deref()
+                .and_then(normalize_chat_model)
+        })
         .or_else(|| non_empty(settings.models.get("lead")).map(String::from))
-        .or_else(|| settings.default_model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+        .or_else(|| {
+            settings
+                .default_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
         .unwrap_or_else(|| "sonnet".to_string())
 }
 
 /// `resolve_chat_model` with the project's config.yaml (when given) and the current settings.
 pub fn chat_model(project: Option<&Project>, choice: Option<&str>) -> String {
     let cfg = project.map(projects::load_config);
-    resolve_chat_model(choice, cfg.as_ref().and_then(|c| c.models.as_ref()), &settings::current())
+    resolve_chat_model(
+        choice,
+        cfg.as_ref().and_then(|c| c.models.as_ref()),
+        &settings::current(),
+    )
 }
 
 #[cfg(test)]
@@ -62,8 +92,10 @@ mod tests {
     use super::*;
 
     fn s() -> Settings {
-        let mut s = Settings::default();
-        s.chat_model = Some("haiku".into());
+        let mut s = Settings {
+            chat_model: Some("haiku".into()),
+            ..Default::default()
+        };
         s.models.insert("lead".into(), "opus-4".into());
         s.default_model = Some("custom".into());
         s
@@ -91,7 +123,10 @@ mod tests {
     #[test]
     fn invalid_and_empty_values_are_skipped() {
         let mut st = s();
-        assert_eq!(resolve_chat_model(Some("gpt"), Some(&pm("  ")), &st), "haiku");
+        assert_eq!(
+            resolve_chat_model(Some("gpt"), Some(&pm("  ")), &st),
+            "haiku"
+        );
         assert_eq!(resolve_chat_model(Some(""), None, &st), "haiku");
         st.chat_model = Some("bogus".into());
         assert_eq!(resolve_chat_model(None, None, &st), "opus-4");

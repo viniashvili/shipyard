@@ -12,10 +12,15 @@ use crate::engine::Engine;
 use crate::paths::{ensure_dir, orch_home};
 use crate::store::Store;
 
+/// Loopback only: the API is never exposed to the network.
 pub const HOST: &str = "127.0.0.1";
 
+/// `$PORT` if set and valid, else 4317.
 pub fn default_port() -> u16 {
-    std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4317)
+    std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(4317)
 }
 
 /// Start the HTTP + WebSocket server on 127.0.0.1:`port` in the background.
@@ -32,7 +37,7 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
             eprintln!("[library] could not migrate {}: {e}", project.name);
         }
     }
-    crate::global_skills::ensure_migrated();
+    crate::skills::global::ensure_migrated();
     let engine = Engine::new(store);
     {
         let engine = engine.clone();
@@ -40,20 +45,32 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
     }
     let chats = ChatManager::new(engine.clone(), listener.local_addr()?.port());
     chats.load();
-    let app = api::router(AppState { engine: engine.clone(), chats, desktop });
+    let app = api::router(AppState {
+        engine: engine.clone(),
+        chats,
+        desktop,
+    });
     tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
+        if let Err(e) = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        {
             eprintln!("server stopped: {e}");
         }
     });
     Ok(engine)
 }
 
-/// True if an Shipyard server already answers on this port.
+/// True if a Shipyard server already answers on this port.
 pub async fn is_running(port: u16) -> bool {
-    let Ok(mut stream) = tokio::net::TcpStream::connect((HOST, port)).await else { return false };
+    let Ok(mut stream) = tokio::net::TcpStream::connect((HOST, port)).await else {
+        return false;
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let req = format!("GET /api/projects HTTP/1.1\r\nHost: {HOST}:{port}\r\nConnection: close\r\n\r\n");
+    let req =
+        format!("GET /api/projects HTTP/1.1\r\nHost: {HOST}:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).await.is_err() {
         return false;
     }

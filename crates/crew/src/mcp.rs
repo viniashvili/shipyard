@@ -39,11 +39,20 @@ pub fn is_local_request(peer: &SocketAddr, host: Option<&str>, origin: Option<&s
     }
     match origin {
         None => true,
-        Some(o) => o.split_once("://").is_some_and(|(_, rest)| host_is_local(rest.split('/').next().unwrap_or_default())),
+        Some(o) => o
+            .split_once("://")
+            .is_some_and(|(_, rest)| host_is_local(rest.split('/').next().unwrap_or_default())),
     }
 }
 
-pub async fn handler(State(s): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
+/// Axum entry point: loopback check, JSON-RPC parse, then `handle`. Notifications get 202.
+pub async fn handler(
+    State(s): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
     let header_str = |name| headers.get(name).and_then(|v| v.to_str().ok());
     if !is_local_request(&peer, header_str(header::HOST), header_str(header::ORIGIN)) {
         return StatusCode::FORBIDDEN.into_response();
@@ -106,49 +115,83 @@ fn tool_defs() -> Value {
 }
 
 fn title_of(r: &Run) -> String {
-    r.prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().chars().take(100).collect()
+    r.prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(100)
+        .collect()
 }
 
 fn status_str(s: RunStatus) -> Value {
     serde_json::to_value(s).unwrap_or_default()
 }
 
+/// One JSON-RPC request; `None` for notifications (no `id`).
 pub async fn handle(state: &AppState, chat_id: Option<&str>, req: Value) -> Option<Value> {
-    let Some(obj) = req.as_object() else { return Some(rpc_error(Value::Null, -32600, "invalid request")) };
+    let Some(obj) = req.as_object() else {
+        return Some(rpc_error(Value::Null, -32600, "invalid request"));
+    };
     let id = obj.get("id").cloned();
     let Some(method) = obj.get("method").and_then(Value::as_str) else {
-        return Some(rpc_error(id.unwrap_or(Value::Null), -32600, "invalid request"));
+        return Some(rpc_error(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "invalid request",
+        ));
     };
     let id = id?;
     let params = obj.get("params").cloned().unwrap_or(Value::Null);
     Some(match method {
         "initialize" => {
-            let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(DEFAULT_PROTOCOL);
-            rpc_result(id, json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "shipyard", "version": env!("CARGO_PKG_VERSION") },
-            }))
+            let version = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(DEFAULT_PROTOCOL);
+            rpc_result(
+                id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "shipyard", "version": env!("CARGO_PKG_VERSION") },
+                }),
+            )
         }
         "ping" => rpc_result(id, json!({})),
         "tools/list" => rpc_result(id, json!({ "tools": tool_defs() })),
         "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             if !MCP_TOOLS.contains(&name) {
                 return Some(rpc_error(id, -32601, &format!("unknown tool {name}")));
             }
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-            rpc_result(id, tool_result(call_tool(state, chat_id, name, &args).await))
+            rpc_result(
+                id,
+                tool_result(call_tool(state, chat_id, name, &args).await),
+            )
         }
         other => rpc_error(id, -32601, &format!("method not found: {other}")),
     })
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
-async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &Value) -> Result<String, String> {
+async fn call_tool(
+    state: &AppState,
+    chat_id: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
     let chat_project = chat_id.and_then(|c| state.chats.project_of(c));
     let json_text = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     if chat_project.is_none() {
@@ -171,7 +214,11 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
         }
         "get_run" => {
             let run_id = str_arg(args, "runId").ok_or("runId is required")?;
-            let r = state.engine.store.snapshot(run_id).map_err(|e| e.to_string())?;
+            let r = state
+                .engine
+                .store
+                .snapshot(run_id)
+                .map_err(|e| e.to_string())?;
             if chat_project.as_ref() != Some(&r.project_id) {
                 return Err(format!("run {run_id} belongs to another project"));
             }
@@ -183,24 +230,44 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
             })))
         }
         "propose_run" | "propose_follow_up" => {
-            let chat = chat_id.filter(|_| chat_project.is_some()).ok_or("this tool only works inside a chat (missing or unknown chat id)")?;
+            let chat = chat_id
+                .filter(|_| chat_project.is_some())
+                .ok_or("this tool only works inside a chat (missing or unknown chat id)")?;
             let project = chat_project.clone().unwrap_or_default();
             let reason = str_arg(args, "reason").map(String::from);
             get_project(&project).map_err(|e| e.to_string())?;
             let proposal = if name == "propose_run" {
                 let prompt = str_arg(args, "prompt").ok_or("prompt is required")?;
-                state.chats.add_proposal(chat, ProposalKind::Run, prompt, None, reason).await
+                state
+                    .chats
+                    .add_proposal(chat, ProposalKind::Run, prompt, None, reason)
+                    .await
             } else {
                 let run_id = str_arg(args, "runId").ok_or("runId is required")?;
                 let message = str_arg(args, "message").ok_or("message is required")?;
-                let r = state.engine.store.snapshot(run_id).map_err(|e| e.to_string())?;
+                let r = state
+                    .engine
+                    .store
+                    .snapshot(run_id)
+                    .map_err(|e| e.to_string())?;
                 if r.project_id != project {
                     return Err(format!("run {run_id} belongs to another project"));
                 }
                 if matches!(r.status, RunStatus::Queued | RunStatus::Running) {
-                    return Err(format!("run {run_id} is still working — a follow-up needs a run that has stopped"));
+                    return Err(format!(
+                        "run {run_id} is still working — a follow-up needs a run that has stopped"
+                    ));
                 }
-                state.chats.add_proposal(chat, ProposalKind::FollowUp, message, Some(run_id.to_string()), reason).await
+                state
+                    .chats
+                    .add_proposal(
+                        chat,
+                        ProposalKind::FollowUp,
+                        message,
+                        Some(run_id.to_string()),
+                        reason,
+                    )
+                    .await
             }
             .map_err(|e| e.to_string())?;
             Ok(match (proposal.status, &proposal.run_id) {
@@ -225,7 +292,11 @@ mod tests {
 
     fn state() -> AppState {
         let engine = Engine::new(Arc::new(Store::new()));
-        AppState { chats: ChatManager::new(engine.clone(), 4317), engine, desktop: None }
+        AppState {
+            chats: ChatManager::new(engine.clone(), 4317),
+            engine,
+            desktop: None,
+        }
     }
 
     fn addr(s: &str) -> SocketAddr {
@@ -236,14 +307,34 @@ mod tests {
     fn loopback_check() {
         let lo = addr("127.0.0.1:5000");
         assert!(is_local_request(&lo, Some("127.0.0.1:4317"), None));
-        assert!(is_local_request(&lo, Some("localhost:4317"), Some("http://localhost:5173")));
-        assert!(is_local_request(&addr("[::1]:5000"), Some("[::1]:4317"), None));
-        assert!(!is_local_request(&addr("192.168.1.5:5000"), Some("127.0.0.1:4317"), None));
-        assert!(!is_local_request(&addr("10.0.0.2:5000"), Some("127.0.0.1:4317"), None));
+        assert!(is_local_request(
+            &lo,
+            Some("localhost:4317"),
+            Some("http://localhost:5173")
+        ));
+        assert!(is_local_request(
+            &addr("[::1]:5000"),
+            Some("[::1]:4317"),
+            None
+        ));
+        assert!(!is_local_request(
+            &addr("192.168.1.5:5000"),
+            Some("127.0.0.1:4317"),
+            None
+        ));
+        assert!(!is_local_request(
+            &addr("10.0.0.2:5000"),
+            Some("127.0.0.1:4317"),
+            None
+        ));
         assert!(!is_local_request(&lo, Some("evil.example.com"), None));
         assert!(!is_local_request(&lo, Some("evil.example.com:4317"), None));
         assert!(!is_local_request(&lo, None, None));
-        assert!(!is_local_request(&lo, Some("127.0.0.1:4317"), Some("https://evil.example.com")));
+        assert!(!is_local_request(
+            &lo,
+            Some("127.0.0.1:4317"),
+            Some("https://evil.example.com")
+        ));
         assert!(!is_local_request(&lo, Some("127.0.0.1:4317"), Some("null")));
     }
 
@@ -253,16 +344,36 @@ mod tests {
         let init = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } })).await.unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(init["result"]["serverInfo"]["name"], "shipyard");
-        let list = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
-        let mut names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let list = handle(
+            &s,
+            None,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await
+        .unwrap();
+        let mut names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
         names.sort();
-        assert_eq!(names, ["get_run", "list_runs", "propose_follow_up", "propose_run"]);
+        assert_eq!(
+            names,
+            ["get_run", "list_runs", "propose_follow_up", "propose_run"]
+        );
     }
 
     #[tokio::test]
     async fn errors_and_notifications() {
         let s = state();
-        let r = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })).await.unwrap();
+        let r = handle(
+            &s,
+            None,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(r["error"]["code"], -32601);
         let r = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "delete_everything" } })).await.unwrap();
         assert_eq!(r["error"]["code"], -32601);
@@ -270,7 +381,15 @@ mod tests {
         assert_eq!(r["result"]["isError"], true);
         let r = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "propose_run", "arguments": { "prompt": "x" } } })).await.unwrap();
         assert_eq!(r["result"]["isError"], true);
-        assert!(handle(&s, None, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
+        assert!(
+            handle(
+                &s,
+                None,
+                json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
+            )
+            .await
+            .is_none()
+        );
         let r = handle(&s, None, json!([1])).await.unwrap();
         assert_eq!(r["error"]["code"], -32600);
     }
@@ -278,11 +397,13 @@ mod tests {
     #[tokio::test]
     async fn tools_require_a_chat() {
         let s = state();
-        for (name, args) in [("list_runs", json!({ "projectId": "p" })), ("get_run", json!({ "runId": "x" })), ("propose_follow_up", json!({ "runId": "x", "message": "m" }))] {
+        for (name, args) in [
+            ("list_runs", json!({ "projectId": "p" })),
+            ("get_run", json!({ "runId": "x" })),
+            ("propose_follow_up", json!({ "runId": "x", "message": "m" })),
+        ] {
             let r = handle(&s, None, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } })).await.unwrap();
             assert_eq!(r["result"]["isError"], true, "{name}");
         }
     }
-
-
 }

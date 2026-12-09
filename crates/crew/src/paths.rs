@@ -1,12 +1,7 @@
 //! Filesystem locations and small file helpers.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-
-use anyhow::{Context, Result};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
@@ -17,9 +12,14 @@ pub fn set_app_root(dir: PathBuf) {
 
 /// Directories that may hold the bundled `library/` and `web/dist`, relative to the executable, best first.
 pub fn bundled_root_candidates(exe: &Path, os: &str) -> Vec<PathBuf> {
-    let Some(dir) = exe.parent() else { return Vec::new() };
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
     if os == "macos" {
-        return dir.parent().map(|c| vec![c.join("Resources")]).unwrap_or_default();
+        return dir
+            .parent()
+            .map(|c| vec![c.join("Resources")])
+            .unwrap_or_default();
     }
     let mut out = Vec::new();
     if let Some(up) = dir.parent() {
@@ -42,8 +42,16 @@ pub fn app_root() -> &'static Path {
         if let Some(p) = std::env::var_os("ORCH_APP_ROOT") {
             return PathBuf::from(p);
         }
-        let bundled = std::env::current_exe().and_then(|e| e.canonicalize()).ok().and_then(|e| first_with_library(bundled_root_candidates(&e, std::env::consts::OS)));
-        bundled.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap_or_else(|_| PathBuf::from(".")))
+        let bundled = std::env::current_exe()
+            .and_then(|e| e.canonicalize())
+            .ok()
+            .and_then(|e| first_with_library(bundled_root_candidates(&e, std::env::consts::OS)));
+        bundled.unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from("."))
+        })
     })
 }
 
@@ -87,24 +95,7 @@ pub fn project_runs_dir(project_path: &str) -> PathBuf {
     project_orch_dir(project_path).join("runs")
 }
 
-pub fn ensure_dir(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
-}
-
-pub fn read_json<T: DeserializeOwned>(file: &Path) -> Option<T> {
-    serde_json::from_slice(&fs::read(file).ok()?).ok()
-}
-
-/// Atomic write: temp file + rename, so a crash never leaves half a JSON file.
-pub fn write_json<T: Serialize + ?Sized>(file: &Path, data: &T) -> Result<()> {
-    if let Some(parent) = file.parent() {
-        ensure_dir(parent)?;
-    }
-    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(data)?)?;
-    fs::rename(&tmp, file)?;
-    Ok(())
-}
+pub use crate::fsutil::{ensure_dir, read_json, write_json};
 
 /// Names used in files and git branches: lowercase, [a-z0-9-], at most 40 chars.
 pub fn slugify(s: &str) -> String {
@@ -120,7 +111,11 @@ pub fn slugify(s: &str) -> String {
         }
     }
     let trimmed: String = out.trim_matches('-').chars().take(40).collect();
-    if trimmed.is_empty() { "x".into() } else { trimmed }
+    if trimmed.is_empty() {
+        "x".into()
+    } else {
+        trimmed
+    }
 }
 
 pub fn expand_home(p: &str) -> PathBuf {
@@ -150,6 +145,7 @@ pub fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("shipyard-paths-{name}-{}", std::process::id()));
@@ -167,7 +163,10 @@ mod tests {
         let t = tmp("deb");
         fs::create_dir_all(t.join("usr/bin")).unwrap();
         fs::create_dir_all(t.join("usr/lib/Shipyard/library")).unwrap();
-        assert_eq!(resolve(&t.join("usr/bin/shipyard"), "linux"), Some(t.join("usr/lib/Shipyard")));
+        assert_eq!(
+            resolve(&t.join("usr/bin/shipyard"), "linux"),
+            Some(t.join("usr/lib/Shipyard"))
+        );
         let _ = fs::remove_dir_all(t);
     }
 
@@ -175,7 +174,10 @@ mod tests {
     fn linux_next_to_exe() {
         let t = tmp("beside");
         fs::create_dir_all(t.join("app/library")).unwrap();
-        assert_eq!(resolve(&t.join("app/shipyard"), "linux"), Some(t.join("app")));
+        assert_eq!(
+            resolve(&t.join("app/shipyard"), "linux"),
+            Some(t.join("app"))
+        );
         let _ = fs::remove_dir_all(t);
     }
 
@@ -183,8 +185,14 @@ mod tests {
     fn macos_bundle_layout() {
         let t = tmp("mac");
         fs::create_dir_all(t.join("Contents/Resources/library")).unwrap();
-        assert_eq!(bundled_root_candidates(&t.join("Contents/MacOS/x"), "macos"), vec![t.join("Contents/Resources")]);
-        assert_eq!(resolve(&t.join("Contents/MacOS/x"), "macos"), Some(t.join("Contents/Resources")));
+        assert_eq!(
+            bundled_root_candidates(&t.join("Contents/MacOS/x"), "macos"),
+            vec![t.join("Contents/Resources")]
+        );
+        assert_eq!(
+            resolve(&t.join("Contents/MacOS/x"), "macos"),
+            Some(t.join("Contents/Resources"))
+        );
         let _ = fs::remove_dir_all(t);
     }
 
@@ -193,7 +201,10 @@ mod tests {
         let t = tmp("first");
         fs::create_dir_all(t.join("b/library")).unwrap();
         fs::create_dir_all(t.join("c/library")).unwrap();
-        assert_eq!(first_with_library(vec![t.join("a"), t.join("b"), t.join("c")]), Some(t.join("b")));
+        assert_eq!(
+            first_with_library(vec![t.join("a"), t.join("b"), t.join("c")]),
+            Some(t.join("b"))
+        );
         assert_eq!(first_with_library(vec![t.join("a")]), None);
         let _ = fs::remove_dir_all(t);
     }
@@ -201,6 +212,9 @@ mod tests {
     #[test]
     fn default_home_unchanged() {
         assert!(default_orch_home(Path::new("/h/u")).ends_with(".agents-orchestrator"));
-        assert_eq!(default_orch_home(Path::new("/h/u")), PathBuf::from("/h/u/.agents-orchestrator"));
+        assert_eq!(
+            default_orch_home(Path::new("/h/u")),
+            PathBuf::from("/h/u/.agents-orchestrator")
+        );
     }
 }

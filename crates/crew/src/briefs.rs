@@ -2,7 +2,6 @@
 //! hard rules), written once from a read-only look at the code and given to the agent in every run. Kept in
 //! Shipyard's data; regenerated on request from the Team tab.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,12 +13,14 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::claude::{self, AgentCall};
-use crate::paths::orch_home;
+use crate::fsutil::{read_json, write_json};
+use crate::paths::{clip, orch_home};
 use crate::types::AgentDef;
 
 /// Longest brief kept for one agent.
 const BRIEF_MAX: usize = 1500;
 
+/// The briefs on disk: one short text per agent name, in `$ORCH_HOME/briefs/<project>.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Briefs {
     #[serde(default)]
@@ -29,12 +30,29 @@ pub struct Briefs {
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn store_file(project_id: &str) -> PathBuf {
-    orch_home().join("briefs").join(format!("{project_id}.json"))
+    orch_home()
+        .join("briefs")
+        .join(format!("{project_id}.json"))
 }
 
+/// The project's briefs (empty when none were written yet).
 pub fn load(project_id: &str) -> Briefs {
     let _g = LOCK.lock();
     load_from(&store_file(project_id))
+}
+
+/// [`load`] off the async executor.
+pub async fn load_async(project_id: &str) -> Briefs {
+    let id = project_id.to_string();
+    tokio::task::spawn_blocking(move || load(&id))
+        .await
+        .unwrap_or_default()
+}
+
+/// [`save`] off the async executor.
+pub async fn save_async(project_id: &str, new: IndexMap<String, String>) -> Result<Briefs> {
+    let id = project_id.to_string();
+    tokio::task::spawn_blocking(move || save(&id, &new)).await?
 }
 
 /// Replace the briefs of the given agents (others stay).
@@ -45,28 +63,40 @@ pub fn save(project_id: &str, new: &IndexMap<String, String>) -> Result<Briefs> 
     for (agent, brief) in new {
         briefs.agents.insert(agent.clone(), brief.clone());
     }
-    fs::create_dir_all(file.parent().expect("has a parent"))?;
-    fs::write(&file, serde_json::to_string_pretty(&briefs)?)?;
+    write_json(&file, &briefs)?;
     Ok(briefs)
 }
 
 fn load_from(file: &Path) -> Briefs {
-    fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    read_json(file).unwrap_or_default()
 }
 
 /// Write briefs for `agents` from a read-only look at the project in `dir`.
-pub async fn generate(dir: &Path, agents: &[&AgentDef], model: &str, log_file: PathBuf, cancel: CancellationToken) -> Result<IndexMap<String, String>> {
+pub async fn generate(
+    dir: &Path,
+    agents: &[&AgentDef],
+    model: &str,
+    log_file: PathBuf,
+    cancel: CancellationToken,
+) -> Result<IndexMap<String, String>> {
     if agents.is_empty() {
         return Ok(IndexMap::new());
     }
-    let list = agents.iter().map(|a| format!("- {}: {}", a.name, a.description)).collect::<Vec<_>>().join("\n");
+    let list = agents
+        .iter()
+        .map(|a| format!("- {}: {}", a.name, a.description))
+        .collect::<Vec<_>>()
+        .join("\n");
     let res = claude::run_agent(AgentCall {
         cwd: dir.to_path_buf(),
         system_prompt: SYSTEM.into(),
         prompt: format!("The agents to brief:\n{list}"),
         model: model.into(),
         effort: None,
-        tools: ["Read", "Glob", "Grep"].iter().map(|s| s.to_string()).collect(),
+        tools: ["Read", "Glob", "Grep"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
         add_dirs: vec![],
         json_schema: Some(schema()),
         setting_sources: "project".into(),
@@ -83,7 +113,10 @@ pub async fn generate(dir: &Path, agents: &[&AgentDef], model: &str, log_file: P
     })
     .await;
     if !res.ok {
-        bail!("couldn't tailor the agents: {}", res.error.unwrap_or_default());
+        bail!(
+            "couldn't tailor the agents: {}",
+            res.error.unwrap_or_default()
+        );
     }
     Ok(parse(res.structured.as_ref(), agents))
 }
@@ -123,11 +156,21 @@ fn schema() -> Value {
 /// The briefs for the requested agents only, trimmed and capped.
 fn parse(out: Option<&Value>, agents: &[&AgentDef]) -> IndexMap<String, String> {
     let mut briefs = IndexMap::new();
-    for item in out.and_then(|v| v.get("briefs")).and_then(Value::as_array).into_iter().flatten() {
-        let (Some(agent), Some(brief)) = (item.get("agent").and_then(Value::as_str), item.get("brief").and_then(Value::as_str)) else { continue };
+    for item in out
+        .and_then(|v| v.get("briefs"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(agent), Some(brief)) = (
+            item.get("agent").and_then(Value::as_str),
+            item.get("brief").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
         let brief = brief.trim();
         if agents.iter().any(|a| a.name == agent) && !brief.is_empty() {
-            briefs.insert(agent.to_string(), crate::paths::clip(brief, BRIEF_MAX));
+            briefs.insert(agent.to_string(), clip(brief, BRIEF_MAX));
         }
     }
     briefs
@@ -135,6 +178,8 @@ fn parse(out: Option<&Value>, agents: &[&AgentDef]) -> IndexMap<String, String> 
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn def(name: &str) -> AgentDef {
@@ -168,7 +213,8 @@ mod tests {
 
     #[test]
     fn briefs_round_trip_and_merge() {
-        let file = std::env::temp_dir().join(format!("shipyard-briefs-{}.json", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("shipyard-briefs-{}.json", std::process::id()));
         let _ = fs::remove_file(&file);
         assert_eq!(load_from(&file), Briefs::default());
         fs::write(&file, r#"{"agents":{"engineer":"- a"}}"#).unwrap();
