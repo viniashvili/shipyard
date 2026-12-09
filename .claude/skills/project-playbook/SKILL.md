@@ -7,3 +7,5 @@ description: Lessons learned in this project from earlier work: commands, conven
 Kept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.
 
 - Check the throwaway-server port is free before `serve` (`lsof -i :4399`); if it's taken, use another port, or curl silently hits the other process's data
+- Never use window.prompt/confirm/alert in web/src: they silently do nothing in the Tauri webview; use Modal (create/rename/confirm flows)
+- Call the designer (spec first, short) before any new user-facing UI, then the frontend-engineer builds from it
