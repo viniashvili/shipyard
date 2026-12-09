@@ -1,3 +1,38 @@
+# Handoff: Shipyard session (2026-12-09, later)
+
+Read this first. The sections after this one describe the state before 2026-12-09 and are partly outdated
+(workflows, stages, criteria, library modes and the welcome screen are gone).
+
+## What changed on `simplify` on 2026-12-09 (all committed and pushed; installed app rebuilt)
+
+- **No workflows.** A run is one orchestrator: a `claude -p` session (prompt `crates/crew/prompts/orchestrator.md`)
+  with the project's agents passed as subagents (`--agents <run>/agents.json`). Engine (`crates/crew/src/engine.rs`):
+  worktree → orchestrator session (structured output: status done|question, summary, optional playbook) → commit →
+  test command; failing tests go back to the orchestrator up to 2 rounds. Follow-ups resume the same session
+  (`--resume`). Subagent calls are recorded from `task_started/task_notification` events (`claude::subagent_events`;
+  only `task_type: local_agent`).
+- Agents must be called with `run_in_background: false` (background calls + structured output let the orchestrator end
+  its turn and kill them). Safety net: if a session ends with agents running, the engine resumes it once to finish.
+- The orchestrator's tool list is the union of its agents' tools (Claude Code caps subagents by the session's list), so
+  it can still edit files itself (seen with Haiku). Open item: enforce "orchestrator doesn't edit" (maybe a hook).
+- **Agent groups:** `group:` frontmatter; built-ins in 6 groups (Engineering, Product & design, Quality, Leadership,
+  C-level, Marketing & growth), 20 agents in `library/agents/`. New projects start with the first three. Library, Team tab
+  and Add-from-library show groups; Team tab has "Add a group". Library modes and the welcome screen were removed.
+- **Agent skills:** `skills: {name: source}` frontmatter; Team tab offers to install missing ones (`/projects/{id}/agent-skills`).
+- **Project playbook:** the orchestrator returns lessons; engine writes `.claude/skills/project-playbook/SKILL.md` on the
+  run branch (max 40 rules) and injects it into every agent's and the orchestrator's prompt. Run page shows "Learned".
+- **Crew page** (`/crew`, `web/src/pages/Crew.tsx`): orchestrator in the middle, agents on a ring, live.
+- Dialogs render through a portal into `.window`; server sends `Cache-Control: no-cache` for HTML and 404s missing assets
+  (a stale cached index.html once left the desktop window blank).
+- Running calls record `activityAt`; the run page shows "no new step for Xm".
+
+## How to work (unchanged, plus)
+
+- Always finish a change with: check no runs are working, `npm run install:mac`, commit, `git push origin simplify`.
+  Never merge into `main`.
+- Tests: `cargo test -p crew` (166), `npm run typecheck`, `npx vitest run` (71), `npm run build`.
+- E2E: scratch home + project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, runs with `"modelOverride":"haiku"`.
+
 # Handoff: Shipyard session (2026-12-08)
 
 Read this first after compacting. It says where the work is, what was built, how to work on it, and what the user wants.
