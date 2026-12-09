@@ -1,144 +1,89 @@
-# Handoff: Shipyard session (2026-12-09, later)
+# Handoff: Shipyard (2026-12-09)
 
-Read this first. The sections after this one describe the state before 2026-12-09 and are partly outdated
-(workflows, stages, criteria, library modes and the welcome screen are gone).
-
-## What changed on `simplify` on 2026-12-09 (all committed and pushed; installed app rebuilt)
-
-- **No workflows.** A run is one orchestrator: a `claude -p` session (prompt `crates/crew/prompts/orchestrator.md`)
-  with the project's agents passed as subagents (`--agents <run>/agents.json`). Engine (`crates/crew/src/engine.rs`):
-  worktree → orchestrator session (structured output: status done|question, summary, optional playbook) → commit →
-  test command; failing tests go back to the orchestrator up to 2 rounds. Follow-ups resume the same session
-  (`--resume`). Subagent calls are recorded from `task_started/task_notification` events (`claude::subagent_events`;
-  only `task_type: local_agent`).
-- Agents must be called with `run_in_background: false` (background calls + structured output let the orchestrator end
-  its turn and kill them). Safety net: if a session ends with agents running, the engine resumes it once to finish.
-- The orchestrator's tool list is the union of its agents' tools (Claude Code caps subagents by the session's list), so
-  it can still edit files itself (seen with Haiku). Open item: enforce "orchestrator doesn't edit" (maybe a hook).
-- **Agent groups:** `group:` frontmatter; built-ins in 6 groups (Engineering, Product & design, Quality, Leadership,
-  C-level, Marketing & growth), 20 agents in `library/agents/`. New projects start with the first three. Library, Team tab
-  and Add-from-library show groups; Team tab has "Add a group". Library modes and the welcome screen were removed.
-- **Agent skills:** `skills: {name: source}` frontmatter; Team tab offers to install missing ones (`/projects/{id}/agent-skills`).
-- **Project playbook:** the orchestrator returns lessons; engine writes `.claude/skills/project-playbook/SKILL.md` on the
-  run branch (max 40 rules) and injects it into every agent's and the orchestrator's prompt. Run page shows "Learned".
-- **Crew page** (`/crew`, `web/src/pages/Crew.tsx`): orchestrator in the middle, agents on a ring, live.
-- Dialogs render through a portal into `.window`; server sends `Cache-Control: no-cache` for HTML and 404s missing assets
-  (a stale cached index.html once left the desktop window blank).
-- Running calls record `activityAt`; the run page shows "no new step for Xm".
-
-- Crew page shows only the agents a run called. The orchestrator prompt asks for parallel work (independent parts with
-  their own files, several Agent calls in one message).
-- Not done: a separate git worktree per parallel builder (Claude Code subagent isolation) with merge-back. Untested
-  whether it works headless; needs merge and conflict handling. Today all a run's agents share one worktree.
-
-## How to work (unchanged, plus)
-
-- Always finish a change with: check no runs are working, `npm run install:mac`, commit, `git push origin simplify`.
-  Never merge into `main`.
-- Tests: `cargo test -p crew` (166), `npm run typecheck`, `npx vitest run` (71), `npm run build`.
-- E2E: scratch home + project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, runs with `"modelOverride":"haiku"`.
-
-# Handoff: Shipyard session (2026-12-08)
-
-Read this first after compacting. It says where the work is, what was built, how to work on it, and what the user wants.
+Read this first after compacting. It says what Shipyard is now, how it works, how to work on it, and what's open.
 
 ## The project
 
 **Shipyard** (`~/Desktop/agents-orchestrator`, GitHub `viniashvili/shipyard`): a Tauri desktop app with a Rust server
-(`crates/crew`, port 4317, data in `~/.agents-orchestrator`). It runs teams of Claude Code agents on a git project:
-workflows (YAML) say which agents (Markdown) do which step. Every task ("run") gets its own branch and worktree, and
-the user accepts and merges at the end. UI: React in `web/src`. CLI: `crates/shipyard-cli`.
+(`crates/crew`, port 4317, data in `~/.agents-orchestrator`). You define agents (Markdown, same format as Claude Code
+subagents); you give a project a task; an orchestrator agent runs your agents on the task in the run's own git branch and
+worktree; Shipyard runs your tests; you accept and merge. UI: React in `web/src`. CLI: `crates/shipyard-cli`.
 
-Original goal, in the user's words: *define agents, and let Shipyard orchestrate them for any task.*
+Branch: **`simplify`** (everything below is committed and pushed there; the installed app is built from it).
+`main` is untouched. Never merge into `main`.
 
-## Branches (nothing merged into `main`)
+## How a run works now (no workflows)
 
-- `main`: untouched.
-- `follow-ups-skills-include` (pushed): follow-up routing, include, skills, and so on (see below).
-- `simplify` (pushed up to the Library card grid; later commits are local): built on the branch above, with UI
-  simplification. **Current branch.** The installed app is built from it.
+- **One orchestrator per run** (`crates/crew/src/engine.rs`, prompt `crates/crew/prompts/orchestrator.md`): a `claude -p`
+  session with the project's enabled agents passed as Claude Code subagents (`--agents <run dir>/agents.json`, each with
+  its role prompt + where-you-work context + the playbook, tools, resolved model). It sizes the task (small / normal /
+  big), calls agents, checks their reports, and returns structured output: `status` done|question, `summary`, optional
+  `playbook` (its full new rule list).
+- Agents are called with `run_in_background: false` (background calls + structured output made it end its turn and kill
+  them). Several Agent calls in one message run in parallel. Safety net: if a session ends with agents still running,
+  the engine resumes it once with "finish the stopped work".
+- After the session: Shipyard writes the playbook (if returned), commits everything (`[orch] <title>`), runs the
+  project's `testCommand` (or a detected one). Failing tests go back to the orchestrator, up to 2 rounds
+  (`FIX_ROUNDS`), then the run fails. `question` → status `awaiting_approval` ("Needs you"); the user's reply is a follow-up.
+- **Follow-ups** resume the same session (`--resume <sessionId>`); if the session is gone, a new one starts with the
+  request and all follow-ups. **Resume** continues a stopped run in the same session. **Stop** kills the session.
+- Subagent calls are recorded as invocations from stream-json `task_started` (only `task_type: local_agent`) /
+  `task_notification` events and subagent messages (`claude::subagent_events`). Each running call has `activity` and
+  `activityAt`; the run page says "no new step for Xm" after a minute.
+- The orchestrator's tool list is the union of its agents' tools (Claude Code caps subagents by the session's list), so
+  it is kept from editing files only by its prompt. With Haiku it sometimes edits itself.
 
-## What was built, by area
+## Agents, groups, skills, playbook
 
-**Runs and follow-ups** (`crates/crew/src/engine.rs`)
-- A follow-up on a stopped run goes through a router (`prompts/router.md`, system agent `router()`). Unfinished stages
-  resume with the message as a note, or are skipped on request. New work is *small* (spec, build, verify) or *full*
-  (the run's whole workflow again, stage ids `follow-up-N-<id>`). The size is picked automatically, and the UI picker
-  was removed.
-- Skip button for a stopped stage (`POST /runs/{id}/skip`). Leftover edits from a stopped agent are saved to
-  `artifacts/leftovers/*.patch`.
-- Creating a run with uncommitted project changes asks first (code `DIRTY`, then `uncommitted: commit|ignore`).
-- When no verify stage ran, the project's `testCommand` runs at the end and a failure blocks completion. A test command
-  is auto-detected when none is configured (npm typecheck/test, cargo test, pytest; see `checks::detect_test_command`).
-- Each run's worktree gets the project's `node_modules` symlinked in, kept out of git via info/exclude.
+- **Groups:** `group:` in agent frontmatter. Built-ins (`library/agents/`, 20 agents) are in 6 groups: Engineering,
+  Product & design, Quality, Leadership, C-level, Marketing & growth (`library::GROUPS`, `web/src/groups.ts`). New
+  projects start with Engineering + Product & design + Quality (`library::default_agents`). Library, the project's Team
+  tab and Add-from-library show agents by group; the Team tab has "Add a group". The orchestrator sees agents by group;
+  Leadership/C-level are advisers (prompt only; they have Write).
+- **Skills:** an agent can list `skills: {name: source}` (source = owner/repo, git URL or folder). The Team tab shows
+  missing ones and installs + commits them (`GET/POST /projects/{id}/agent-skills[/install]`). Built-in designer uses
+  `impeccable: pbakaus/impeccable`. Skills are project-based (`.claude/skills/`); personal skills aren't used in runs.
+- **Project playbook:** `.claude/skills/project-playbook/SKILL.md`, kept by the orchestrator from evidence in runs
+  (failures, fixes, user corrections), max 40 rules, committed on the run branch (reaches the project on merge),
+  injected into every agent's and the orchestrator's prompt. The run page shows "Learned for next runs".
 
-**Workflows** (`crates/crew/src/library.rs`)
-- `include` composes workflows: `- include: feature`, nesting, `as: prefix`, `partial: true` blocks, plus top-level
-  `remove` / `change` / `add` edits. It replaced `extends`. The AI generator (`generate.rs`) knows it and validates
-  against the library.
-- The built-in `feature` workflow pauses once, at architecture.
+## UI (web/src)
 
-**Agents**
-- New agents, agents without a tools list and AI-generated agents get all 10 tools. `Skill` is in the list.
-- Every agent can be deleted. Built-ins are hidden by a `hidden: true` file in the global library
-  (`POST /library/agents/{name}/hide`).
+- Sidebar: Board, Agents (running agents), **Crew** (`pages/Crew.tsx`: orchestrator in the middle, the agents the run
+  called around it, live; run picker), Library, projects, Settings.
+- Run page (`pages/Run.tsx`): prompt, artifact chips, each orchestrator session as its agents' calls then its own report
+  box, follow-up bubbles, status card, learned rules, follow-up box.
+- Project tabs: Chat, Board, Team (`pages/ProjectDefs.tsx`), Settings.
+- Dialogs render through a portal into `.window` (a blurred card used to trap them).
+- Removed: workflows, stages, criteria review, approvals, skip, library modes (Starter/Full/None), the welcome screen,
+  `shipyard browser`, the integrator agent.
 
-**Skills** (`crates/crew/src/skills.rs`, `skill_setup.rs`)
-- Skills section: list, add from a repo, link, git URL or folder (git clone, never executed), preview, install and
-  commit only the skill's paths, remove (also cleans up `npx skills` links and `skills-lock.json`).
-- "Set up" is a 3-step dialog: an agent reads the project in a scratch worktree and returns questions with suggested
-  answers, the user answers, the agent writes the files, the user reviews and saves (commit "Set up skill <name>").
-  Routes: `/projects/{id}/skills/{name}/setup`, `/skill-setups/{sid}/write|save`.
-- This repo has the `impeccable` skill, a project `feature` workflow that uses it on UI changes
-  (`.orchestrator/workflows/feature.yaml`), and agents with the Skill tool.
+## How to work
 
-**UI** (`web/src`)
-- Plain words: Working / Needs you / Ready to merge / Merged; "Accept & merge".
-- Project tabs: Chat, Board, Team (agents; workflows and skills under "Advanced"), Settings. Chat proposals don't ask
-  for a workflow.
-- **Run page** (`pages/Run.tsx`, `Timeline` + `Call`): one centered column at chat width. It shows the full-width
-  prompt, the artifact chips, then every agent call (open by default, click to fold; left edge yellow while running,
-  green when done, red when failed), acceptance criteria as one folded line, a status card (Needs you, Ready to merge
-  with changed files, or Stopped), and the follow-up box. The pipeline view and left column were removed; the old
-  components are still in the file, unused.
-- **Library** (`pages/Library.tsx`): a grid of cards (`.def-grid` / `.def-card`). Clicking a card opens the
-  **EditDialog** (`pages/EditDialog.tsx`): Manual / With AI switch, `className="soft"` (96% opaque, fixed height, the
-  prompt textarea fills the space, Save/Cancel always visible, Tools folded behind an arrow, one Delete at the top).
-- Project agent/workflow detail (`ProjectDefs.tsx`): icon toolbar, `StageTrack` (centered stepper), `ClampedText`
-  description, YAML dialog.
-- In-app notices when a run turns Needs you / Ready / Stopped; the window title counts waiting runs.
-- Approve asks first when the feedback box has text, so typed answers aren't lost.
-
-`docs/simplify-plan.md` has the remaining plan: one thread per task, a self-sizing default team, an agent-centered Team
-page, system notifications, cost caps, a sandbox, and a scoreboard.
-
-## How to work here
-
-- **Tests:** `cargo test -p crew` (239), `npm run typecheck`, `npx vitest run` (78), `npm run build`.
-- **Rebuild the installed app:** `npm run install:mac`. It quits the app, so first check that nothing is running:
-  `curl -s http://127.0.0.1:4317/api/runs` and look for status running or queued.
-- **Visual checks:** run `npx vite --port 5179` (it proxies to 4317), start headless Chrome with
-  `--remote-debugging-port=9333`, then use `SHIPYARD_CDP_PORT=9333 /Applications/Shipyard.app/Contents/MacOS/shipyard browser open|eval|shot`.
-- **Isolated end-to-end tests:** `ORCH_HOME=<scratch> PORT=4411 ./target/debug/shipyard serve`. Port 4399 is taken by
-  an old leftover test server (pid 88130).
-- **Commits:** end messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Work on `simplify`; don't
-  merge into `main`. Push only when asked.
-- **Blocked actions:** running third-party `npx` installers, and deleting runs the user didn't explicitly name.
+- **Finish every change with:** check no runs are working (`curl -s http://127.0.0.1:4317/api/runs`, status
+  running/queued — reinstalling restarts the app and interrupts them), `npm run install:mac`, commit (end message with
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin simplify`. Don't ask first.
+- **Tests:** `cargo test -p crew` (166), `npm run typecheck`, `npx vitest run` (71), `npm run build`,
+  `cargo clippy -p crew -p shipyard-cli` (one old warning in `connections.rs`).
+- **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, register with
+  `POST /api/projects {"path":…}`, start runs with `"modelOverride":"haiku","uncommitted":"ignore"`. Don't use port 4317.
+- **Screenshots:** headless Chrome `--screenshot` against the scratch port. The user's window manager keeps the app on
+  another space, so `screencapture` of the app window doesn't work.
+- The server sends HTML with `Cache-Control: no-cache` and 404s missing `/assets/*`: a stale cached page once left the
+  desktop window blank.
 
 ## About the user
 
-- Wants plain explanations and a **minimal, clean UI**. Has said several times that Shipyard feels clumsy and is easy to
-  get lost in; dislikes jargon and extra controls.
-- Works visually: sends screenshots and asks for small, concrete UI tweaks. Prefers that it be done, not discussed at
-  length.
-- Gets frustrated when changes are cosmetic instead of real. Remove and simplify rather than add.
-- Other projects in the app: `compared` (`~/Desktop/compared`, a Postgres/ClickHouse comparison app). Its Impeccable
-  files there are uncommitted.
+- Wants Shipyard as simple as possible, plain words, minimal UI; prefers it done, not discussed at length; will ask for
+  explanations when wanted ("explain, don't build yet" — respect that).
+- Wants things as automatic as possible (no approval clicks); dislikes features that are only visual.
+- Takes ideas from https://github.com/alirezarezvani/claude-skills (domains = install bundles of skills; personas).
 
-## Open items and ideas
+## Open items
 
-- Remove the dead code of the old run view (Pipeline, StageBlock, Workers, SideColumn in `Run.tsx`) and the unused
-  `toolDraft` / `addCustomTool` in `Library.tsx`.
-- There's no UI to restore a deleted built-in agent (delete its `hidden` file in `~/.agents-orchestrator/library/agents/`).
-- The latest `simplify` commits (Library grid and later) aren't pushed.
-- The biggest remaining simplification is one conversation thread per task (see `docs/simplify-plan.md`).
+1. **Orchestrator edits files itself** sometimes. Idea: a Claude Code PreToolUse hook that blocks Edit/Write in the
+   orchestrator but not in subagents (check whether hook input tells them apart).
+2. **More parallel builders:** give each parallel builder its own git worktree (Claude Code subagent isolation, if it
+   works headless) and merge back with conflict handling. Today all a run's agents share one worktree.
+3. Advisers (Leadership/C-level) and the fix rounds haven't been exercised in a real run yet.
+4. Possible: read-only tools for advisers; require a Quality agent to have checked the work before a run completes.
