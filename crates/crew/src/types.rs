@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+/// Where a library definition comes from; later layers override earlier ones.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Layer {
@@ -21,6 +22,7 @@ impl Layer {
     }
 }
 
+/// An agent as resolved from its definition file.
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDef {
@@ -53,6 +55,7 @@ pub struct AgentSkill {
     pub source: Option<String>,
 }
 
+/// Parsed `.orchestrator/config.yaml`.
 #[derive(Deserialize, Default, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectConfig {
@@ -77,7 +80,7 @@ pub struct ProjectConfig {
     pub agent_skills: Option<IndexMap<String, Vec<String>>>,
 }
 
-
+/// A registered project.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -87,6 +90,7 @@ pub struct Project {
     pub added_at: String,
 }
 
+/// Lifecycle state of a run.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
@@ -99,6 +103,7 @@ pub enum RunStatus {
     Interrupted,
 }
 
+/// State of one agent invocation within a run.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum InvocationStatus {
@@ -108,6 +113,7 @@ pub enum InvocationStatus {
     Cancelled,
 }
 
+/// One agent's turn within a run.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Invocation {
@@ -137,6 +143,7 @@ pub struct Invocation {
     pub activity_at: Option<String>,
 }
 
+/// A message sent to a finished run's agent.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FollowUp {
@@ -150,6 +157,7 @@ pub struct FollowUp {
     pub delivered: bool,
 }
 
+/// A run: one prompt worked on in its own git worktree.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -193,6 +201,7 @@ pub struct Run {
     pub follow_ups: Vec<FollowUp>,
 }
 
+/// Kind of a run log event.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LogKind {
@@ -203,6 +212,7 @@ pub enum LogKind {
     Result,
 }
 
+/// One line of a run's event log.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEvent {
@@ -228,7 +238,11 @@ impl<'de> Deserialize<'de> for Learned {
         #[serde(untagged)]
         enum Any {
             Rule(String),
-            Full { #[serde(default)] agent: Option<String>, rule: String },
+            Full {
+                #[serde(default)]
+                agent: Option<String>,
+                rule: String,
+            },
         }
         Ok(match Any::deserialize(d)? {
             Any::Rule(rule) => Learned { agent: None, rule },

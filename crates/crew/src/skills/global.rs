@@ -3,7 +3,6 @@
 //! worktree, taken out again before anything is committed. Sources are cloned with git, never executed.
 //! The `*_in` functions take the store folder so tests can use a scratch one.
 
-use std::collections::HashSet;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -13,20 +12,25 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::project::{self, SKILLS_DIR};
+use super::{
+    Preview, copy_dir, exists_at, files_of, preview_in, read_skill, render_skill_md, select,
+    text_fields, validate_name,
+};
 use crate::claude::AgentResult;
 use crate::error::coded;
+use crate::fsutil;
 use crate::generate::{self, GenContext, ModelRequest};
 use crate::library::{self, AgentInput};
 use crate::paths::{global_library, now};
 use crate::projects;
-use crate::skills::{self, Preview};
 use crate::types::{AgentDef, AgentSkill, Layer};
 
 const SOURCE_FILE: &str = ".shipyard-source.json";
-const SKILLS_DIR: &str = ".claude/skills";
 /// Marks the how-to guides Shipyard writes into projects; they are not the user's skills.
 const GUIDE_MARK: &str = "Kept by Shipyard from real runs";
 
+/// The library folder holding the global skills.
 pub fn store() -> PathBuf {
     global_library().join("skills")
 }
@@ -67,7 +71,9 @@ pub struct Migrated {
 
 #[derive(Debug, PartialEq)]
 pub enum Deleted {
-    Done { detached: Vec<String> },
+    Done {
+        detached: Vec<String>,
+    },
     /// Agents still use it and `force` wasn't given.
     InUse(Vec<String>),
 }
@@ -80,7 +86,7 @@ pub struct GeneratedSkill {
 }
 
 fn valid(name: &str) -> Result<String> {
-    skills::validate_name(name)
+    validate_name(name)
 }
 
 fn dir_of(store: &Path, name: &str) -> PathBuf {
@@ -110,69 +116,105 @@ pub fn exists(name: &str) -> bool {
 
 /// Where the skill was installed from, if it was installed from a source.
 fn source_of(dir: &Path) -> Option<String> {
-    let v: Value = serde_json::from_slice(&fs::read(dir.join(SOURCE_FILE)).ok()?).ok()?;
+    let v: Value = fsutil::read_json(&dir.join(SOURCE_FILE))?;
     v.get("source").and_then(Value::as_str).map(String::from)
 }
 
 /// Names of the agents (built-in and global) that attach the skill.
 fn attached_to(agents: &IndexMap<String, AgentDef>, name: &str) -> Vec<String> {
-    agents.values().filter(|a| a.skills.iter().any(|s| s.name == name)).map(|a| a.name.clone()).collect()
+    agents
+        .values()
+        .filter(|a| a.skills.iter().any(|s| s.name == name))
+        .map(|a| a.name.clone())
+        .collect()
 }
 
 fn detail_in(store: &Path, agents: &IndexMap<String, AgentDef>, name: &str) -> Result<SkillDetail> {
     let name = valid(name)?;
     let dir = dir_of(store, &name);
-    let Some((_, description, raw)) = skills::read_skill(&dir) else {
-        return Err(coded("NOT_FOUND", format!("no skill named \"{name}\" in the library")));
+    let Some((_, description, raw)) = read_skill(&dir) else {
+        return Err(coded(
+            "NOT_FOUND",
+            format!("no skill named \"{name}\" in the library"),
+        ));
     };
-    let (mut files, scripts) = skills::files_of(&dir);
+    let (mut files, scripts) = files_of(&dir);
     files.retain(|f| f != SOURCE_FILE);
-    Ok(SkillDetail { source: source_of(&dir), attached_to: attached_to(agents, &name), description, skill_md: raw, files, scripts, name })
+    Ok(SkillDetail {
+        source: source_of(&dir),
+        attached_to: attached_to(agents, &name),
+        description,
+        skill_md: raw,
+        files,
+        scripts,
+        name,
+    })
 }
 
 pub fn list_in(store: &Path, agents: &IndexMap<String, AgentDef>) -> Vec<SkillRow> {
     names_in(store)
         .into_iter()
         .filter_map(|n| detail_in(store, agents, &n).ok())
-        .map(|d| SkillRow { name: d.name, description: d.description, scripts: d.scripts, source: d.source, attached_to: d.attached_to })
+        .map(|d| SkillRow {
+            name: d.name,
+            description: d.description,
+            scripts: d.scripts,
+            source: d.source,
+            attached_to: d.attached_to,
+        })
         .collect()
 }
 
-pub fn get_in(store: &Path, agents: &IndexMap<String, AgentDef>, name: &str) -> Result<SkillDetail> {
+pub fn get_in(
+    store: &Path,
+    agents: &IndexMap<String, AgentDef>,
+    name: &str,
+) -> Result<SkillDetail> {
     detail_in(store, agents, name)
 }
 
 fn write_skill_md(dir: &Path, name: &str, description: &str, body: &str) -> Result<()> {
-    let description = serde_json::to_string(description)?;
-    fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"))?;
-    Ok(())
+    fsutil::write_atomic(
+        &dir.join("SKILL.md"),
+        render_skill_md(name, description, body)?.as_bytes(),
+    )
 }
 
-fn text_fields(description: &str, body: &str) -> Result<(String, String)> {
-    let (description, body) = (description.trim(), body.trim());
-    if description.is_empty() || body.is_empty() {
-        return Err(coded("BAD_REQUEST", "a skill needs a description (agents pick skills by it) and instructions"));
-    }
-    Ok((description.into(), body.into()))
-}
-
-pub fn create_in(store: &Path, agents: &IndexMap<String, AgentDef>, name: &str, description: &str, body: &str) -> Result<SkillDetail> {
+pub fn create_in(
+    store: &Path,
+    agents: &IndexMap<String, AgentDef>,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> Result<SkillDetail> {
     let name = valid(name)?;
     let (description, body) = text_fields(description, body)?;
-    fs::create_dir_all(store)?;
+    fsutil::ensure_dir(store)?;
     let dir = dir_of(store, &name);
     if fs::create_dir(&dir).is_err() {
-        return Err(coded("CONFLICT", format!("the library already has a skill named \"{name}\"")));
+        return Err(coded(
+            "CONFLICT",
+            format!("the library already has a skill named \"{name}\""),
+        ));
     }
     write_skill_md(&dir, &name, &description, &body)?;
     detail_in(store, agents, &name)
 }
 
-pub fn update_in(store: &Path, agents: &IndexMap<String, AgentDef>, name: &str, description: &str, body: &str) -> Result<SkillDetail> {
+pub fn update_in(
+    store: &Path,
+    agents: &IndexMap<String, AgentDef>,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> Result<SkillDetail> {
     let name = valid(name)?;
     let (description, body) = text_fields(description, body)?;
     if !exists_in(store, &name) {
-        return Err(coded("NOT_FOUND", format!("no skill named \"{name}\" in the library")));
+        return Err(coded(
+            "NOT_FOUND",
+            format!("no skill named \"{name}\" in the library"),
+        ));
     }
     write_skill_md(&dir_of(store, &name), &name, &description, &body)?;
     detail_in(store, agents, &name)
@@ -180,12 +222,24 @@ pub fn update_in(store: &Path, agents: &IndexMap<String, AgentDef>, name: &str, 
 
 /// Checks the skill can go, unless agents use it and `force` isn't set. Detaching the agents and then removing the
 /// folder (`remove_folder`) is the caller's job (`Deleted::Done` lists the global agents that still name it).
-pub fn delete_in(store: &Path, agents: &IndexMap<String, AgentDef>, name: &str, force: bool) -> Result<Deleted> {
+pub fn delete_in(
+    store: &Path,
+    agents: &IndexMap<String, AgentDef>,
+    name: &str,
+    force: bool,
+) -> Result<Deleted> {
     let name = valid(name)?;
     if !exists_in(store, &name) {
-        return Err(coded("NOT_FOUND", format!("no skill named \"{name}\" in the library")));
+        return Err(coded(
+            "NOT_FOUND",
+            format!("no skill named \"{name}\" in the library"),
+        ));
     }
-    let users: Vec<String> = agents.values().filter(|a| a.source == Layer::Global && a.skills.iter().any(|s| s.name == name)).map(|a| a.name.clone()).collect();
+    let users: Vec<String> = agents
+        .values()
+        .filter(|a| a.source == Layer::Global && a.skills.iter().any(|s| s.name == name))
+        .map(|a| a.name.clone())
+        .collect();
     if !users.is_empty() && !force {
         return Ok(Deleted::InUse(users));
     }
@@ -194,8 +248,7 @@ pub fn delete_in(store: &Path, agents: &IndexMap<String, AgentDef>, name: &str, 
 
 /// Remove the skill's folder; call after the agents were detached.
 fn remove_folder(store: &Path, name: &str) -> Result<()> {
-    fs::remove_dir_all(dir_of(store, name))?;
-    Ok(())
+    fsutil::remove_path(&dir_of(store, name))
 }
 
 /// The agent as an input with `skill` removed from its skills.
@@ -206,7 +259,12 @@ fn without_skill(a: &AgentDef, skill: &str) -> AgentInput {
         model: a.model.clone(),
         effort: a.effort.clone(),
         tools: a.tools.clone(),
-        skills: a.skills.iter().filter(|s| s.name != skill).cloned().collect::<Vec<AgentSkill>>(),
+        skills: a
+            .skills
+            .iter()
+            .filter(|s| s.name != skill)
+            .cloned()
+            .collect::<Vec<AgentSkill>>(),
         group: a.group.clone(),
         prompt: a.prompt.clone(),
     }
@@ -223,9 +281,16 @@ const MARKER: &str = ".migrated";
 
 /// Copy the projects' skills over the first time only (no marker yet), then write the marker.
 pub fn ensure_migrated() {
-    let paths: Vec<PathBuf> = projects::list_projects().into_iter().map(|p| PathBuf::from(p.path)).collect();
+    let paths: Vec<PathBuf> = projects::list_projects()
+        .into_iter()
+        .map(|p| PathBuf::from(p.path))
+        .collect();
     if let Some(m) = migrate_once_from(&store(), &paths).filter(|m| !m.copied.is_empty()) {
-        eprintln!("[skills] copied {} project skill(s) into the library: {}", m.copied.len(), m.copied.join(", "));
+        eprintln!(
+            "[skills] copied {} project skill(s) into the library: {}",
+            m.copied.len(),
+            m.copied.join(", ")
+        );
     }
 }
 
@@ -262,7 +327,7 @@ pub fn delete(name: &str, force: bool) -> Result<Deleted> {
 }
 
 pub async fn preview(source: &str) -> Result<Preview> {
-    skills::preview_in(&store(), source).await
+    preview_in(&store(), source).await
 }
 
 pub fn install(preview_id: &str, names: &[String], replace: bool) -> Result<Installed> {
@@ -270,40 +335,62 @@ pub fn install(preview_id: &str, names: &[String], replace: bool) -> Result<Inst
 }
 
 /// Copy the chosen skills of a preview (what the user was shown, no new fetch) into the store.
-pub fn install_in(store: &Path, preview_id: &str, names: &[String], replace: bool) -> Result<Installed> {
-    if names.is_empty() {
-        return Err(coded("BAD_REQUEST", "choose at least one skill"));
-    }
-    let (dir, meta) = skills::load_preview(preview_id)?;
-    let mut chosen: Vec<&(String, String)> = meta.skills.iter().filter(|(n, _)| names.contains(n)).collect();
-    if chosen.len() != names.iter().collect::<HashSet<_>>().len() {
-        return Err(coded("BAD_REQUEST", "some chosen skills aren't in this preview"));
-    }
+pub fn install_in(
+    store: &Path,
+    preview_id: &str,
+    names: &[String],
+    replace: bool,
+) -> Result<Installed> {
+    let mut sel = select(preview_id, names)?;
     // A name the library can't hold is skipped, not a reason to lose the rest.
     let mut skipped: Vec<String> = vec![];
-    chosen.retain(|(n, _)| valid(n).is_ok() || { skipped.push(n.clone()); false });
-    if chosen.is_empty() {
-        return Err(coded("BAD_REQUEST", format!("these skills have names the library can't use: {}", skipped.join(", "))));
-    }
-    let taken: Vec<&str> = chosen.iter().map(|(n, _)| n.as_str()).filter(|n| dir_of(store, n).exists()).collect();
-    if !taken.is_empty() && !replace {
-        return Err(coded("CONFLICT", format!("already in the library: {} (choose replace to overwrite)", taken.join(", "))));
-    }
-    fs::create_dir_all(store)?;
-    for (name, rel) in &chosen {
-        let target = dir_of(store, name);
-        if target.exists() {
-            fs::remove_dir_all(&target)?;
+    sel.chosen.retain(|(n, _)| {
+        valid(n).is_ok() || {
+            skipped.push(n.clone());
+            false
         }
-        skills::copy_dir(&meta.root.join(rel), &target)?;
-        let record = json!({ "source": meta.source, "url": meta.url, "ref": meta.reference, "sha": meta.sha, "installedAt": now() });
-        fs::write(target.join(SOURCE_FILE), serde_json::to_vec_pretty(&record)?)?;
+    });
+    if sel.chosen.is_empty() {
+        return Err(coded(
+            "BAD_REQUEST",
+            format!(
+                "these skills have names the library can't use: {}",
+                skipped.join(", ")
+            ),
+        ));
     }
-    if meta.cloned {
-        let _ = fs::remove_dir_all(&dir);
+    let taken: Vec<&str> = sel
+        .chosen
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| dir_of(store, n).exists())
+        .collect();
+    if !taken.is_empty() && !replace {
+        return Err(coded(
+            "CONFLICT",
+            format!(
+                "already in the library: {} (choose replace to overwrite)",
+                taken.join(", ")
+            ),
+        ));
     }
-    let installed: Vec<String> = chosen.iter().map(|(n, _)| n.clone()).collect();
-    let mut skipped: Vec<String> = meta.skills.iter().map(|(n, _)| n.clone()).filter(|n| !installed.contains(n)).collect();
+    fsutil::ensure_dir(store)?;
+    for (name, rel) in &sel.chosen {
+        let target = dir_of(store, name);
+        fsutil::remove_path(&target)?;
+        copy_dir(&sel.source_dir(rel), &target)?;
+        let record = json!({ "source": sel.meta.source, "url": sel.meta.url, "ref": sel.meta.reference, "sha": sel.meta.sha, "installedAt": now() });
+        fsutil::write_json(&target.join(SOURCE_FILE), &record)?;
+    }
+    sel.cleanup();
+    let installed: Vec<String> = sel.chosen.iter().map(|(n, _)| n.clone()).collect();
+    let mut skipped: Vec<String> = sel
+        .meta
+        .skills
+        .iter()
+        .map(|(n, _)| n.clone())
+        .filter(|n| !installed.contains(n))
+        .collect();
     skipped.dedup();
     Ok(Installed { installed, skipped })
 }
@@ -315,21 +402,23 @@ pub fn install_in(store: &Path, preview_id: &str, names: &[String], replace: boo
 pub fn migrate_from(store: &Path, project_paths: &[PathBuf]) -> Migrated {
     let mut out = Migrated::default();
     for path in project_paths {
-        for s in skills::list(path) {
+        for s in project::list(path) {
             if out.copied.contains(&s.name) || out.skipped.contains(&s.name) {
                 continue;
             }
             let src = path.join(SKILLS_DIR).join(&s.name);
-            let own = s.name == "project-playbook" || s.name.starts_with("lessons-") || fs::read_to_string(src.join("SKILL.md")).is_ok_and(|t| t.contains(GUIDE_MARK));
+            let own = s.name == "project-playbook"
+                || s.name.starts_with("lessons-")
+                || fsutil::read_text(&src.join("SKILL.md")).is_some_and(|t| t.contains(GUIDE_MARK));
             if own || valid(&s.name).is_err() {
                 continue;
             }
             if dir_of(store, &s.name).exists() {
                 out.skipped.push(s.name);
-            } else if skills::copy_dir(&src, &dir_of(store, &s.name)).is_ok() {
+            } else if copy_dir(&src, &dir_of(store, &s.name)).is_ok() {
                 out.copied.push(s.name);
             } else {
-                let _ = fs::remove_dir_all(dir_of(store, &s.name));
+                let _ = fsutil::remove_path(&dir_of(store, &s.name));
             }
         }
     }
@@ -338,15 +427,17 @@ pub fn migrate_from(store: &Path, project_paths: &[PathBuf]) -> Migrated {
 
 /// A forced run: copies what the store doesn't have yet and writes the marker.
 pub fn migrate() -> Migrated {
-    let paths: Vec<PathBuf> = projects::list_projects().into_iter().map(|p| PathBuf::from(p.path)).collect();
+    let paths: Vec<PathBuf> = projects::list_projects()
+        .into_iter()
+        .map(|p| PathBuf::from(p.path))
+        .collect();
     let out = migrate_from(&store(), &paths);
     let _ = mark_migrated(&store());
     out
 }
 
-fn mark_migrated(store: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(store)?;
-    fs::write(store.join(MARKER), "")
+fn mark_migrated(store: &Path) -> Result<()> {
+    fsutil::write_atomic(&store.join(MARKER), b"")
 }
 
 /// `migrate_from` unless the marker says it already ran; writes the marker.
@@ -372,20 +463,19 @@ pub fn place_into_from(store: &Path, worktree: &Path, names: &[String]) -> Vec<S
         if !exists_in(store, name) {
             continue;
         }
-        if dst.exists() || dst.is_symlink() {
+        if exists_at(worktree, &rel) {
             // Not in the project's last commit: left over from an earlier placement, so it isn't the project's.
             if is_untracked(worktree, &rel) {
-                let _ = fs::remove_dir_all(&dst);
-                let _ = fs::remove_file(&dst);
+                let _ = fsutil::remove_path(&dst);
             } else {
                 continue;
             }
         }
-        if skills::copy_dir(&dir_of(store, name), &dst).is_err() {
-            let _ = fs::remove_dir_all(&dst);
+        if copy_dir(&dir_of(store, name), &dst).is_err() {
+            let _ = fsutil::remove_path(&dst);
             continue;
         }
-        let _ = fs::remove_file(dst.join(SOURCE_FILE));
+        let _ = fsutil::remove_path(&dst.join(SOURCE_FILE));
         placed.push(rel);
     }
     placed
@@ -424,7 +514,11 @@ fn skill_schema() -> Value {
 }
 
 /// Ask the model for a skill. Nothing is saved; `run` makes the model call.
-pub async fn generate_skill<F, Fut>(description: &str, ctx: &GenContext, run: F) -> Result<GeneratedSkill>
+pub async fn generate_skill<F, Fut>(
+    description: &str,
+    ctx: &GenContext,
+    run: F,
+) -> Result<GeneratedSkill>
 where
     F: FnOnce(ModelRequest) -> Fut,
     Fut: Future<Output = AgentResult>,
@@ -432,36 +526,45 @@ where
     let description = generate::validate_description(description)?;
     let mut system = SKILL_RULES.to_string();
     if !ctx.existing.is_empty() {
-        system.push_str(&format!("\n\nDo not reuse these names: {}.", ctx.existing.join(", ")));
+        system.push_str(&format!(
+            "\n\nDo not reuse these names: {}.",
+            ctx.existing.join(", ")
+        ));
     }
-    let res = run(ModelRequest { system_prompt: system, prompt: description, model: ctx.model.clone(), json_schema: skill_schema() }).await;
+    let res = run(ModelRequest {
+        system_prompt: system,
+        prompt: description,
+        model: ctx.model.clone(),
+        json_schema: skill_schema(),
+    })
+    .await;
     let v = generate::extract_json(&res)?;
-    let field = |k: &str| v.get(k).and_then(Value::as_str).map(|s| s.trim().to_string()).unwrap_or_default();
+    let field = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
     let (name, description, body) = (field("name"), field("description"), field("body"));
     if valid(&name).is_err() {
-        bail!("generated skill is invalid: name \"{name}\" must be lowercase letters, digits, dashes");
+        bail!(
+            "generated skill is invalid: name \"{name}\" must be lowercase letters, digits, dashes"
+        );
     }
     if description.is_empty() || body.is_empty() {
         bail!("generated skill is invalid: the description or the instructions are empty");
     }
-    Ok(GeneratedSkill { name, description, body })
+    Ok(GeneratedSkill {
+        name,
+        description,
+        body,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::testutil::{skill, tmp};
     use super::*;
-
-    fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("crew-gskills-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    fn skill(dir: &Path, name: &str, desc: &str) {
-        fs::create_dir_all(dir).unwrap();
-        fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {desc}\n---\nDo things.\n")).unwrap();
-    }
 
     fn agent(name: &str, layer: Layer, skills: &[&str]) -> AgentDef {
         AgentDef {
@@ -470,7 +573,13 @@ mod tests {
             model: None,
             effort: None,
             tools: vec!["Read".into()],
-            skills: skills.iter().map(|n| AgentSkill { name: n.to_string(), source: None }).collect(),
+            skills: skills
+                .iter()
+                .map(|n| AgentSkill {
+                    name: n.to_string(),
+                    source: None,
+                })
+                .collect(),
             group: None,
             prompt: "p".into(),
             source: layer,
@@ -484,7 +593,9 @@ mod tests {
     }
 
     fn code(e: anyhow::Error) -> &'static str {
-        e.downcast_ref::<crate::error::Coded>().map(|c| c.code).unwrap_or("none")
+        e.downcast_ref::<crate::error::Coded>()
+            .map(|c| c.code)
+            .unwrap_or("none")
     }
 
     #[test]
@@ -493,23 +604,57 @@ mod tests {
         let none = IndexMap::new();
         assert!(list_in(&store, &none).is_empty());
         for bad in ["", "A", "../x", "a/b", "-x", "has space", "x"] {
-            assert_eq!(code(create_in(&store, &none, bad, "d", "b").unwrap_err()), "BAD_REQUEST", "{bad}");
-            assert_eq!(code(get_in(&store, &none, bad).unwrap_err()), "BAD_REQUEST", "{bad}");
+            assert_eq!(
+                code(create_in(&store, &none, bad, "d", "b").unwrap_err()),
+                "BAD_REQUEST",
+                "{bad}"
+            );
+            assert_eq!(
+                code(get_in(&store, &none, bad).unwrap_err()),
+                "BAD_REQUEST",
+                "{bad}"
+            );
         }
-        assert_eq!(code(create_in(&store, &none, "ok-name", " ", "b").unwrap_err()), "BAD_REQUEST");
-        assert_eq!(code(create_in(&store, &none, "ok-name", "d", " ").unwrap_err()), "BAD_REQUEST");
+        assert_eq!(
+            code(create_in(&store, &none, "ok-name", " ", "b").unwrap_err()),
+            "BAD_REQUEST"
+        );
+        assert_eq!(
+            code(create_in(&store, &none, "ok-name", "d", " ").unwrap_err()),
+            "BAD_REQUEST"
+        );
         let made = create_in(&store, &none, " release-notes ", " Write notes ", "Step 1").unwrap();
-        assert_eq!((made.name.as_str(), made.description.as_str(), made.source), ("release-notes", "Write notes", None));
+        assert_eq!(
+            (made.name.as_str(), made.description.as_str(), made.source),
+            ("release-notes", "Write notes", None)
+        );
         assert!(made.skill_md.contains("Step 1") && made.files == ["SKILL.md"]);
-        assert_eq!(code(create_in(&store, &none, "release-notes", "d", "b").unwrap_err()), "CONFLICT");
-        assert_eq!(code(get_in(&store, &none, "nope-x").unwrap_err()), "NOT_FOUND");
+        assert_eq!(
+            code(create_in(&store, &none, "release-notes", "d", "b").unwrap_err()),
+            "CONFLICT"
+        );
+        assert_eq!(
+            code(get_in(&store, &none, "nope-x").unwrap_err()),
+            "NOT_FOUND"
+        );
 
         let ag = agents(vec![agent("writer", Layer::Global, &["release-notes"])]);
         let up = update_in(&store, &ag, "release-notes", "New desc", "New body").unwrap();
-        assert_eq!((up.name.as_str(), up.description.as_str()), ("release-notes", "New desc"));
+        assert_eq!(
+            (up.name.as_str(), up.description.as_str()),
+            ("release-notes", "New desc")
+        );
         assert_eq!(up.attached_to, ["writer"]);
-        assert!(get_in(&store, &ag, "release-notes").unwrap().skill_md.contains("New body"));
-        assert_eq!(code(update_in(&store, &ag, "missing-one", "d", "b").unwrap_err()), "NOT_FOUND");
+        assert!(
+            get_in(&store, &ag, "release-notes")
+                .unwrap()
+                .skill_md
+                .contains("New body")
+        );
+        assert_eq!(
+            code(update_in(&store, &ag, "missing-one", "d", "b").unwrap_err()),
+            "NOT_FOUND"
+        );
         assert_eq!(list_in(&store, &ag)[0].attached_to, ["writer"]);
     }
 
@@ -518,31 +663,77 @@ mod tests {
         let store = tmp("del").join("skills");
         let none = IndexMap::new();
         create_in(&store, &none, "polish", "d", "b").unwrap();
-        let ag = agents(vec![agent("a1", Layer::Global, &["polish", "other"]), agent("b1", Layer::Builtin, &["polish"]), agent("c1", Layer::Global, &[])]);
-        assert_eq!(delete_in(&store, &ag, "polish", false).unwrap(), Deleted::InUse(vec!["a1".into()]));
+        let ag = agents(vec![
+            agent("a1", Layer::Global, &["polish", "other"]),
+            agent("b1", Layer::Builtin, &["polish"]),
+            agent("c1", Layer::Global, &[]),
+        ]);
+        assert_eq!(
+            delete_in(&store, &ag, "polish", false).unwrap(),
+            Deleted::InUse(vec!["a1".into()])
+        );
         assert!(exists_in(&store, "polish"));
-        assert_eq!(delete_in(&store, &ag, "polish", true).unwrap(), Deleted::Done { detached: vec!["a1".into()] });
-        assert!(exists_in(&store, "polish"), "the folder goes last, after the agents are detached");
+        assert_eq!(
+            delete_in(&store, &ag, "polish", true).unwrap(),
+            Deleted::Done {
+                detached: vec!["a1".into()]
+            }
+        );
+        assert!(
+            exists_in(&store, "polish"),
+            "the folder goes last, after the agents are detached"
+        );
         remove_folder(&store, "polish").unwrap();
         assert!(!exists_in(&store, "polish"));
-        assert_eq!(code(delete_in(&store, &ag, "polish", true).unwrap_err()), "NOT_FOUND");
-        assert_eq!(code(delete_in(&store, &ag, "../x", true).unwrap_err()), "BAD_REQUEST");
-        let kept: Vec<String> = without_skill(&ag["a1"], "polish").skills.into_iter().map(|s| s.name).collect();
+        assert_eq!(
+            code(delete_in(&store, &ag, "polish", true).unwrap_err()),
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            code(delete_in(&store, &ag, "../x", true).unwrap_err()),
+            "BAD_REQUEST"
+        );
+        let kept: Vec<String> = without_skill(&ag["a1"], "polish")
+            .skills
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
         assert_eq!(kept, ["other"]);
     }
 
     #[tokio::test]
     async fn generate_with_a_fake_model() {
-        let ctx = GenContext { model: "haiku".into(), existing: vec!["old".into()] };
-        let ok = AgentResult { ok: true, structured: Some(json!({ "name": "triage", "description": " Sort bugs ", "body": "1. Read" })), ..Default::default() };
+        let ctx = GenContext {
+            model: "haiku".into(),
+            existing: vec!["old".into()],
+        };
+        let ok = AgentResult {
+            ok: true,
+            structured: Some(
+                json!({ "name": "triage", "description": " Sort bugs ", "body": "1. Read" }),
+            ),
+            ..Default::default()
+        };
         let seen = std::sync::Mutex::new(String::new());
         let g = generate_skill(" sort my bugs ", &ctx, |req| {
-            *seen.lock().unwrap() = format!("{}|{}|{}", req.model, req.prompt, req.system_prompt.contains("old"));
+            *seen.lock().unwrap() = format!(
+                "{}|{}|{}",
+                req.model,
+                req.prompt,
+                req.system_prompt.contains("old")
+            );
             async move { ok }
         })
         .await
         .unwrap();
-        assert_eq!(g, GeneratedSkill { name: "triage".into(), description: "Sort bugs".into(), body: "1. Read".into() });
+        assert_eq!(
+            g,
+            GeneratedSkill {
+                name: "triage".into(),
+                description: "Sort bugs".into(),
+                body: "1. Read".into()
+            }
+        );
         assert_eq!(seen.into_inner().unwrap(), "haiku|sort my bugs|true");
         let called = std::sync::atomic::AtomicBool::new(false);
         for d in ["", "  "] {
@@ -555,10 +746,28 @@ mod tests {
             assert_eq!(code(e), "BAD_REQUEST");
         }
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
-        let bad = AgentResult { ok: true, structured: Some(json!({ "name": "Bad Name", "description": "d", "body": "b" })), ..Default::default() };
-        assert!(generate_skill("x", &ctx, |_| async move { bad }).await.is_err());
-        let failed = AgentResult { ok: false, error: Some("boom".into()), ..Default::default() };
-        assert!(generate_skill("x", &ctx, |_| async move { failed }).await.unwrap_err().to_string().contains("boom"));
+        let bad = AgentResult {
+            ok: true,
+            structured: Some(json!({ "name": "Bad Name", "description": "d", "body": "b" })),
+            ..Default::default()
+        };
+        assert!(
+            generate_skill("x", &ctx, |_| async move { bad })
+                .await
+                .is_err()
+        );
+        let failed = AgentResult {
+            ok: false,
+            error: Some("boom".into()),
+            ..Default::default()
+        };
+        assert!(
+            generate_skill("x", &ctx, |_| async move { failed })
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("boom")
+        );
     }
 
     #[tokio::test]
@@ -572,7 +781,9 @@ mod tests {
         let none = IndexMap::new();
         create_in(&store, &none, "critique", "mine", "mine").unwrap();
 
-        let p = skills::preview_in(&store, &src.display().to_string()).await.unwrap();
+        let p = preview_in(&store, &src.display().to_string())
+            .await
+            .unwrap();
         assert_eq!(p.resolved, src.display().to_string());
         assert!(p.sha.is_none());
         let by = |n: &str| p.skills.iter().find(|s| s.name == n).unwrap();
@@ -581,18 +792,39 @@ mod tests {
 
         let e = install_in(&store, &p.id, &["critique".into()], false).unwrap_err();
         assert_eq!(code(e), "CONFLICT");
-        assert_eq!(code(install_in(&store, &p.id, &[], false).unwrap_err()), "BAD_REQUEST");
-        assert_eq!(code(install_in(&store, &p.id, &["nope-x".into()], false).unwrap_err()), "BAD_REQUEST");
-        assert_eq!(code(install_in(&store, "zz", &["polish".into()], false).unwrap_err()), "BAD_REQUEST");
+        assert_eq!(
+            code(install_in(&store, &p.id, &[], false).unwrap_err()),
+            "BAD_REQUEST"
+        );
+        assert_eq!(
+            code(install_in(&store, &p.id, &["nope-x".into()], false).unwrap_err()),
+            "BAD_REQUEST"
+        );
+        assert_eq!(
+            code(install_in(&store, "zz", &["polish".into()], false).unwrap_err()),
+            "BAD_REQUEST"
+        );
 
         let done = install_in(&store, &p.id, &["polish".into()], false).unwrap();
-        assert_eq!((done.installed, done.skipped), (vec!["polish".to_string()], vec!["critique".to_string()]));
-        let rec: Value = serde_json::from_slice(&fs::read(store.join("polish/.shipyard-source.json")).unwrap()).unwrap();
+        assert_eq!(
+            (done.installed, done.skipped),
+            (vec!["polish".to_string()], vec!["critique".to_string()])
+        );
+        let rec: Value =
+            serde_json::from_slice(&fs::read(store.join("polish/.shipyard-source.json")).unwrap())
+                .unwrap();
         assert_eq!(rec["source"], src.display().to_string());
         assert!(rec["installedAt"].is_string());
         let d = get_in(&store, &none, "polish").unwrap();
-        assert_eq!(d.source.as_deref(), Some(src.display().to_string().as_str()));
-        assert_eq!(d.files, ["SKILL.md", "run.sh"], "the source record isn't listed");
+        assert_eq!(
+            d.source.as_deref(),
+            Some(src.display().to_string().as_str())
+        );
+        assert_eq!(
+            d.files,
+            ["SKILL.md", "run.sh"],
+            "the source record isn't listed"
+        );
 
         let done = install_in(&store, &p.id, &["critique".into()], true).unwrap();
         assert_eq!(done.installed, ["critique"]);
@@ -607,19 +839,32 @@ mod tests {
         skill(&p1.join(".claude/skills/polish"), "polish", "p1 copy");
         skill(&p1.join(".claude/skills/lessons-eng"), "lessons-eng", "x");
         fs::create_dir_all(p1.join(".claude/skills/a-guide")).unwrap();
-        fs::write(p1.join(".claude/skills/a-guide/SKILL.md"), format!("---\nname: a-guide\ndescription: g\n---\n<!-- {GUIDE_MARK}; edit freely. -->\nx")).unwrap();
+        fs::write(
+            p1.join(".claude/skills/a-guide/SKILL.md"),
+            format!(
+                "---\nname: a-guide\ndescription: g\n---\n<!-- {GUIDE_MARK}; edit freely. -->\nx"
+            ),
+        )
+        .unwrap();
         skill(&p2.join(".claude/skills/polish"), "polish", "p2 copy");
         skill(&p2.join(".claude/skills/critique"), "critique", "c");
         let paths = [p1.clone(), p2.clone(), root.join("gone")];
         let m = migrate_from(&store, &paths);
         assert_eq!(m.copied, ["polish", "critique"]);
         assert!(m.skipped.is_empty());
-        assert!(fs::read_to_string(store.join("polish/SKILL.md")).unwrap().contains("p1 copy"));
+        assert!(
+            fs::read_to_string(store.join("polish/SKILL.md"))
+                .unwrap()
+                .contains("p1 copy")
+        );
         assert!(!store.join("lessons-eng").exists() && !store.join("a-guide").exists());
         let again = migrate_from(&store, &paths);
         assert!(again.copied.is_empty());
         assert_eq!(again.skipped, ["polish", "critique"]);
-        assert!(p1.join(".claude/skills/polish/SKILL.md").is_file() && p2.join(".claude/skills/critique/SKILL.md").is_file());
+        assert!(
+            p1.join(".claude/skills/polish/SKILL.md").is_file()
+                && p2.join(".claude/skills/critique/SKILL.md").is_file()
+        );
     }
 
     #[test]
@@ -629,13 +874,20 @@ mod tests {
         let p1 = root.join("p1");
         skill(&p1.join(".claude/skills/polish"), "polish", "p");
         let paths = [p1];
-        assert_eq!(migrate_once_from(&store, &paths).unwrap().copied, ["polish"]);
+        assert_eq!(
+            migrate_once_from(&store, &paths).unwrap().copied,
+            ["polish"]
+        );
         assert!(store.join(MARKER).exists());
         assert!(!names_in(&store).contains(&MARKER.to_string()));
         fs::remove_dir_all(store.join("polish")).unwrap();
         assert!(migrate_once_from(&store, &paths).is_none());
         assert!(!store.join("polish").exists());
-        assert_eq!(migrate_from(&store, &paths).copied, ["polish"], "a forced run still copies");
+        assert_eq!(
+            migrate_from(&store, &paths).copied,
+            ["polish"],
+            "a forced run still copies"
+        );
     }
 
     #[test]
@@ -648,12 +900,21 @@ mod tests {
         create_in(&store, &none, "critique", "global", "b").unwrap();
         fs::write(store.join("polish/.shipyard-source.json"), "{}").unwrap();
         skill(&wt.join(".claude/skills/critique"), "critique", "project");
-        let names: Vec<String> = ["polish", "critique", "missing-one", "../x"].map(String::from).to_vec();
+        let names: Vec<String> = ["polish", "critique", "missing-one", "../x"]
+            .map(String::from)
+            .to_vec();
         let placed = place_into_from(&store, &wt, &names);
         assert_eq!(placed, [".claude/skills/polish"]);
         assert!(wt.join(".claude/skills/polish/SKILL.md").is_file());
-        assert!(!wt.join(".claude/skills/polish/.shipyard-source.json").exists());
-        assert!(fs::read_to_string(wt.join(".claude/skills/critique/SKILL.md")).unwrap().contains("project"));
+        assert!(
+            !wt.join(".claude/skills/polish/.shipyard-source.json")
+                .exists()
+        );
+        assert!(
+            fs::read_to_string(wt.join(".claude/skills/critique/SKILL.md"))
+                .unwrap()
+                .contains("project")
+        );
         assert!(!wt.join(".claude/skills/polish").is_symlink());
     }
 
@@ -667,14 +928,43 @@ mod tests {
         create_in(&store, &none, "critique", "global", "b").unwrap();
         skill(&wt.join(".claude/skills/critique"), "critique", "project");
         skill(&wt.join(".claude/skills/polish"), "polish", "leftover");
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&wt).output().unwrap().status.success());
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&wt)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
         git(&["init", "-q"]);
         git(&["add", ".claude/skills/critique"]);
-        git(&["-c", "user.name=T", "-c", "user.email=t@l", "commit", "-qm", "x"]);
+        git(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@l",
+            "commit",
+            "-qm",
+            "x",
+        ]);
         let names: Vec<String> = ["polish", "critique"].map(String::from).to_vec();
-        assert_eq!(place_into_from(&store, &wt, &names), [".claude/skills/polish"]);
-        assert!(fs::read_to_string(wt.join(".claude/skills/polish/SKILL.md")).unwrap().contains("global"));
-        assert!(fs::read_to_string(wt.join(".claude/skills/critique/SKILL.md")).unwrap().contains("project"));
+        assert_eq!(
+            place_into_from(&store, &wt, &names),
+            [".claude/skills/polish"]
+        );
+        assert!(
+            fs::read_to_string(wt.join(".claude/skills/polish/SKILL.md"))
+                .unwrap()
+                .contains("global")
+        );
+        assert!(
+            fs::read_to_string(wt.join(".claude/skills/critique/SKILL.md"))
+                .unwrap()
+                .contains("project")
+        );
     }
 
     #[test]
@@ -684,8 +974,13 @@ mod tests {
         let src = root.join("src");
         skill(&src.join("a"), "good-one", "g");
         skill(&src.join("b"), "x", "b");
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let p = rt.block_on(skills::preview_in(&store, &src.display().to_string())).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let p = rt
+            .block_on(preview_in(&store, &src.display().to_string()))
+            .unwrap();
         let names: Vec<String> = p.skills.iter().map(|s| s.name.clone()).collect();
         let done = install_in(&store, &p.id, &names, false).unwrap();
         assert_eq!(done.installed, ["good-one"]);

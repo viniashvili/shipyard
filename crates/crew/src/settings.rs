@@ -12,6 +12,7 @@ use crate::paths::{orch_home, read_json, write_json};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+/// Colour theme.
 pub enum Theme {
     Light,
     Dark,
@@ -23,6 +24,7 @@ pub enum Theme {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+/// Accent colour.
 pub enum Accent {
     #[default]
     Silver,
@@ -35,6 +37,7 @@ pub enum Accent {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+/// UI density.
 pub enum Density {
     #[default]
     Comfortable,
@@ -43,6 +46,7 @@ pub enum Density {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+/// UI font size.
 pub enum FontSize {
     Small,
     #[default]
@@ -52,6 +56,7 @@ pub enum FontSize {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+/// Page shown when the app opens.
 pub enum Landing {
     #[default]
     Runs,
@@ -59,7 +64,9 @@ pub enum Landing {
     Last,
 }
 
+/// Allowed values of `maxParallelRuns`.
 pub const MAX_PARALLEL_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
+/// Default for `maxParallelRuns`.
 pub const DEFAULT_MAX_PARALLEL: u32 = 6;
 
 fn default_max_parallel() -> u32 {
@@ -70,11 +77,13 @@ fn yes() -> bool {
     true
 }
 
+/// Accent names, as serialised.
 pub const ACCENTS: [&str; 6] = ["silver", "blue", "violet", "green", "orange", "rose"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    /// Per-agent model overrides (`lead` is the chat and orchestrator).
     #[serde(default)]
     pub models: IndexMap<String, String>,
     #[serde(default)]
@@ -122,6 +131,7 @@ impl Default for Settings {
     }
 }
 
+/// The settings file inside a data directory.
 pub fn settings_file(home: &Path) -> PathBuf {
     home.join("settings.json")
 }
@@ -134,7 +144,10 @@ pub fn resolve_in(home: &Path) -> Settings {
     }
     let s = Settings::default();
     if let Err(e) = write_json(&settings_file(home), &s) {
-        eprintln!("[settings] could not write {}: {e}", settings_file(home).display());
+        eprintln!(
+            "[settings] could not write {}: {e}",
+            settings_file(home).display()
+        );
     }
     s
 }
@@ -158,7 +171,12 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
     let obj = patch
         .as_object()
         .filter(|o| KEYS.iter().any(|k| o.contains_key(*k)))
-        .ok_or_else(|| bad(&format!("nothing to update: send one or more of {}", KEYS.join(", "))))?;
+        .ok_or_else(|| {
+            bad(&format!(
+                "nothing to update: send one or more of {}",
+                KEYS.join(", ")
+            ))
+        })?;
     let mut out = current;
     // Parse an enum value from its lowercase string form via serde.
     fn en<T: serde::de::DeserializeOwned>(v: &Value, msg: &str) -> Result<T> {
@@ -183,7 +201,10 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         out.theme = en(v, "theme must be one of light, dark, system")?;
     }
     if let Some(v) = obj.get("accent") {
-        out.accent = en(v, "accent must be one of silver, blue, violet, green, orange, rose")?;
+        out.accent = en(
+            v,
+            "accent must be one of silver, blue, violet, green, orange, rose",
+        )?;
     }
     if let Some(v) = obj.get("density") {
         out.density = en(v, "density must be one of comfortable, compact")?;
@@ -192,7 +213,9 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         out.font_size = en(v, "fontSize must be one of small, medium, large")?;
     }
     if let Some(v) = obj.get("reducedMotion") {
-        out.reduced_motion = v.as_bool().ok_or_else(|| bad("reducedMotion must be true or false"))?;
+        out.reduced_motion = v
+            .as_bool()
+            .ok_or_else(|| bad("reducedMotion must be true or false"))?;
     }
     if let Some(v) = obj.get("defaultModel") {
         let msg = "defaultModel must be a model name, or null to clear it";
@@ -203,11 +226,17 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         };
     }
     if let Some(v) = obj.get("maxParallelRuns") {
-        let n = v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| MAX_PARALLEL_RANGE.contains(n));
-        out.max_parallel_runs = n.ok_or_else(|| bad("maxParallelRuns must be a whole number from 1 to 16"))?;
+        let n = v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| MAX_PARALLEL_RANGE.contains(n));
+        out.max_parallel_runs =
+            n.ok_or_else(|| bad("maxParallelRuns must be a whole number from 1 to 16"))?;
     }
     if let Some(v) = obj.get("confirmDestructive") {
-        out.confirm_destructive = v.as_bool().ok_or_else(|| bad("confirmDestructive must be true or false"))?;
+        out.confirm_destructive = v
+            .as_bool()
+            .ok_or_else(|| bad("confirmDestructive must be true or false"))?;
     }
     if let Some(v) = obj.get("landingPage") {
         out.landing_page = en(v, "landingPage must be one of runs, chat, last")?;
@@ -216,7 +245,9 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
         let msg = "chatModel must be one of opus, sonnet, haiku, or null to clear it";
         out.chat_model = match v {
             Value::Null => None,
-            Value::String(m) => Some(crate::system_agents::normalize_chat_model(m).ok_or_else(|| bad(msg))?),
+            Value::String(m) => {
+                Some(crate::system_agents::normalize_chat_model(m).ok_or_else(|| bad(msg))?)
+            }
             _ => return Err(bad(msg)),
         };
     }
@@ -226,6 +257,7 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
 /// Serializes read-merge-write so two overlapping saves can't lose one patch.
 static WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+/// Merge `patch` into the stored settings and save; nothing is written when the patch is invalid.
 pub fn update_in(home: &Path, patch: &Value) -> Result<Settings> {
     let _g = WRITE_LOCK.lock();
     let next = apply_patch(resolve_in(home), patch)?;
@@ -233,10 +265,12 @@ pub fn update_in(home: &Path, patch: &Value) -> Result<Settings> {
     Ok(next)
 }
 
+/// Settings from the app's data directory.
 pub fn get() -> Settings {
     resolve_in(orch_home())
 }
 
+/// [`update_in`] on the app's data directory.
 pub fn update(patch: &Value) -> Result<Settings> {
     update_in(orch_home(), patch)
 }
@@ -250,7 +284,9 @@ pub fn current() -> Settings {
 
 #[cfg(test)]
 pub fn current() -> Settings {
-    TEST_SETTINGS.with(|s| s.borrow().clone()).unwrap_or_default()
+    TEST_SETTINGS
+        .with(|s| s.borrow().clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -273,14 +309,18 @@ mod tests {
     use std::fs;
 
     fn home(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("shipyard-settings-{tag}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("shipyard-settings-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
     }
 
     fn entries(dir: &Path) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         v.sort();
         v
     }
@@ -331,8 +371,18 @@ mod tests {
     #[test]
     fn unknown_keys_in_the_file_are_tolerated() {
         let h = home("extra");
-        fs::write(settings_file(&h), r#"{"libraryMode":"empty","onboardingCompleted":true,"future":1,"theme":"dark"}"#).unwrap();
-        assert_eq!(resolve_in(&h), Settings { theme: Theme::Dark, ..Settings::default() });
+        fs::write(
+            settings_file(&h),
+            r#"{"libraryMode":"empty","onboardingCompleted":true,"future":1,"theme":"dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_in(&h),
+            Settings {
+                theme: Theme::Dark,
+                ..Settings::default()
+            }
+        );
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -348,9 +398,16 @@ mod tests {
         ];
         for b in bad {
             let err = apply_patch(FRESH(), &b).unwrap_err();
-            assert_eq!(err.downcast_ref::<crate::error::Coded>().map(|c| c.code), Some("BAD_REQUEST"), "{b}");
+            assert_eq!(
+                err.downcast_ref::<crate::error::Coded>().map(|c| c.code),
+                Some("BAD_REQUEST"),
+                "{b}"
+            );
         }
-        assert_eq!(apply_patch(FRESH(), &json!({})).unwrap_err().to_string(), NOTHING);
+        assert_eq!(
+            apply_patch(FRESH(), &json!({})).unwrap_err().to_string(),
+            NOTHING
+        );
     }
 
     #[test]
@@ -365,13 +422,20 @@ mod tests {
     }
 
     fn bad_request(r: Result<Settings>) -> bool {
-        r.unwrap_err().downcast_ref::<crate::error::Coded>().map(|c| c.code) == Some("BAD_REQUEST")
+        r.unwrap_err()
+            .downcast_ref::<crate::error::Coded>()
+            .map(|c| c.code)
+            == Some("BAD_REQUEST")
     }
 
     #[test]
     fn old_two_key_file_loads_with_defaults_and_is_not_rewritten() {
         let h = home("old");
-        fs::write(settings_file(&h), r#"{"libraryMode":"empty","onboardingCompleted":true}"#).unwrap();
+        fs::write(
+            settings_file(&h),
+            r#"{"libraryMode":"empty","onboardingCompleted":true}"#,
+        )
+        .unwrap();
         let before = fs::read(settings_file(&h)).unwrap();
         assert_eq!(resolve_in(&h), Settings::default());
         assert_eq!(fs::read(settings_file(&h)).unwrap(), before);
@@ -381,35 +445,99 @@ mod tests {
     #[test]
     fn each_new_field_patches_alone_and_together() {
         let f = FRESH();
-        let m = apply_patch(f.clone(), &json!({"models": {"lead": "haiku", " eng ": " opus "}})).unwrap();
+        let m = apply_patch(
+            f.clone(),
+            &json!({"models": {"lead": "haiku", " eng ": " opus "}}),
+        )
+        .unwrap();
         assert_eq!(m.models.get("lead").map(String::as_str), Some("haiku"));
         assert_eq!(m.models.get("eng").map(String::as_str), Some("opus"));
         let m = apply_patch(m, &json!({"models": {}})).unwrap();
         assert!(m.models.is_empty());
-        assert_eq!(apply_patch(f.clone(), &json!({"theme": "dark"})).unwrap().theme, Theme::Dark);
-        assert_eq!(apply_patch(f.clone(), &json!({"accent": "rose"})).unwrap().accent, Accent::Rose);
-        assert_eq!(apply_patch(f.clone(), &json!({"accent": "silver"})).unwrap().accent, Accent::Silver);
-        assert_eq!(apply_patch(f.clone(), &json!({"density": "compact"})).unwrap().density, Density::Compact);
-        assert_eq!(apply_patch(f.clone(), &json!({"fontSize": "large"})).unwrap().font_size, FontSize::Large);
-        assert!(apply_patch(f.clone(), &json!({"reducedMotion": true})).unwrap().reduced_motion);
+        assert_eq!(
+            apply_patch(f.clone(), &json!({"theme": "dark"}))
+                .unwrap()
+                .theme,
+            Theme::Dark
+        );
+        assert_eq!(
+            apply_patch(f.clone(), &json!({"accent": "rose"}))
+                .unwrap()
+                .accent,
+            Accent::Rose
+        );
+        assert_eq!(
+            apply_patch(f.clone(), &json!({"accent": "silver"}))
+                .unwrap()
+                .accent,
+            Accent::Silver
+        );
+        assert_eq!(
+            apply_patch(f.clone(), &json!({"density": "compact"}))
+                .unwrap()
+                .density,
+            Density::Compact
+        );
+        assert_eq!(
+            apply_patch(f.clone(), &json!({"fontSize": "large"}))
+                .unwrap()
+                .font_size,
+            FontSize::Large
+        );
+        assert!(
+            apply_patch(f.clone(), &json!({"reducedMotion": true}))
+                .unwrap()
+                .reduced_motion
+        );
         let all = apply_patch(
             f,
             &json!({"theme": "light", "accent": "green", "density": "compact", "fontSize": "small", "reducedMotion": true,
                     "models": {"lead": "haiku"}, "bogus": 1}),
         )
         .unwrap();
-        assert_eq!((all.theme, all.accent, all.density, all.font_size), (Theme::Light, Accent::Green, Density::Compact, FontSize::Small));
+        assert_eq!(
+            (all.theme, all.accent, all.density, all.font_size),
+            (
+                Theme::Light,
+                Accent::Green,
+                Density::Compact,
+                FontSize::Small
+            )
+        );
         assert_eq!(all.models.get("lead").map(String::as_str), Some("haiku"));
     }
 
     #[test]
     fn chat_model_accepts_aliases_and_null_and_old_files_load() {
         let h = home("chatmodel");
-        assert_eq!(update_in(&h, &json!({"chatModel": " Haiku "})).unwrap().chat_model.as_deref(), Some("haiku"));
+        assert_eq!(
+            update_in(&h, &json!({"chatModel": " Haiku "}))
+                .unwrap()
+                .chat_model
+                .as_deref(),
+            Some("haiku")
+        );
         assert_eq!(resolve_in(&h).chat_model.as_deref(), Some("haiku"));
-        assert_eq!(update_in(&h, &json!({"chatModel": "opus"})).unwrap().chat_model.as_deref(), Some("opus"));
-        assert_eq!(update_in(&h, &json!({"chatModel": null})).unwrap().chat_model, None);
-        assert_eq!(update_in(&h, &json!({"chatModel": "sonnet"})).unwrap().chat_model.as_deref(), Some("sonnet"));
+        assert_eq!(
+            update_in(&h, &json!({"chatModel": "opus"}))
+                .unwrap()
+                .chat_model
+                .as_deref(),
+            Some("opus")
+        );
+        assert_eq!(
+            update_in(&h, &json!({"chatModel": null}))
+                .unwrap()
+                .chat_model,
+            None
+        );
+        assert_eq!(
+            update_in(&h, &json!({"chatModel": "sonnet"}))
+                .unwrap()
+                .chat_model
+                .as_deref(),
+            Some("sonnet")
+        );
         // an old settings.json: models.lead and no chatModel
         fs::write(
             settings_file(&h),
@@ -417,8 +545,17 @@ mod tests {
         )
         .unwrap();
         let s = resolve_in(&h);
-        assert_eq!((s.chat_model.clone(), s.models.get("lead").map(String::as_str)), (None, Some("haiku")));
-        assert_eq!(crate::system_agents::resolve_chat_model(None, None, &s), "haiku");
+        assert_eq!(
+            (
+                s.chat_model.clone(),
+                s.models.get("lead").map(String::as_str)
+            ),
+            (None, Some("haiku"))
+        );
+        assert_eq!(
+            crate::system_agents::resolve_chat_model(None, None, &s),
+            "haiku"
+        );
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -451,7 +588,10 @@ mod tests {
             assert!(bad_request(update_in(&h, &b)), "{b}");
             assert_eq!(fs::read(settings_file(&h)).unwrap(), before, "{b}");
         }
-        assert_eq!(update_in(&h, &json!({"bogus": 1})).unwrap_err().to_string(), NOTHING);
+        assert_eq!(
+            update_in(&h, &json!({"bogus": 1})).unwrap_err().to_string(),
+            NOTHING
+        );
         let _ = fs::remove_dir_all(&h);
     }
 
@@ -463,7 +603,9 @@ mod tests {
         fs::write(settings_file(&h), r#"{"libraryMode":"starter","onboardingCompleted":true,"theme":"graphite","accent":"rose"}"#).unwrap();
         let s = resolve_in(&h);
         assert_eq!((s.theme, s.accent), (Theme::System, Accent::Rose));
-        let t = update_in(&h, &json!({"theme": "purple"})).unwrap_err().to_string();
+        let t = update_in(&h, &json!({"theme": "purple"}))
+            .unwrap_err()
+            .to_string();
         assert!(t.contains("light, dark, system"), "{t}");
         let _ = fs::remove_dir_all(&h);
     }
@@ -475,19 +617,47 @@ mod tests {
         let old = "{\"libraryMode\":\"full\",\"onboardingCompleted\":true}";
         fs::write(settings_file(&h), old).unwrap();
         let s = resolve_in(&h);
-        assert_eq!((s.default_model.clone(), s.max_parallel_runs, s.confirm_destructive, s.landing_page), (None, 6, true, Landing::Runs));
+        assert_eq!(
+            (
+                s.default_model.clone(),
+                s.max_parallel_runs,
+                s.confirm_destructive,
+                s.landing_page
+            ),
+            (None, 6, true, Landing::Runs)
+        );
         assert_eq!(fs::read_to_string(settings_file(&h)).unwrap(), old);
 
         let s = update_in(&h, &json!({"defaultModel": " haiku ", "maxParallelRuns": 16, "confirmDestructive": false, "landingPage": "last"})).unwrap();
         assert_eq!(resolve_in(&h), s);
-        assert_eq!((s.default_model.as_deref(), s.max_parallel_runs, s.confirm_destructive, s.landing_page), (Some("haiku"), 16, false, Landing::Last));
-        assert_eq!(update_in(&h, &json!({"defaultModel": null})).unwrap().default_model, None);
+        assert_eq!(
+            (
+                s.default_model.as_deref(),
+                s.max_parallel_runs,
+                s.confirm_destructive,
+                s.landing_page
+            ),
+            (Some("haiku"), 16, false, Landing::Last)
+        );
+        assert_eq!(
+            update_in(&h, &json!({"defaultModel": null}))
+                .unwrap()
+                .default_model,
+            None
+        );
 
         let before = fs::read(settings_file(&h)).unwrap();
         for b in [
-            json!({"defaultModel": ""}), json!({"defaultModel": 3}),
-            json!({"maxParallelRuns": 0}), json!({"maxParallelRuns": 17}), json!({"maxParallelRuns": 2.5}), json!({"maxParallelRuns": "4"}), json!({"maxParallelRuns": -1}),
-            json!({"confirmDestructive": "no"}), json!({"landingPage": "home"}), json!({"landingPage": 1}),
+            json!({"defaultModel": ""}),
+            json!({"defaultModel": 3}),
+            json!({"maxParallelRuns": 0}),
+            json!({"maxParallelRuns": 17}),
+            json!({"maxParallelRuns": 2.5}),
+            json!({"maxParallelRuns": "4"}),
+            json!({"maxParallelRuns": -1}),
+            json!({"confirmDestructive": "no"}),
+            json!({"landingPage": "home"}),
+            json!({"landingPage": 1}),
         ] {
             assert!(bad_request(update_in(&h, &b)), "{b}");
             assert_eq!(fs::read(settings_file(&h)).unwrap(), before, "{b}");
@@ -503,7 +673,11 @@ mod tests {
             .map(|n| {
                 let h = h.clone();
                 std::thread::spawn(move || {
-                    let patch = if n % 2 == 0 { json!({"maxParallelRuns": n}) } else { json!({"models": {format!("a{n}"): "haiku"}}) };
+                    let patch = if n % 2 == 0 {
+                        json!({"maxParallelRuns": n})
+                    } else {
+                        json!({"models": {format!("a{n}"): "haiku"}})
+                    };
                     update_in(&h, &patch).unwrap();
                 })
             })

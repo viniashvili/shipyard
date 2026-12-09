@@ -1,24 +1,38 @@
 //! Thin async wrappers over the git CLI: worktrees, commits, merges.
 
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tokio::process::Command;
 
+use crate::fsutil::asyncfs;
+use crate::proc;
+
+/// Longest a single git command may run (a merge or diff of a huge repo included).
+const GIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// What a git command printed and its exit code.
 pub struct GitOut {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
 }
 
-const AUTHOR: [&str; 4] = ["-c", "user.name=Shipyard", "-c", "user.email=shipyard@localhost"];
+const AUTHOR: [&str; 4] = [
+    "-c",
+    "user.name=Shipyard",
+    "-c",
+    "user.email=shipyard@localhost",
+];
 
+/// Run `git <args>` in `cwd`. A non-zero exit is an error unless `allow_fail`, which hands back the exit code.
 pub async fn git(cwd: &Path, args: &[&str], allow_fail: bool) -> Result<GitOut> {
-    let out = Command::new("git").args(args).current_dir(cwd).kill_on_drop(true).output().await;
-    let out = match out {
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(cwd);
+    let out = match proc::run_capture(cmd, GIT_TIMEOUT).await {
         Ok(o) => o,
-        Err(e) => bail!("could not run git in {}: {e}", cwd.display()),
+        Err(e) => bail!("could not run git in {}: {e:#}", cwd.display()),
     };
     let res = GitOut {
         code: out.status.code().unwrap_or(1),
@@ -26,7 +40,16 @@ pub async fn git(cwd: &Path, args: &[&str], allow_fail: bool) -> Result<GitOut> 
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     };
     if res.code != 0 && !allow_fail {
-        bail!("git {} failed in {}:\n{}", args.join(" "), cwd.display(), if res.stderr.is_empty() { &res.stdout } else { &res.stderr });
+        bail!(
+            "git {} failed in {}:\n{}",
+            args.join(" "),
+            cwd.display(),
+            if res.stderr.is_empty() {
+                &res.stdout
+            } else {
+                &res.stderr
+            }
+        );
     }
     Ok(res)
 }
@@ -35,10 +58,12 @@ async fn out(cwd: &Path, args: &[&str]) -> Result<String> {
     Ok(git(cwd, args, false).await?.stdout.trim().to_string())
 }
 
+/// Whether `dir` is inside a git work tree.
 pub async fn is_repo(dir: &Path) -> bool {
     matches!(git(dir, &["rev-parse", "--is-inside-work-tree"], true).await, Ok(o) if o.stdout.trim() == "true")
 }
 
+/// Whether the repository in `dir` has at least one commit.
 pub async fn has_commits(dir: &Path) -> bool {
     matches!(git(dir, &["rev-parse", "--verify", "HEAD"], true).await, Ok(o) if o.code == 0)
 }
@@ -57,10 +82,12 @@ pub async fn init_repo(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The checked-out branch name (`HEAD` when detached).
 pub async fn current_branch(dir: &Path) -> Result<String> {
     out(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await
 }
 
+/// The commit `HEAD` points at.
 pub async fn head_commit(dir: &Path) -> Result<String> {
     out(dir, &["rev-parse", "HEAD"]).await
 }
@@ -78,7 +105,10 @@ pub async fn dirty_files(dir: &Path) -> Result<Vec<String>> {
     let mut args = vec!["status", "--porcelain"];
     args.extend(USER_FILES);
     let s = git(dir, &args, false).await?.stdout;
-    Ok(s.lines().filter(|l| l.len() > 3).map(|l| l[3..].trim_matches('"').to_string()).collect())
+    Ok(s.lines()
+        .filter_map(|l| l.get(3..).filter(|p| !p.is_empty()))
+        .map(|p| p.trim_matches('"').to_string())
+        .collect())
 }
 
 /// Commit the user's changes (same scope as `is_dirty`), authored by the user's own git identity.
@@ -128,32 +158,45 @@ pub async fn restore_stash(dir: &Path) -> Result<bool> {
 
 /// Keep run data out of git without touching the user's tracked .gitignore.
 pub async fn exclude_from_git(repo: &Path, pattern: &str) -> Result<()> {
-    let git_dir = repo.join(out(repo, &["rev-parse", "--git-common-dir"]).await?);
-    let file = git_dir.join("info").join("exclude");
-    fs::create_dir_all(file.parent().unwrap())?;
-    let existing = fs::read_to_string(&file).unwrap_or_default();
+    let info = repo
+        .join(out(repo, &["rev-parse", "--git-common-dir"]).await?)
+        .join("info");
+    let file = info.join("exclude");
+    tokio::fs::create_dir_all(&info).await?;
+    let existing = asyncfs::read_text(&file).await.unwrap_or_default();
     if !existing.lines().any(|l| l == pattern) {
-        let sep = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
-        fs::write(&file, format!("{existing}{sep}{pattern}\n"))?;
+        let sep = if existing.is_empty() || existing.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        asyncfs::write_atomic(&file, format!("{existing}{sep}{pattern}\n").into_bytes()).await?;
     }
     Ok(())
 }
 
+/// Whether a local branch named `branch` exists.
 pub async fn branch_exists(repo: &Path, branch: &str) -> bool {
     let r = format!("refs/heads/{branch}");
     matches!(git(repo, &["rev-parse", "--verify", "--quiet", &r], true).await, Ok(o) if o.code == 0)
 }
 
+/// Check out `branch` (created from `from` when it doesn't exist yet) into a new worktree at `dir`.
 pub async fn add_worktree(repo: &Path, dir: &Path, branch: &str, from: &str) -> Result<()> {
     git(repo, &["worktree", "prune"], false).await?;
     if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent)?;
+        tokio::fs::create_dir_all(parent).await?;
     }
     let d = dir.to_string_lossy();
     if branch_exists(repo, branch).await {
         git(repo, &["worktree", "add", "-f", &d, branch], false).await?;
     } else {
-        git(repo, &["worktree", "add", "-f", "-b", branch, &d, from], false).await?;
+        git(
+            repo,
+            &["worktree", "add", "-f", "-b", branch, &d, from],
+            false,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -169,17 +212,24 @@ pub async fn ensure_worktree(repo: &Path, dir: &Path, branch: &str) -> Result<()
     add_worktree(repo, dir, branch, branch).await
 }
 
+/// Remove a worktree and its folder; failures are ignored (it may already be gone).
 pub async fn remove_worktree(repo: &Path, dir: &Path) {
-    let _ = git(repo, &["worktree", "remove", "--force", &dir.to_string_lossy()], true).await;
-    let _ = fs::remove_dir_all(dir);
+    let _ = git(
+        repo,
+        &["worktree", "remove", "--force", &dir.to_string_lossy()],
+        true,
+    )
+    .await;
+    let _ = asyncfs::remove_path(dir).await;
     let _ = git(repo, &["worktree", "prune"], true).await;
 }
 
+/// Delete a local branch, if it exists.
 pub async fn delete_branch(repo: &Path, branch: &str) {
     let _ = git(repo, &["branch", "-D", branch], true).await;
 }
 
-async fn git_dir(cwd: &Path) -> Result<std::path::PathBuf> {
+async fn git_dir(cwd: &Path) -> Result<PathBuf> {
     Ok(cwd.join(out(cwd, &["rev-parse", "--git-dir"]).await?))
 }
 
@@ -201,7 +251,9 @@ pub async fn commit_all(cwd: &Path, message: &str) -> Result<bool> {
 /// to HEAD (tracked and untracked; ignored files stay). None when it was clean.
 pub async fn set_aside(cwd: &Path) -> Result<Option<String>> {
     git(cwd, &["add", "-A"], false).await?;
-    let patch = git(cwd, &["diff", "--cached", "--binary", "HEAD"], false).await?.stdout;
+    let patch = git(cwd, &["diff", "--cached", "--binary", "HEAD"], false)
+        .await?
+        .stdout;
     let merging = git_dir(cwd).await?.join("MERGE_HEAD").exists();
     if patch.trim().is_empty() && !merging {
         return Ok(None);
@@ -210,11 +262,16 @@ pub async fn set_aside(cwd: &Path) -> Result<Option<String>> {
     Ok(Some(patch))
 }
 
+/// Files with unresolved merge conflicts.
 pub async fn unmerged_files(cwd: &Path) -> Result<Vec<String>> {
     let s = out(cwd, &["diff", "--name-only", "--diff-filter=U"]).await?;
-    Ok(s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
+    Ok(s.lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect())
 }
 
+/// How a merge ended.
 pub enum MergeResult {
     Clean,
     Conflicts(Vec<String>),
@@ -230,16 +287,25 @@ pub async fn merge(cwd: &Path, branch: &str, message: &str) -> Result<MergeResul
     }
     let conflicts = unmerged_files(cwd).await?;
     if conflicts.is_empty() {
-        bail!("merge of {branch} failed: {}", if r.stderr.is_empty() { r.stdout } else { r.stderr });
+        bail!(
+            "merge of {branch} failed: {}",
+            if r.stderr.is_empty() {
+                r.stdout
+            } else {
+                r.stderr
+            }
+        );
     }
     Ok(MergeResult::Conflicts(conflicts))
 }
 
+/// Abort a merge in progress; a no-op when there is none.
 pub async fn abort_merge(cwd: &Path) {
     let _ = git(cwd, &["merge", "--abort"], true).await;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+/// One file's line counts in a diff.
 pub struct FileStat {
     pub path: String,
     pub added: u64,
@@ -248,6 +314,7 @@ pub struct FileStat {
     pub binary: bool,
 }
 
+/// A branch's changes against a base: summary, full patch and per-file counts.
 pub struct Diff {
     pub stat: String,
     pub patch: String,
@@ -273,27 +340,49 @@ pub fn parse_numstat_z(out: &str) -> Vec<FileStat> {
         .collect()
 }
 
+/// The changes `branch` made since `base` (three-dot diff).
 pub async fn diff(repo: &Path, base: &str, branch: &str) -> Result<Diff> {
     let range = format!("{base}...{branch}");
     let stat = out(repo, &["diff", "--stat", &range]).await?;
     let patch = git(repo, &["diff", &range], false).await?.stdout;
     // --no-renames: a rename shows up as a delete of the old path plus an add of the
     // new one, so every record has a single path and the totals stay simple.
-    let numstat = git(repo, &["diff", "--numstat", "-z", "--no-renames", &range], false).await?.stdout;
-    Ok(Diff { stat, patch, files: parse_numstat_z(&numstat) })
+    let numstat = git(
+        repo,
+        &["diff", "--numstat", "-z", "--no-renames", &range],
+        false,
+    )
+    .await?
+    .stdout;
+    Ok(Diff {
+        stat,
+        patch,
+        files: parse_numstat_z(&numstat),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
     fn parses_numstat_records() {
-        let out = "2\t1\ta.txt\0-\t-\timg.bin\00\t5\tdir/with space.txt\0";
-        let fs = |path: &str, added, removed, binary| FileStat { path: path.into(), added, removed, binary };
+        let out = "2\t1\ta.txt\0-\t-\timg.bin\0\u{30}\t5\tdir/with space.txt\0";
+        let fs = |path: &str, added, removed, binary| FileStat {
+            path: path.into(),
+            added,
+            removed,
+            binary,
+        };
         assert_eq!(
             parse_numstat_z(out),
-            vec![fs("a.txt", 2, 1, false), fs("img.bin", 0, 0, true), fs("dir/with space.txt", 0, 5, false)]
+            vec![
+                fs("a.txt", 2, 1, false),
+                fs("img.bin", 0, 0, true),
+                fs("dir/with space.txt", 0, 5, false)
+            ]
         );
         assert!(parse_numstat_z("").is_empty());
     }
@@ -304,8 +393,12 @@ mod tests {
         let _ = fs::remove_dir_all(&repo);
         fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q"], false).await.unwrap();
-        git(&repo, &["config", "user.name", "T"], false).await.unwrap();
-        git(&repo, &["config", "user.email", "t@localhost"], false).await.unwrap();
+        git(&repo, &["config", "user.name", "T"], false)
+            .await
+            .unwrap();
+        git(&repo, &["config", "user.email", "t@localhost"], false)
+            .await
+            .unwrap();
         fs::write(repo.join(".gitignore"), "ignored/\n").unwrap();
         fs::write(repo.join("a.txt"), "one\n").unwrap();
         git(&repo, &["add", "."], false).await.unwrap();
@@ -317,7 +410,10 @@ mod tests {
         fs::create_dir_all(repo.join("ignored")).unwrap();
         fs::write(repo.join("ignored/keep"), "x").unwrap();
         let patch = set_aside(&repo).await.unwrap().expect("a patch");
-        assert!(patch.contains("+ONE") && patch.contains("new.txt"), "{patch}");
+        assert!(
+            patch.contains("+ONE") && patch.contains("new.txt"),
+            "{patch}"
+        );
         assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\n");
         assert!(!repo.join("new.txt").exists());
         assert!(repo.join("ignored/keep").exists(), "ignored files stay");
@@ -335,14 +431,25 @@ mod tests {
         let _ = fs::remove_dir_all(&repo);
         fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q"], false).await.unwrap();
-        git(&repo, &["config", "user.name", "T"], false).await.unwrap();
-        git(&repo, &["config", "user.email", "t@localhost"], false).await.unwrap();
+        git(&repo, &["config", "user.name", "T"], false)
+            .await
+            .unwrap();
+        git(&repo, &["config", "user.email", "t@localhost"], false)
+            .await
+            .unwrap();
         fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         git(&repo, &["add", "."], false).await.unwrap();
         git(&repo, &["commit", "-qm", "base"], false).await.unwrap();
-        let base = git(&repo, &["rev-parse", "HEAD"], false).await.unwrap().stdout.trim().to_string();
+        let base = git(&repo, &["rev-parse", "HEAD"], false)
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
 
-        git(&repo, &["checkout", "-q", "-b", "feat"], false).await.unwrap();
+        git(&repo, &["checkout", "-q", "-b", "feat"], false)
+            .await
+            .unwrap();
         fs::write(repo.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
         fs::write(repo.join("new.txt"), "x\ny\nz\n").unwrap();
         fs::write(repo.join("pic.bin"), [0u8, 1, 2, 0, 255]).unwrap();
@@ -352,8 +459,20 @@ mod tests {
         let d = diff(&repo, &base, "feat").await;
         let _ = fs::remove_dir_all(&repo);
         let d = d.unwrap();
-        let fs = |path: &str, added, removed, binary| FileStat { path: path.into(), added, removed, binary };
-        assert_eq!(d.files, vec![fs("a.txt", 2, 1, false), fs("new.txt", 3, 0, false), fs("pic.bin", 0, 0, true)]);
+        let fs = |path: &str, added, removed, binary| FileStat {
+            path: path.into(),
+            added,
+            removed,
+            binary,
+        };
+        assert_eq!(
+            d.files,
+            vec![
+                fs("a.txt", 2, 1, false),
+                fs("new.txt", 3, 0, false),
+                fs("pic.bin", 0, 0, true)
+            ]
+        );
         assert!(!d.stat.is_empty());
         assert!(!d.patch.is_empty());
     }

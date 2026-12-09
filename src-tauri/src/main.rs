@@ -8,9 +8,9 @@ use crew::api::DesktopHooks;
 use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 #[cfg(target_os = "macos")]
 use tauri::window::{Effect, EffectState, EffectsBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 use tauri::{LogicalPosition, TitleBarStyle};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 /// Runs before the UI's own scripts: tells it it's inside the app and wires native features
@@ -57,10 +57,22 @@ fn linux_session_env() {
 fn adopt_login_shell_path() {
     let os = std::env::consts::OS;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| crew::platform::default_shell(os).into());
-    let out = std::process::Command::new(shell).args(["-ilc", "printf '__PATH__%s' \"$PATH\""]).output();
-    let path = out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).rsplit("__PATH__").next().map(|p| p.trim().to_string())).filter(|p| !p.is_empty());
+    let out = std::process::Command::new(shell)
+        .args(["-ilc", "printf '__PATH__%s' \"$PATH\""])
+        .output();
+    let path = out
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .rsplit("__PATH__")
+                .next()
+                .map(|p| p.trim().to_string())
+        })
+        .filter(|p| !p.is_empty());
     let path = path.unwrap_or_else(|| {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
         crew::platform::fallback_path(os, &home, &std::env::var("PATH").unwrap_or_default())
     });
     // SAFETY: called first thing in main, before any other thread exists.
@@ -75,9 +87,16 @@ const INSTALL_CLI: &str = "install-cli";
 #[cfg(target_os = "macos")]
 fn install_cli(app: &AppHandle) {
     let notify = |kind: MessageDialogKind, text: String| {
-        app.dialog().message(text).title("Command line tool").kind(kind).show(|_| {});
+        app.dialog()
+            .message(text)
+            .title("Command line tool")
+            .kind(kind)
+            .show(|_| {});
     };
-    let bundled = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("shipyard"))).filter(|p| p.is_file());
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("shipyard")))
+        .filter(|p| p.is_file());
     let Some(bin) = bundled else {
         notify(MessageDialogKind::Warning, "The shipyard command is only bundled in the installed app (not in a development build).".into());
         return;
@@ -101,7 +120,11 @@ fn install_cli(app: &AppHandle) {
 #[cfg(not(target_os = "macos"))]
 fn install_cli(app: &AppHandle) {
     let notify = |kind: MessageDialogKind, text: String| {
-        app.dialog().message(text).title("Command line tool").kind(kind).show(|_| {});
+        app.dialog()
+            .message(text)
+            .title("Command line tool")
+            .kind(kind)
+            .show(|_| {});
     };
     if std::env::var_os("APPIMAGE").is_some() {
         notify(
@@ -110,13 +133,19 @@ fn install_cli(app: &AppHandle) {
         );
         return;
     }
-    let bundled = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("shipyard"))).filter(|p| p.is_file());
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("shipyard")))
+        .filter(|p| p.is_file());
     let Some(bin) = bundled else {
         notify(MessageDialogKind::Warning, "The shipyard command is only bundled in the installed app (not in a development build).".into());
         return;
     };
     let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
-        notify(MessageDialogKind::Error, "Could not install: $HOME is not set".into());
+        notify(
+            MessageDialogKind::Error,
+            "Could not install: $HOME is not set".into(),
+        );
         return;
     };
     let link = crew::platform::user_cli_link(&home);
@@ -132,8 +161,12 @@ fn install_cli(app: &AppHandle) {
     })();
     match result {
         Ok(()) => {
-            let mut text = String::from("Installed. Open a new terminal and run:\n\n  shipyard init      (inside a project)\n  shipyard run \"…\"\n  shipyard --help");
-            let on_path = link.parent().is_some_and(|d| crew::platform::dir_on_path(d, &std::env::var_os("PATH").unwrap_or_default()));
+            let mut text = String::from(
+                "Installed. Open a new terminal and run:\n\n  shipyard init      (inside a project)\n  shipyard run \"…\"\n  shipyard --help",
+            );
+            let on_path = link.parent().is_some_and(|d| {
+                crew::platform::dir_on_path(d, &std::env::var_os("PATH").unwrap_or_default())
+            });
             if !on_path {
                 text.push_str("\n\n~/.local/bin is not on your PATH. Add it, e.g. in ~/.bashrc:\n  export PATH=\"$HOME/.local/bin:$PATH\"");
             }
@@ -149,7 +182,7 @@ fn main() {
     adopt_login_shell_path();
     let port = crew::server::default_port();
 
-    let app = tauri::Builder::default()
+    let built = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .on_menu_event(|app, event| {
             if event.id() == INSTALL_CLI {
@@ -165,7 +198,13 @@ fn main() {
             {
                 let menu = Menu::default(app.handle())?;
                 if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
-                    let install = MenuItem::with_id(app, INSTALL_CLI, "Install Command Line Tool…", true, None::<&str>)?;
+                    let install = MenuItem::with_id(
+                        app,
+                        INSTALL_CLI,
+                        "Install Command Line Tool…",
+                        true,
+                        None::<&str>,
+                    )?;
                     app_menu.insert(&install, 2)?;
                     app_menu.insert(&PredefinedMenuItem::separator(app)?, 3)?;
                 }
@@ -174,20 +213,32 @@ fn main() {
 
             // Packaged app: library/ and web/dist ship as bundle resources.
             if let Ok(res) = app.path().resource_dir()
-                && res.join("library").is_dir() {
-                    crew::paths::set_app_root(res);
-                }
+                && res.join("library").is_dir()
+            {
+                crew::paths::set_app_root(res);
+            }
             let handle = app.handle().clone();
             let hooks = Arc::new(DesktopHooks {
                 pick_folder: Box::new(move || {
-                    handle.dialog().file().set_title("Add project").blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
+                    handle
+                        .dialog()
+                        .file()
+                        .set_title("Add project")
+                        .blocking_pick_folder()
+                        .and_then(|p| p.into_path().ok())
+                        .map(|p| p.display().to_string())
                 }),
                 open_url: Box::new(|url| {
-                    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+                    let opener = if cfg!(target_os = "macos") {
+                        "open"
+                    } else {
+                        "xdg-open"
+                    };
                     let mut cmd = std::process::Command::new(opener);
                     cmd.arg(url);
                     if !cfg!(target_os = "macos") {
-                        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                        cmd.stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null());
                     }
                     let _ = cmd.spawn();
                 }),
@@ -197,7 +248,13 @@ fn main() {
                 match crew::server::start(port, Some(hooks)).await {
                     Ok(_) => Ok(()),
                     // `shipyard start` may already be serving the same data: just use it.
-                    Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse) && crew::server::is_running(port).await => Ok(()),
+                    Err(e)
+                        if e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse)
+                            && crew::server::is_running(port).await =>
+                    {
+                        Ok(())
+                    }
                     Err(e) => Err(e),
                 }
             })?;
@@ -215,7 +272,12 @@ fn main() {
                     .hidden_title(true)
                     .traffic_light_position(LogicalPosition::new(18.0, 16.0))
                     .transparent(true)
-                    .effects(EffectsBuilder::new().effect(Effect::UnderWindowBackground).state(EffectState::Active).build());
+                    .effects(
+                        EffectsBuilder::new()
+                            .effect(Effect::UnderWindowBackground)
+                            .state(EffectState::Active)
+                            .build(),
+                    );
             }
             window = window.initialization_script(INIT_SCRIPT);
             #[cfg(not(target_os = "macos"))]
@@ -228,8 +290,14 @@ fn main() {
             window.build()?;
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("failed to start Shipyard");
+        .build(tauri::generate_context!());
+    let app = match built {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("failed to start Shipyard: {e}");
+            std::process::exit(1);
+        }
+    };
 
     app.run(|_, event| {
         // Quitting stops the agents; their runs become "interrupted" and can be resumed.
