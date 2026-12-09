@@ -24,6 +24,18 @@ describe('Skills page', () => {
     stub([]);
     render(<SkillsEditor />);
     expect(await screen.findByText('No skills yet')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Create|Install from GitHub/ })).toHaveLength(4);
+  });
+
+  it('Create opens the write form and switches to AI generation', async () => {
+    stub([skill('a')]);
+    render(<SkillsEditor />);
+    fireEvent.click(await screen.findByRole('button', { name: /Create/ }));
+    expect(screen.getByRole('tab', { name: 'Write it' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByLabelText('Name')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Generate with AI' }));
+    expect(screen.getByLabelText('Describe what the skill should teach')).toBeTruthy();
+    expect(screen.queryByRole('menuitem')).toBeNull();
   });
 
   it('lists cards with usage and deletes through a Modal, not window.confirm', async () => {
@@ -54,8 +66,7 @@ describe('Skills page', () => {
       if (c.startsWith('POST /api/library/skills/install')) return new Response(JSON.stringify({ installed: ['a'], skipped: [] }));
     });
     render(<SkillsEditor />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Add skill' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: /Install from GitHub/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Install from GitHub/ }));
     const input = screen.getByLabelText('GitHub URL');
     fireEvent.change(input, { target: { value: 'bad' } });
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
