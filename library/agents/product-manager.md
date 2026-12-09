@@ -1,6 +1,7 @@
 ---
 name: product-manager
 description: Turns a request into a precise spec with numbered, testable acceptance criteria.
+group: Product & design
 model: sonnet
 tools: [Read, Glob, Grep, Write]
 ---

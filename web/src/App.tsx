@@ -16,7 +16,6 @@ import { firstLine } from './util.ts';
 import { Palette as CommandPalette } from './pages/Palette.tsx';
 import { upsert } from './util.ts';
 import { SettingsPage } from './pages/Settings.tsx';
-import { Welcome } from './pages/Welcome.tsx';
 import { applyAppearance, normalizeAppearance } from './appearance.ts';
 
 const LAST_PATH_KEY = 'shipyard.lastPath';
@@ -95,7 +94,7 @@ export function App() {
   useEffect(() => {
     if (landed.current || !settings.data || !projects.data || !runsQ.data) return;
     landed.current = true;
-    if (!settings.data.onboardingCompleted || location.pathname !== '/') return;
+    if (location.pathname !== '/') return;
     let last: string | null = null;
     try { last = localStorage.getItem(LAST_PATH_KEY); } catch { /* storage unavailable */ }
     const to = landingTarget(settings.data.landingPage, projects.data, runsQ.data, last);
@@ -114,7 +113,7 @@ export function App() {
     setSettings: (s: Settings) => settings.setData(s),
   }), [projects.data, runsQ.data, projects.reload, settings.data]);
 
-  // Before any early return so the loading and Welcome screens get the saved look too.
+  // Before any early return so the loading screen gets the saved look too.
   useEffect(() => { if (settings.data) applyAppearance(normalizeAppearance(settings.data)); }, [settings.data]);
 
   // A failed settings load must never lock existing users out: show the app and say so.
@@ -123,9 +122,6 @@ export function App() {
   }, [settings.error]);
 
   if (!settings.data && !settings.error) return <><div className="window" /><ToastHost /></>;
-  if (settings.data && !settings.data.onboardingCompleted) {
-    return <><Welcome initial={settings.data.libraryMode} onDone={(s) => settings.setData(s)} /><ToastHost /></>;
-  }
 
   const [, section, id, tab, sub] = path.split('?')[0].split('/');
   let page: ReactNode;

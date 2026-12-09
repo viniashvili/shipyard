@@ -4,15 +4,9 @@ import { fetchCatalog, setEnabled, type CatalogItem } from '../api.ts';
 import { Badge, Tabs, Modal } from '../components.tsx';
 import { AgentIcon } from '../icons.tsx';
 import { modelLabel } from '../models.ts';
+import { byGroup } from '../groups.ts';
 
 type Source = 'all' | 'builtin' | 'global';
-
-/** Ready-made teams of built-in agents: one click selects them. */
-export const TEAMS: { name: string; agents: string[] }[] = [
-  { name: 'Small fixes', agents: ['engineer', 'reviewer'] },
-  { name: 'Web app', agents: ['product-manager', 'designer', 'frontend-engineer', 'backend-engineer', 'reviewer', 'tester'] },
-  { name: 'Backend API', agents: ['product-manager', 'architect', 'backend-engineer', 'reviewer', 'tester'] },
-];
 
 /** "Add from library" dialog: search, multi-select and one-click add of built-in/global agents. */
 export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback }: {
@@ -48,10 +42,8 @@ export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback
   const hasGlobal = !!items?.some((i) => i.source === 'global');
   const everythingAdded = !!items?.length && items.every((i) => i.added);
 
-  // Teams whose agents the library has; picking one selects those not added yet.
-  const teams = TEAMS.map((t) => ({ ...t, agents: t.agents.filter((a) => items?.some((i) => i.name === a)) })).filter((t) => t.agents.length > 1);
-  const pickTeam = (agents: string[]) =>
-    setSelected((s) => [...new Set([...s, ...agents.filter((a) => items?.some((i) => i.name === a && !i.added))])]);
+  // Selects every agent of a group that the project doesn't have yet.
+  const pickGroup = (list: CatalogItem[]) => setSelected((s) => [...new Set([...s, ...list.filter((i) => !i.added).map((i) => i.name)])]);
   const toggle = (name: string) => setSelected((s) => (s.includes(name) ? s.filter((n) => n !== name) : [...s, name]));
   const toggleAll = () => setSelected((s) => (allSelected ? s.filter((n) => !selectable.some((i) => i.name === n)) : [...new Set([...s, ...selectable.map((i) => i.name)])]));
 
@@ -102,14 +94,6 @@ export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback
             if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); }
           }}
         />
-        {teams.length > 0 && (
-          <div className="row wrap" role="group" aria-label="Teams">
-            <span className="hint">Teams:</span>
-            {teams.map((t) => (
-              <button key={t.name} type="button" className="chip" title={t.agents.join(', ')} disabled={busy} onClick={() => pickTeam(t.agents)}>{t.name}</button>
-            ))}
-          </div>
-        )}
         {hasGlobal && <div><Tabs<Source> value={source} onChange={setSource} tabs={[['all', 'All'], ['builtin', 'Built-in'], ['global', 'Global']]} /></div>}
         {!items && !loadError && <p className="muted">Loading library…</p>}
         {loadError && (
@@ -134,8 +118,17 @@ export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback
                 <button className="btn ghost small" onClick={() => { setQuery(''); setSource('all'); search.current?.focus(); }}>Clear search</button>
               </div>
             ) : (
-              <ul className="pick-grid" id={listId}>
-                {visible.map((i) => {
+              <div className="stack" id={listId}>
+              {byGroup(visible).map(([group, list]) => (
+              <section key={group} className="def-group" aria-label={group}>
+                <h2 className="def-group-title">
+                  {group} <span className="def-group-count">{list.length}</span><span className="spacer" />
+                  {list.some((i) => !i.added && !selected.includes(i.name)) && (
+                    <button type="button" className="btn small ghost" disabled={busy} onClick={() => pickGroup(list)}>Select group</button>
+                  )}
+                </h2>
+              <ul className="pick-grid">
+                {list.map((i) => {
                   const on = selected.includes(i.name);
                   return (
                     <li key={i.name}>
@@ -157,6 +150,9 @@ export function LibraryPickerDialog({ projectId, onClose, onAdded, focusFallback
                   );
                 })}
               </ul>
+              </section>
+              ))}
+              </div>
             )}
           </>
         )}

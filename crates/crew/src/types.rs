@@ -34,6 +34,9 @@ pub struct AgentDef {
     /// Skills the agent uses, offered for install when the agent is in a project.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<AgentSkill>,
+    /// The group it belongs to, e.g. "Engineering"; None = ungrouped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub prompt: String,
     pub source: Layer,
     pub path: String,

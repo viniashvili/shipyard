@@ -1,6 +1,7 @@
 ---
 name: designer
 description: Designs UX flows, screens, components and states for user-facing work.
+group: Product & design
 model: sonnet
 tools: [Read, Glob, Grep, Write, Skill]
 skills:

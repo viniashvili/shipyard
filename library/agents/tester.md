@@ -1,6 +1,7 @@
 ---
 name: tester
 description: Checks the work against the acceptance criteria with real evidence and reports pass, fail or needs-review for each.
+group: Quality
 model: sonnet
 tools: [Read, Glob, Grep, Write, Edit, Bash, Skill]
 ---

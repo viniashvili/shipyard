@@ -370,7 +370,7 @@ mod tests {
     fn context_model_follows_the_chat_model_resolution() {
         let (dir, p) = tmp_project();
         let model = |project: Option<&Project>, o: Option<&str>| context_for(project, o.map(String::from)).model;
-        let mut st = crate::settings::Settings::new(crate::settings::LibraryMode::Full, true);
+        let mut st = crate::settings::Settings::default();
         crate::settings::with_settings(st.clone(), || assert_eq!(model(None, None), "sonnet"));
         st.default_model = Some("opus".into());
         crate::settings::with_settings(st.clone(), || assert_eq!(model(None, None), "opus"));
@@ -516,6 +516,7 @@ mod tests {
             effort: None,
             tools: vec!["Read".into(), "Grep".into()],
             skills: vec![],
+            group: None,
             prompt: "You are a reviewer.\nBe thorough.".into(),
             source: crate::types::Layer::Global,
             path: String::new(),

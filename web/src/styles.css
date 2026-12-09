@@ -432,6 +432,11 @@ details[open] > summary { margin-bottom: 8px; }
 .ac-box { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; }
 .simple-details { align-self: flex-start; }
 .split.lib > .card { background: color-mix(in srgb, var(--card) 55%, transparent); border-color: var(--line); backdrop-filter: blur(12px); }
+.def-group { display: flex; flex-direction: column; gap: 10px; }
+.def-group + .def-group { margin-top: 10px; }
+.def-group-title { display: flex; align-items: center; gap: 8px; font-family: var(--display); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); }
+.def-group-count { font-weight: 500; color: var(--text-3); opacity: 0.8; }
+.def-group-title .btn { text-transform: none; letter-spacing: normal; }
 .def-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 .def-card {
   display: flex; flex-direction: column; gap: 6px; padding: 14px; min-height: 150px; text-align: left; cursor: pointer;
@@ -789,20 +794,6 @@ html.linux-app .topbar-logo { display: flex; align-items: center; flex: none; ma
 .diff-collapse { display: block; width: 100%; text-align: left; font: inherit; font-size: 11.5px; color: var(--text-3); background: none; border: 0; padding: 2px 12px; cursor: pointer; }
 .diff-collapse:hover { color: var(--text); background: var(--tint-hover); }
 @media (max-width: 700px) { .diff-cols { grid-template-columns: 1fr; } }
-
-/* ---------------------------------------------------------------- welcome (first launch) */
-.window.welcome { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 24px; overflow-y: auto; }
-.welcome .card { width: 100%; max-width: 640px; }
-.welcome h1 { margin: 0; font-size: 22px; }
-.welcome h2 { margin: 0; font-size: 13.5px; font-weight: 600; }
-.welcome-intro { margin: 0; color: var(--text-2); }
-.welcome fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.welcome legend { padding: 0; margin-bottom: 8px; }
-.choice { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--radius); cursor: pointer; }
-.choice.on { background: var(--accent-soft); border-color: var(--accent); }
-.choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.choice input { margin-top: 3px; }
-.choice-body { gap: 4px; }
 
 /* ---------------------------------------------------------------- appearance (set on <html> by appearance.ts) */
 html[data-density='compact'] { --pad-y: 4px; --pad-x: 8px; --gap: 12px; --pad-page: 17px; --pad-row: 8px; --pad-btn-y: 4px; --pad-card: 12px; }

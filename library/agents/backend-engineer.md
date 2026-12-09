@@ -1,6 +1,7 @@
 ---
 name: backend-engineer
 description: Implements server-side work — APIs, data, business logic — with tests.
+group: Engineering
 model: sonnet
 tools: [Read, Glob, Grep, Write, Edit, Bash]
 ---

@@ -1,6 +1,7 @@
 ---
 name: frontend-engineer
 description: Implements UI work — components, pages, state, styling — with tests.
+group: Engineering
 model: sonnet
 tools: [Read, Glob, Grep, Write, Edit, Bash, Skill]
 ---

@@ -9,6 +9,8 @@ export interface AgentDef {
   tools: string[];
   /** Skills it uses; `source` is where to install one from (owner/repo, git URL or folder). */
   skills?: { name: string; source?: string }[];
+  /** The group it belongs to, e.g. "Engineering"; absent = ungrouped. */
+  group?: string;
   prompt: string;
   source: Layer;
   path: string;
@@ -25,17 +27,15 @@ export interface CatalogItem {
   model?: string | null;
   effort?: string | null;
   source: 'builtin' | 'global';
+  group?: string | null;
   added: boolean;
 }
 
-export type LibraryMode = 'starter' | 'full' | 'empty';
 export type Theme = 'light' | 'dark' | 'system';
 export type Accent = 'silver' | 'blue' | 'violet' | 'green' | 'orange' | 'rose';
 export type Density = 'comfortable' | 'compact';
 export type FontSize = 'small' | 'medium' | 'large';
 export interface Settings {
-  libraryMode: LibraryMode;
-  onboardingCompleted: boolean;
   models: Record<string, string>;
   theme: Theme;
   accent: Accent;
@@ -52,7 +52,6 @@ export interface Settings {
   chatModel?: string | null;
 }
 export type LandingPage = 'runs' | 'chat' | 'last';
-export type ModePreview = Record<LibraryMode, { agents: string[] }>;
 export type AuthMethod = 'cli_login' | 'none';
 export interface Connections {
   claude: { installed: boolean; version: string | null; authenticated: boolean; authMethod: AuthMethod; warning?: string };

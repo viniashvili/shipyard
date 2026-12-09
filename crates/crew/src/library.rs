@@ -1,6 +1,5 @@
 //! Agent definitions, resolved in layers: built-in < global < project.
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +13,6 @@ use crate::frontmatter;
 use crate::paths::{builtin_library, ensure_dir, global_library, project_orch_dir, slugify};
 use crate::models::{is_effort_level, validate_effort};
 use crate::projects;
-use crate::settings::{self, LibraryMode};
 use crate::types::{AgentDef, AgentSkill, Layer, Project, ProjectConfig};
 
 /// Tools of an agent file without a `tools` list. `Skill` = the project's installed Claude Code skills.
@@ -96,6 +94,7 @@ fn agent_from_markdown(src: &str, file: &Path, source: Layer) -> AgentDef {
         effort: as_string(get("effort")).filter(|e| is_effort_level(e)),
         tools,
         skills,
+        group: as_string(get("group")).map(|g| g.trim().to_string()).filter(|g| !g.is_empty()),
         prompt: body.trim().to_string(),
         source,
         path: file.display().to_string(),
@@ -157,27 +156,20 @@ pub fn migrate_project(project: &Project) -> Result<bool> {
     Ok(true)
 }
 
-/// Built-in agents shown in the starter mode.
-pub const STARTER_AGENTS: [&str; 6] = ["product-manager", "architect", "designer", "engineer", "reviewer", "tester"];
+/// The built-in groups, in the order they are shown. Agents of other groups follow, then ungrouped ones.
+pub const GROUPS: [&str; 6] = ["Engineering", "Product & design", "Quality", "Leadership", "C-level", "Marketing & growth"];
 
-/// Built-in agent names visible in `mode`, computed from the bundled files.
-pub fn visible_builtins(mode: LibraryMode) -> HashSet<String> {
-    let all = list_files(&builtin_library().join("agents"), &[".md"]).iter().filter_map(|f| parse_agent(f, Layer::Builtin).ok().map(|a| a.name)).collect::<Vec<_>>();
-    match mode {
-        LibraryMode::Full => all.into_iter().collect(),
-        LibraryMode::Empty => HashSet::new(),
-        LibraryMode::Starter => all.into_iter().filter(|n| STARTER_AGENTS.contains(&n.as_str())).collect(),
-    }
+/// Groups whose agents a new project starts with.
+pub const DEFAULT_GROUPS: [&str; 3] = ["Engineering", "Product & design", "Quality"];
+
+/// Library agents of the default groups: what a new project starts with.
+pub fn default_agents() -> Vec<String> {
+    load_agents(None).into_values().filter(|a| a.group.as_deref().is_some_and(|g| DEFAULT_GROUPS.contains(&g))).map(|a| a.name).collect()
 }
 
+/// Every agent of the layers, later layers overriding earlier ones by name. A `hidden: true` file hides the
+/// agent of that name in lower layers.
 pub fn load_agents(project_path: Option<&str>) -> IndexMap<String, AgentDef> {
-    load_agents_in(project_path, settings::library_mode())
-}
-
-/// Hidden built-ins are skipped while reading the built-in layer; global and project definitions are
-/// never filtered. Nothing on disk changes.
-pub fn load_agents_in(project_path: Option<&str>, mode: LibraryMode) -> IndexMap<String, AgentDef> {
-    let visible = (mode != LibraryMode::Full).then(|| visible_builtins(mode));
     let mut out: IndexMap<String, AgentDef> = IndexMap::new();
     for (layer, dir) in layer_dirs(project_path) {
         for file in list_files(&dir.join("agents"), &[".md"]) {
@@ -187,9 +179,6 @@ pub fn load_agents_in(project_path: Option<&str>, mode: LibraryMode) -> IndexMap
                     out.shift_remove(&a.name);
                 }
                 Ok(mut a) => {
-                    if layer == Layer::Builtin && visible.as_ref().is_some_and(|v| !v.contains(&a.name)) {
-                        continue;
-                    }
                     if let Some(prev) = out.get(&a.name) {
                         a.overrides = prev.overrides.clone();
                         a.overrides.push(prev.source);
@@ -226,14 +215,18 @@ pub struct AgentInput {
     pub tools: Vec<String>,
     #[serde(default)]
     pub skills: Vec<AgentSkill>,
+    #[serde(default)]
+    pub group: Option<String>,
     pub prompt: String,
 }
 
-pub fn agent_to_markdown(name: &str, description: &str, model: Option<&str>, effort: Option<&str>, tools: Value, skills: &[AgentSkill], prompt: &str) -> String {
+#[allow(clippy::too_many_arguments)]
+pub fn agent_to_markdown(name: &str, description: &str, group: Option<&str>, model: Option<&str>, effort: Option<&str>, tools: Value, skills: &[AgentSkill], prompt: &str) -> String {
     frontmatter::stringify(
         vec![
             ("name", Value::String(name.into())),
             ("description", Value::String(description.into())),
+            ("group", group.map(|g| Value::String(g.into())).unwrap_or(Value::Null)),
             ("model", model.map(|m| Value::String(m.into())).unwrap_or(Value::Null)),
             ("effort", effort.map(|e| Value::String(e.into())).unwrap_or(Value::Null)),
             ("tools", tools),
@@ -259,7 +252,7 @@ pub fn save_agent(layer: Layer, input: &AgentInput, project_path: Option<&str>) 
     let name = slugify(&input.name);
     let file = target_dir(layer, "agents", project_path)?.join(format!("{name}.md"));
     let tools = Value::Sequence(input.tools.iter().map(|t| Value::String(t.clone())).collect());
-    fs::write(&file, agent_to_markdown(&name, &input.description, input.model.as_deref(), effort.as_deref(), tools, &input.skills, &input.prompt))?;
+    fs::write(&file, agent_to_markdown(&name, &input.description, input.group.as_deref(), input.model.as_deref(), effort.as_deref(), tools, &input.skills, &input.prompt))?;
     Ok(file)
 }
 
@@ -292,17 +285,6 @@ pub fn resolve_model(
         .or(fallback)
         .unwrap_or("sonnet")
         .to_string()
-}
-
-/// What each library mode enables, for the Settings page: {empty|starter|full: {agents}}, names sorted.
-pub fn mode_preview() -> serde_json::Value {
-    let mut out = serde_json::Map::new();
-    for mode in [LibraryMode::Empty, LibraryMode::Starter, LibraryMode::Full] {
-        let mut agents: Vec<String> = visible_builtins(mode).into_iter().collect();
-        agents.sort();
-        out.insert(mode.as_str().to_string(), serde_json::json!({"agents": agents}));
-    }
-    serde_json::Value::Object(out)
 }
 
 /// (library names, project-layer names) of the agents.
@@ -355,6 +337,7 @@ pub struct CatalogItem {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub source: Layer,
+    pub group: Option<String>,
     pub added: bool,
 }
 
@@ -366,7 +349,7 @@ pub fn catalog(project: &Project) -> Vec<CatalogItem> {
     let added = |name: &str| enabled.iter().any(|n| n == name) || project_layer.iter().any(|n| n == name);
     load_agents(None)
         .into_values()
-        .map(|a| CatalogItem { added: added(&a.name), name: a.name, description: a.description, model: a.model, effort: a.effort, source: a.source })
+        .map(|a| CatalogItem { added: added(&a.name), name: a.name, description: a.description, model: a.model, effort: a.effort, source: a.source, group: a.group })
         .collect()
 }
 
@@ -376,7 +359,7 @@ mod tests {
 
     fn md(effort: Option<&str>) -> String {
         let tools = Value::Sequence(vec![Value::String("Read".into()), Value::String("Edit".into())]);
-        agent_to_markdown("dev", "Does things", Some("claude-opus-4-1"), effort, tools, &[], "Be careful.\n\nSecond.")
+        agent_to_markdown("dev", "Does things", None, Some("claude-opus-4-1"), effort, tools, &[], "Be careful.\n\nSecond.")
     }
 
     #[test]
@@ -396,11 +379,11 @@ mod tests {
     fn skills_round_trip_as_a_list_or_with_sources() {
         let tools = Value::Sequence(vec![]);
         let plain = [AgentSkill { name: "polish".into(), source: None }];
-        let out = agent_to_markdown("d", "", None, None, tools.clone(), &plain, "p");
+        let out = agent_to_markdown("d", "", None, None, None, tools.clone(), &plain, "p");
         assert!(out.contains("skills:\n- polish\n"), "{out}");
         assert_eq!(agent_from_markdown(&out, Path::new("d.md"), Layer::Global).skills, plain);
         let sourced = [AgentSkill { name: "impeccable".into(), source: Some("pbakaus/impeccable".into()) }, AgentSkill { name: "polish".into(), source: None }];
-        let out = agent_to_markdown("d", "", None, None, tools, &sourced, "p");
+        let out = agent_to_markdown("d", "", None, None, None, tools, &sourced, "p");
         assert!(out.contains("skills:\n  impeccable: pbakaus/impeccable\n  polish: null\n"), "{out}");
         assert_eq!(agent_from_markdown(&out, Path::new("d.md"), Layer::Global).skills, sourced);
         assert!(agent_from_markdown("---\nname: d\n---\np", Path::new("d.md"), Layer::Global).skills.is_empty());
@@ -408,7 +391,7 @@ mod tests {
 
     #[test]
     fn builtin_designer_uses_impeccable() {
-        let d = load_agents_in(None, LibraryMode::Full).swap_remove("designer").unwrap();
+        let d = load_agents(None).swap_remove("designer").unwrap();
         assert_eq!(d.skills, [AgentSkill { name: "impeccable".into(), source: Some("pbakaus/impeccable".into()) }]);
     }
 
@@ -433,7 +416,7 @@ mod tests {
         assert_eq!(a.tools, vec!["Read"]);
         assert_eq!(a.prompt, "Be careful.");
         let tools = Value::Sequence(vec![Value::String("Read".into())]);
-        let out = agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.skills, &a.prompt);
+        let out = agent_to_markdown(&a.name, &a.description, a.group.as_deref(), a.model.as_deref(), a.effort.as_deref(), tools, &a.skills, &a.prompt);
         assert!(!out.contains("maxBudgetUsd"));
         assert!(!md(Some("high")).contains("maxBudgetUsd"));
     }
@@ -457,6 +440,7 @@ mod tests {
             effort: Some("turbo".into()),
             tools: vec![],
             skills: vec![],
+            group: None,
             prompt: "p".into(),
         };
         let err = save_agent(Layer::Project, &input, Some(dir.to_str().unwrap())).unwrap_err().to_string();
@@ -484,7 +468,7 @@ mod tests {
     }
 
     fn fake(name: &str, source: Layer) -> AgentDef {
-        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], skills: vec![], prompt: "p".into(), source, path: String::new(), overrides: vec![] }
+        AgentDef { name: name.into(), description: String::new(), model: None, effort: None, tools: vec![], skills: vec![], group: None, prompt: "p".into(), source, path: String::new(), overrides: vec![] }
     }
 
     fn project_at(dir: &Path) -> Project {
@@ -552,28 +536,13 @@ mod tests {
     }
 
     #[test]
-    fn mode_preview_lists_what_each_mode_enables() {
-        let v = mode_preview();
-        assert_eq!(v["empty"], serde_json::json!({"agents": []}));
-        let mut starter = STARTER_AGENTS.to_vec();
-        starter.sort();
-        assert_eq!(v["starter"]["agents"], serde_json::json!(starter));
-        for mode in ["empty", "starter", "full"] {
-            for n in v[mode]["agents"].as_array().unwrap() {
-                assert!(!["lead", "harbormaster", "orchestrator"].contains(&n.as_str().unwrap()), "{mode} {n}");
-            }
-        }
-        assert_eq!(v["full"]["agents"].as_array().unwrap().len(), list_files(&builtin_library().join("agents"), &[".md"]).len());
-    }
-
-    #[test]
     fn a_hidden_file_deletes_the_agent_including_a_builtin() {
         let (dir, _) = project_with_config("hidden", "enabledAgents: [architect]\n");
         let path = dir.display().to_string();
-        assert!(load_agents_in(Some(&path), LibraryMode::Full).contains_key("architect"));
+        assert!(load_agents(Some(&path)).contains_key("architect"));
         fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
         fs::write(dir.join(".orchestrator/agents/architect.md"), "---\nname: architect\nhidden: true\n---\n").unwrap();
-        assert!(!load_agents_in(Some(&path), LibraryMode::Full).contains_key("architect"));
+        assert!(!load_agents(Some(&path)).contains_key("architect"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -709,102 +678,48 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn dir_hash(dir: &Path) -> String {
-        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
-            let Ok(rd) = fs::read_dir(d) else { return };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() { walk(&p, out) } else { out.push(p) }
-            }
+    #[test]
+    fn every_builtin_agent_is_in_a_known_group_and_the_defaults_cover_the_core() {
+        let all: IndexMap<String, AgentDef> = load_agents(None).into_iter().filter(|(_, a)| a.source == Layer::Builtin).collect();
+        for a in all.values() {
+            let g = a.group.as_deref().unwrap_or_default();
+            assert!(GROUPS.contains(&g), "{} has group {g:?}", a.name);
         }
-        let mut files = vec![];
-        walk(dir, &mut files);
-        files.sort();
-        let mut h = sha1_smol::Sha1::new();
-        for f in files {
-            h.update(f.display().to_string().as_bytes());
-            h.update(&fs::read(&f).unwrap());
+        for g in GROUPS {
+            assert!(all.values().filter(|a| a.group.as_deref() == Some(g)).count() >= 2, "{g} has fewer than 2 agents");
         }
-        h.digest().to_string()
-    }
-
-    fn builtin_names<T>(m: &IndexMap<String, T>, src: impl Fn(&T) -> Layer) -> HashSet<String> {
-        m.iter().filter(|(_, v)| src(v) == Layer::Builtin).map(|(k, _)| k.clone()).collect()
-    }
-
-    fn set(items: &[&str]) -> HashSet<String> {
-        items.iter().map(|s| s.to_string()).collect()
+        let defaults = default_agents();
+        for n in ["engineer", "product-manager", "designer", "reviewer", "tester"] {
+            assert!(defaults.contains(&n.to_string()), "{n}");
+        }
+        assert!(!defaults.contains(&"cto".to_string()) && !defaults.contains(&"copywriter".to_string()));
     }
 
     #[test]
-    fn modes_filter_builtins() {
-        let full = load_agents_in(None, LibraryMode::Full);
-        assert_eq!(builtin_names(&full, |a| a.source).len(), list_files(&builtin_library().join("agents"), &[".md"]).len());
-        let starter = load_agents_in(None, LibraryMode::Starter);
-        assert_eq!(builtin_names(&starter, |a| a.source), set(&STARTER_AGENTS));
-        assert!(builtin_names(&load_agents_in(None, LibraryMode::Empty), |a| a.source).is_empty());
-    }
-
-    #[test]
-    fn user_layers_are_present_in_every_mode() {
-        let (dir, p) = project_with_config("usermodes", "enabledAgents: []\n");
-        fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
-        fs::write(dir.join(".orchestrator/agents/zed.md"), "---\nname: zed\n---\nhi").unwrap();
-        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
-            assert!(load_agents_in(Some(&p.path), mode).contains_key("zed"), "{mode:?}");
-        }
-        // switching is immediate
-        assert!(settings::with_mode(LibraryMode::Empty, || !load_agents(None).contains_key("engineer")));
-        assert!(load_agents(None).contains_key("engineer"));
-        let _ = fs::remove_dir_all(&dir);
+    fn group_round_trips_through_the_file() {
+        let out = agent_to_markdown("d", "", Some("C-level"), None, None, Value::Sequence(vec![]), &[], "p");
+        assert!(out.contains("\ngroup: C-level\n"), "{out}");
+        assert_eq!(agent_from_markdown(&out, Path::new("d.md"), Layer::Global).group.as_deref(), Some("C-level"));
+        assert_eq!(agent_from_markdown("---\nname: d\n---\np", Path::new("d.md"), Layer::Global).group, None);
     }
 
     #[test]
     fn system_agents_never_listed_and_user_files_are_ordinary_agents() {
         let (dir, p) = project_with_config("sysnames", "enabledAgents: []\n");
-        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
-            for loaded in [load_agents_in(Some(&p.path), mode), load_agents_in(None, mode)] {
-                for n in ["lead", "harbormaster", "pilot"] {
-                    assert!(!loaded.contains_key(n), "{mode:?} {n}");
-                }
+        for loaded in [load_agents(Some(&p.path)), load_agents(None)] {
+            for n in ["lead", "harbormaster", "orchestrator"] {
+                assert!(!loaded.contains_key(n), "{n}");
             }
         }
-        assert!(builtin_names(&load_agents_in(None, LibraryMode::Empty), |a| a.source).is_empty());
         fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
-        for n in ["lead", "harbormaster", "pilot"] {
+        for n in ["lead", "harbormaster", "orchestrator"] {
             fs::write(dir.join(format!(".orchestrator/agents/{n}.md")), format!("---\nname: {n}\n---\nmine")).unwrap();
         }
-        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty] {
-            let loaded = load_agents_in(Some(&p.path), mode);
-            for n in ["lead", "harbormaster", "pilot"] {
-                assert_eq!((loaded[n].source, loaded[n].prompt.as_str()), (Layer::Project, "mine"), "{mode:?} {n}");
-            }
+        let loaded = load_agents(Some(&p.path));
+        for n in ["lead", "harbormaster", "orchestrator"] {
+            assert_eq!((loaded[n].source, loaded[n].prompt.as_str()), (Layer::Project, "mine"), "{n}");
         }
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn mode_changes_never_touch_files() {
-        let (dir, p) = project_with_config("hash", "enabledAgents: [lead]\n");
-        let (lib_before, proj_before) = (dir_hash(&builtin_library()), dir_hash(&dir.join(".orchestrator")));
-        let home = std::env::temp_dir().join(format!("shipyard-settings-hash-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        fs::create_dir_all(&home).unwrap();
-        for mode in [LibraryMode::Full, LibraryMode::Starter, LibraryMode::Empty, LibraryMode::Starter] {
-            settings::update_in(&home, &serde_json::json!({"libraryMode": mode.as_str()})).unwrap();
-            settings::reset_in(&home).unwrap();
-            let _ = load_agents_in(Some(&p.path), mode);
-        }
-        let migrated = std::env::temp_dir().join(format!("shipyard-settings-hash2-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&migrated);
-        fs::create_dir_all(&migrated).unwrap();
-        fs::write(migrated.join("projects.json"), "[]").unwrap();
-        settings::resolve_in(&migrated);
-        assert_eq!(dir_hash(&builtin_library()), lib_before);
-        assert_eq!(dir_hash(&dir.join(".orchestrator")), proj_before);
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&migrated);
     }
 
 }

@@ -7,14 +7,9 @@ import { ToastHost } from '../components.tsx';
 import type { Settings } from '../types.ts';
 
 const base: Settings = {
-  libraryMode: 'starter', onboardingCompleted: true, models: {},
+  models: {},
   theme: 'dark', accent: 'blue', density: 'comfortable', fontSize: 'medium', reducedMotion: false,
   defaultModel: null, maxParallelRuns: 6, confirmDestructive: true, landingPage: 'runs',
-};
-const modes = {
-  empty: { agents: [] },
-  starter: { agents: ['engineer', 'reviewer'] },
-  full: { agents: ['engineer', 'reviewer', 'architect', 'designer'] },
 };
 const library = {
   agents: ['engineer', 'reviewer'].map((name) => ({ name, description: '', tools: [], prompt: '', source: 'builtin', path: '', overrides: [] })),
@@ -31,7 +26,6 @@ let calls: { key: string; body: any }[];
 beforeEach(() => {
   calls = [];
   routes = {
-    'GET /api/settings/modes': () => ({ json: modes }),
     'GET /api/library': () => ({ json: library }),
     'GET /api/connections': () => ({ json: connections }),
     'PUT /api/settings': (b) => ({ json: { ...base, ...b } }),
@@ -58,13 +52,10 @@ const puts = () => calls.filter((c) => c.key === 'PUT /api/settings');
 const html = document.documentElement;
 
 describe('SettingsPage', () => {
-  it('renders the workspace group with mode counts, and the group nav', async () => {
+  it('renders the workspace group and the group nav', async () => {
     mount();
-    for (const n of ['Built-in agents', 'Runs', 'Models']) expect(screen.getByRole('heading', { name: n })).toBeInTheDocument();
-    expect(await screen.findByText('0 agents')).toBeInTheDocument();
-    expect(screen.getByText('2 agents')).toBeInTheDocument();
-    expect(screen.getByText('4 agents')).toBeInTheDocument();
-    expect(screen.getByText('Active')).toBeInTheDocument();
+    for (const n of ['Runs', 'Models']) expect(screen.getByRole('heading', { name: n })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Built-in agents' })).toBeNull();
     const nav = screen.getByRole('navigation', { name: 'Settings groups' });
     expect(Array.from(nav.querySelectorAll('a')).map((a) => a.textContent)).toEqual(['General', 'Workspace', 'Connections']);
     expect(nav.querySelector('[aria-current="page"]')?.textContent).toBe('Workspace');
@@ -266,10 +257,4 @@ describe('SettingsPage', () => {
     expect(screen.queryByText(/saved but unused/)).toBeNull();
   });
 
-  it('empty mode card shows nothing built in', async () => {
-    mount({ ...base, libraryMode: 'empty' });
-    expect(await screen.findByText('0 agents')).toBeInTheDocument();
-    expect(screen.getByText('Nothing built in.')).toBeInTheDocument();
-    expect(screen.queryByText(/lead/i)).toBeNull();
-  });
 });

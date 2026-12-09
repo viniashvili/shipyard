@@ -2,9 +2,9 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { Check, Loader2, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Zap } from 'lucide-react';
 import {
   fetchConnections, fetchSettings, saveSettings, testClaude, useFetch,
-  type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings,
+  type AuthMethod, type ClaudeTest, type Connections, type Library, type LandingPage, type Settings,
 } from '../api.ts';
-import { Chev, Link, RadioSeg, Swatches, toast } from '../components.tsx';
+import { Link, RadioSeg, Swatches, toast } from '../components.tsx';
 import { CHAT_MODELS, MODELS, modelLabel, settingsChatModel } from '../models.ts';
 import { applyAppearance, normalizeAppearance, ACCENTS } from '../appearance.ts';
 import { useUi } from '../ui.tsx';
@@ -171,20 +171,10 @@ export function SettingsPage({ group: param }: { group?: string }) {
 
 // ---------------------------------------------------------------- workspace
 
-const MODES: { value: LibraryMode; title: string; text: string }[] = [
-  { value: 'empty', title: 'None', text: 'No built-in agents. Only your own.' },
-  { value: 'starter', title: 'Minimal', text: 'A small team: product manager, architect, designer, engineer, reviewer and tester.' },
-  { value: 'full', title: 'Full build', text: 'Every built-in agent.' },
-];
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const modeTitle = (m: LibraryMode) => MODES.find((x) => x.value === m)?.title ?? m;
-
 function WorkspaceGroup({ settings }: { settings: Settings }) {
-  const modes = useFetch<ModePreview>('/settings/modes');
-  const lib = useFetch<Library>('/library', [settings.libraryMode]);
+  const lib = useFetch<Library>('/library');
   return (
     <>
-      <LibrarySection settings={settings} modes={modes} />
       <RunsSection settings={settings} />
       <ModelsSection settings={settings} lib={lib} />
     </>
@@ -192,55 +182,6 @@ function WorkspaceGroup({ settings }: { settings: Settings }) {
 }
 
 type LibraryQuery = ReturnType<typeof useFetch<Library>>;
-
-function LibrarySection({ settings, modes }: { settings: Settings; modes: ReturnType<typeof useFetch<ModePreview>> }) {
-  const id = useId();
-  const sv = useSectionSave();
-  const [pendingMode, setPendingMode] = useState<LibraryMode>();
-  const mode = pendingMode ?? settings.libraryMode;
-
-  const chooseMode = async (m: LibraryMode) => {
-    if (m === mode) return;
-    setPendingMode(m);
-    await sv.save({ libraryMode: m }, { revert: () => setPendingMode(undefined) });
-    setPendingMode(undefined);
-  };
-
-  return (
-    <Section id={`${id}-lib`} title="Built-in agents" status={<SaveStatus s={sv} />}>
-      <fieldset className="settings-fs stack" disabled={!!pendingMode}>
-        <legend className="sr-only">Library mode</legend>
-        {modes.error && (
-          <div className="note bad" role="alert">
-            Couldn't load mode details: {modes.error} <button className="btn small" onClick={modes.reload}>Retry</button>
-          </div>
-        )}
-        <div className="settings-grid">
-          {MODES.map((m) => {
-            const p = modes.data?.[m.value];
-            return (
-              <label key={m.value} className={`choice ${mode === m.value ? 'on' : ''}`}>
-                <input type="radio" name="settings-library-mode" value={m.value} checked={mode === m.value} onChange={() => chooseMode(m.value)} />
-                <span className="stack choice-body">
-                  <span className="row"><b>{m.title}</b>{mode === m.value && <span className="badge tone-ok">Active</span>}</span>
-                  <span className="hint">{m.text}</span>
-                  <span className="hint">{p ? plural(p.agents.length, 'agent') : '…'}</span>
-                  {p && (
-                    <details>
-                      <summary><Chev /> What's included</summary>
-                      {p.agents.length === 0 && <p className="hint">Nothing built in.</p>}
-                      <div className="chips">{p.agents.map((a) => <code key={`a-${a}`}>{a}</code>)}</div>
-                    </details>
-                  )}
-                </span>
-              </label>
-            );
-          })}
-        </div>
-      </fieldset>
-    </Section>
-  );
-}
 
 function RunsSection({ settings }: { settings: Settings }) {
   const id = useId();
@@ -279,8 +220,6 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
   const fallback = pendingDefault ?? settings.defaultModel ?? '';
 
   const agents = lib.data?.agents ?? [];
-  const agentNames = new Set(agents.map((a) => a.name));
-  const hiddenModels = lib.data ? Object.keys(models).filter((k) => k !== 'lead' && !agentNames.has(k)) : [];
   const allCheap = agents.length > 0 && agents.every((a) => models[a.name] === 'haiku');
 
   const saveModels = (next: Record<string, string>) => {
@@ -323,11 +262,6 @@ function ModelsSection({ settings, lib }: { settings: Settings; lib: LibraryQuer
 
   return (
     <Section id={`${id}-models`} title="Models" status={<SaveStatus s={sv} />}>
-      {hiddenModels.length > 0 && (
-        <div className="note warn" role="status">
-          Model settings for {hiddenModels.join(', ')} are saved but unused in {modeTitle(settings.libraryMode)} mode.
-        </div>
-      )}
       <div className="model-row">
         <label htmlFor={`${id}-chat`}>Chat model</label>
         <select id={`${id}-chat`} value={chatValue} aria-describedby={`${id}-chat-hint`} onChange={(e) => chooseChat(e.target.value)}>

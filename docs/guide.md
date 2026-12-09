@@ -108,6 +108,7 @@ Edit them in the UI (**Library**, or a project's **Team** tab) or as files.
 ---
 name: data-engineer
 description: Builds ETL jobs and SQL migrations.   # the orchestrator uses this to pick agents
+group: Engineering                                  # optional: the group it is shown and listed under
 model: sonnet                                       # opus | sonnet | haiku | full model id
 tools: [Read, Glob, Grep, Write, Edit, Bash, Skill]
 skills:                                             # optional: skills it uses, and where to get them
@@ -119,9 +120,24 @@ You are a data engineer. …
 When a project has an agent whose skills it doesn't have yet, the **Team** tab says so and **Install** fetches and
 commits them (the built-in designer uses `impeccable`).
 
-Every agent added to a project is one the orchestrator can call. A project's **Team** tab adds agents from the
-library, creates new ones (by hand or by describing them to the AI) and edits them. In **Add from library**, the team buttons (Small fixes, Web app,
-Backend API) select a ready-made set of agents in one click.
+Every agent added to a project is one the orchestrator can call.
+
+**Groups.** Agents belong to groups, and the Library and a project's **Team** tab show them by group:
+
+| Group | Built-in agents |
+|---|---|
+| Engineering | architect, engineer, frontend-engineer, backend-engineer, devops-engineer |
+| Product & design | product-manager, designer, ux-writer |
+| Quality | reviewer, tester, security-reviewer |
+| Leadership | tech-lead, engineering-manager |
+| C-level | ceo, cto, cfo, cmo |
+| Marketing & growth | copywriter, seo-specialist, growth-marketer |
+
+A new project starts with Engineering, Product & design and Quality. **Add a group** on the Team tab adds the rest of
+a group in one click; **Add from library** picks single agents (or **Select group**). Leadership and C-level agents
+advise: the orchestrator asks them when a task needs a decision on approach, scope, cost or direction, and they don't
+change code. Your own agents join a group with `group:` in their file (or the Group field in the editor); without one
+they show under **Other**.
 
 **Skills.** Claude Code skills in a project's `.claude/skills/` are available to every agent that has the `Skill`
 tool (the built-in frontend-engineer, designer and tester do; add it to others in the agent editor). A project's

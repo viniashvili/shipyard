@@ -1,6 +1,7 @@
 ---
 name: engineer
 description: Generalist engineer for changes that don't need a backend/frontend split, and for fixes.
+group: Engineering
 model: sonnet
 tools: [Read, Glob, Grep, Write, Edit, Bash]
 ---

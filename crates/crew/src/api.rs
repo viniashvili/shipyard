@@ -134,8 +134,6 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/agent-skills", get(agent_skills))
         .route("/projects/{id}/agent-skills/install", post(install_agent_skills))
         .route("/settings", get(get_settings).put(put_settings))
-        .route("/settings/reset", post(reset_settings))
-        .route("/settings/modes", get(get_modes))
         .route("/connections", get(get_connections))
         .route("/connections/claude/test", post(test_claude_connection))
         .route("/library", get(get_library))
@@ -372,7 +370,7 @@ async fn allow_skills(UrlPath((id, name)): UrlPath<(String, String)>) -> ApiResu
     if !tools.iter().any(|t| t == "Skill") {
         tools.push("Skill".into());
     }
-    let input = AgentInput { name: a.name.clone(), description: a.description.clone(), model: a.model.clone(), effort: a.effort.clone(), tools, skills: a.skills.clone(), prompt: a.prompt.clone() };
+    let input = AgentInput { name: a.name.clone(), description: a.description.clone(), model: a.model.clone(), effort: a.effort.clone(), tools, skills: a.skills.clone(), group: a.group.clone(), prompt: a.prompt.clone() };
     library::save_agent(Layer::Project, &input, Some(&project.path))?;
     Ok(Json(json!({ "ok": true, "copied": a.source != Layer::Project })))
 }
@@ -582,14 +580,6 @@ async fn put_settings(body: Bytes) -> ApiResult {
     to_json(settings::update(&patch)?)
 }
 
-async fn reset_settings() -> ApiResult {
-    to_json(settings::reset()?)
-}
-
-async fn get_modes() -> ApiResult {
-    Ok(Json(library::mode_preview()))
-}
-
 /// Connection routes always answer 200: problems are part of the payload.
 async fn get_connections() -> ApiResult {
     to_json(connections::status(&connections::Probe::from_env()).await)
@@ -633,7 +623,7 @@ async fn agent_raw(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> Ap
     let agents = library::load_agents(q.project_path()?.as_deref());
     let a = agents.get(&name).ok_or_else(|| anyhow::anyhow!("not found"))?;
     let tools = serde_yaml::Value::Sequence(a.tools.iter().map(|t| serde_yaml::Value::String(t.clone())).collect());
-    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.skills, &a.prompt) })))
+    Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.group.as_deref(), a.model.as_deref(), a.effort.as_deref(), tools, &a.skills, &a.prompt) })))
 }
 
 // ---------------------------------------------------------------- runs

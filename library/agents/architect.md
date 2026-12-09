@@ -1,6 +1,7 @@
 ---
 name: architect
 description: Designs the technical approach and splits the work into parallelisable tasks with contracts.
+group: Engineering
 model: opus
 tools: [Read, Glob, Grep, Write, Bash]
 ---

@@ -17,6 +17,7 @@ fn system_agent(name: &str, description: &str, prompt: &str) -> AgentDef {
         effort: None,
         tools: ["Read", "Glob", "Grep"].iter().map(|s| s.to_string()).collect(),
         skills: vec![],
+        group: None,
         prompt: prompt.into(),
         source: Layer::Builtin,
         path: String::new(),
@@ -61,7 +62,7 @@ mod tests {
     use super::*;
 
     fn s() -> Settings {
-        let mut s = Settings::new(settings::LibraryMode::Full, true);
+        let mut s = Settings::default();
         s.chat_model = Some("haiku".into());
         s.models.insert("lead".into(), "opus-4".into());
         s.default_model = Some("custom".into());

@@ -1632,7 +1632,7 @@ mod tests {
     #[test]
     fn summary_has_model_and_effective_model() {
         let mut meta = sample_meta();
-        let mut st = crate::settings::Settings::new(crate::settings::LibraryMode::Full, true);
+        let mut st = crate::settings::Settings::default();
         st.chat_model = Some("opus".into());
         crate::settings::with_settings(st, || {
             let v = summary(&meta);

@@ -1,6 +1,7 @@
 import {
-  Bot, CircleCheck, CircleDot, CircleX, ClipboardList, Crown, FlaskConical, LoaderCircle,
-  Monitor, Network, Palette, PauseCircle, ScanEye, Server, Wrench, CircleSlash, type LucideIcon,
+  Bot, Building2, CalendarCheck, CircleCheck, CircleDot, CircleX, ClipboardList, Compass, Container, Cpu, Crown, FlaskConical,
+  Landmark, LoaderCircle, Megaphone, Monitor, Network, Palette, PauseCircle, PenLine, PenTool, ScanEye, SearchCheck, Server,
+  ShieldCheck, TrendingUp, Wrench, CircleSlash, type LucideIcon,
 } from 'lucide-react';
 import type { Run } from './api.ts';
 
@@ -14,6 +15,18 @@ const AGENTS: Record<string, [LucideIcon, string]> = {
   engineer: [Wrench, 'var(--ag-engineer)'],
   tester: [FlaskConical, 'var(--ag-tester)'],
   reviewer: [ScanEye, 'var(--ag-reviewer)'],
+  'devops-engineer': [Container, 'var(--ag-f6)'],
+  'ux-writer': [PenLine, 'var(--ag-f2)'],
+  'security-reviewer': [ShieldCheck, 'var(--ag-f7)'],
+  'tech-lead': [Compass, 'var(--ag-f1)'],
+  'engineering-manager': [CalendarCheck, 'var(--ag-f3)'],
+  ceo: [Building2, 'var(--ag-f4)'],
+  cto: [Cpu, 'var(--ag-f1)'],
+  cfo: [Landmark, 'var(--ag-f3)'],
+  cmo: [Megaphone, 'var(--ag-f2)'],
+  copywriter: [PenTool, 'var(--ag-f5)'],
+  'seo-specialist': [SearchCheck, 'var(--ag-f6)'],
+  'growth-marketer': [TrendingUp, 'var(--ag-f7)'],
 };
 const FALLBACK = ['var(--ag-f1)', 'var(--ag-f2)', 'var(--ag-f3)', 'var(--ag-f4)', 'var(--ag-f5)', 'var(--ag-f6)', 'var(--ag-f7)'];
 

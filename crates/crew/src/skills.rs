@@ -555,6 +555,7 @@ mod tests {
             effort: None,
             tools: vec![],
             skills: skills.iter().map(|(n, s)| crate::types::AgentSkill { name: n.to_string(), source: s.map(String::from) }).collect(),
+            group: None,
             prompt: String::new(),
             source: crate::types::Layer::Project,
             path: String::new(),

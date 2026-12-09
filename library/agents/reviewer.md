@@ -1,6 +1,7 @@
 ---
 name: reviewer
 description: Reviews the final diff for bugs, security issues and maintainability.
+group: Quality
 model: sonnet
 tools: [Read, Glob, Grep, Bash, Write]
 ---

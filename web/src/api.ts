@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, ModePreview, Connections, ClaudeTest, LandingPage } from './types.ts';
+import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, Connections, ClaudeTest, LandingPage } from './types.ts';
 
-export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, ModePreview, Connections, ClaudeTest, LandingPage };
-export type { LibraryMode, Theme, Accent, Density, FontSize, AuthMethod } from './types.ts';
+export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, Connections, ClaudeTest, LandingPage };
+export type { Theme, Accent, Density, FontSize, AuthMethod } from './types.ts';
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
   agents: AgentDef[];
@@ -17,10 +17,8 @@ export const fetchCatalog = (projectId: string) =>
 
 export const fetchSettings = () => api<Settings>('GET', '/settings');
 export const saveSettings = (patch: Partial<Settings>) => api<Settings>('PUT', '/settings', patch);
-export const fetchModes = () => api<ModePreview>('GET', '/settings/modes');
 export const fetchConnections = () => api<Connections>('GET', '/connections');
 export const testClaude = () => api<ClaudeTest>('POST', '/connections/claude/test');
-export const resetSettings = () => api<Settings>('POST', '/settings/reset');
 
 export class ApiError extends Error {
   constructor(message: string, public code?: string) {

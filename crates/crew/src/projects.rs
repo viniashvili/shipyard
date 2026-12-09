@@ -81,7 +81,8 @@ pub async fn add_project(dir: &str, init_git: bool, name: Option<String>) -> Res
     let mut projects = list_projects();
     let registered = projects.iter().find(|p| p.path == path).cloned();
     if !cfg.exists() {
-        fs::write(&cfg, DEFAULT_CONFIG_YAML)?;
+        // A new project starts with the agents of the default groups (engineering, product & design, quality).
+        fs::write(&cfg, set_config_list(DEFAULT_CONFIG_YAML, "enabledAgents", &crate::library::default_agents()))?;
     } else if registered.is_none() {
         // A fresh registration is opt-in even when the repo already has a config from elsewhere.
         let raw = fs::read_to_string(&cfg)?;

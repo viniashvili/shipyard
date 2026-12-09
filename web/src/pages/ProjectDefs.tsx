@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Library as LibraryIcon, Plus } from 'lucide-react';
-import { api, setEnabled, useFetch, type AgentDef, type Library } from '../api.ts';
+import { api, fetchCatalog, setEnabled, useFetch, type AgentDef, type CatalogItem, type Library } from '../api.ts';
 import { Action, toast } from '../components.tsx';
 import { useUi } from '../ui.tsx';
-import { DefCard } from './Library.tsx';
+import { DefCard, GroupSection } from './Library.tsx';
+import { byGroup } from '../groups.ts';
 import { EditDialog } from './EditDialog.tsx';
 import { LibraryPickerDialog } from './LibraryPicker.tsx';
 import { CreateChat } from './CreateChat.tsx';
@@ -21,6 +22,18 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
   const [picker, setPicker] = useState(false);
   const addBtn = useRef<HTMLButtonElement>(null);
   const items = lib.data?.agents ?? [];
+  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
+  useEffect(() => { fetchCatalog(projectId).then(setCatalog).catch(() => setCatalog([])); }, [projectId, lib.data]);
+  // Library groups with agents this project doesn't have yet: one click adds the rest of the group.
+  const addable = byGroup(catalog.filter((c) => c.group)).map(([g, list]) => [g, list.filter((c) => !c.added).map((c) => c.name)] as const).filter(([, names]) => names.length > 0);
+  const addGroup = async (group: string, names: readonly string[]) => {
+    await setEnabled(projectId, 'add', [...names]);
+    reload();
+    toast({
+      text: `Added ${group}: ${names.join(', ')}`,
+      action: { label: 'Undo', run: async () => { await setEnabled(projectId, 'remove', [...names]); reload(); } },
+    });
+  };
 
   useEffect(() => { setCreating(false); setEditing(undefined); }, [projectId]);
 
@@ -91,14 +104,24 @@ export function ProjectDefs({ projectId }: { projectId: string }) {
             <Action small onRun={installSkills}>Install {missing.length === 1 ? 'it' : 'them'}</Action>
           </div>
         )}
-        <div className="def-grid">
-          {items.map((i) => (
-            <DefCard key={i.name} def={i} onOpen={() => setEditing({ def: i, customize: i.source !== 'project' })}
-              tag={<span className={`def-source ${i.source}`}>{SOURCE_LABEL[i.source] ?? i.source}</span>} />
+        <div className="row wrap">
+          {addable.length > 0 && <span className="hint">Add a group:</span>}
+          {addable.map(([g, names]) => (
+            <button key={g} type="button" className="chip" title={names.join(', ')} onClick={() => addGroup(g, names)}><Plus size={12} /> {g} <span className="muted">{names.length}</span></button>
           ))}
-          <button className="def-card new" onClick={() => setCreating(true)}><Plus size={18} /> New agent</button>
-          <button ref={addBtn} className="def-card new" onClick={() => setPicker(true)}><LibraryIcon size={18} /> Add from library</button>
+          <span className="spacer" />
+          <button ref={addBtn} className="btn" onClick={() => setPicker(true)}><LibraryIcon size={14} /> Add from library</button>
+          <button className="btn light" onClick={() => setCreating(true)}><Plus size={14} /> New agent</button>
         </div>
+        {items.length === 0 && <p className="hint">No agents yet. Add a group, or pick agents from the library.</p>}
+        {byGroup(items).map(([group, list]) => (
+          <GroupSection key={group} title={group} count={list.length}>
+            {list.map((i) => (
+              <DefCard key={i.name} def={i} onOpen={() => setEditing({ def: i, customize: i.source !== 'project' })}
+                tag={<span className={`def-source ${i.source}`}>{SOURCE_LABEL[i.source] ?? i.source}</span>} />
+            ))}
+          </GroupSection>
+        ))}
         </>
       )}
       {editor}

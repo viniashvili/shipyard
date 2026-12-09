@@ -730,7 +730,7 @@ impl Engine {
         parts.push(if agents.is_empty() {
             "# Your agents\nYou have no agents of your own yet: use general-purpose.".into()
         } else {
-            format!("# Your agents\n{}", agents.values().map(|a| format!("- {}: {}", a.name, a.description)).collect::<Vec<_>>().join("\n"))
+            format!("# Your agents, by group\n{}\n\nLeadership and C-level agents advise: ask them when a task needs a decision on approach, scope, cost or direction, and give their answer to the agents doing the work.", agent_list(&agents))
         });
         let mut notes = vec![format!("- The project's worktree (your working directory): {}", ctx.worktree.display())];
         match ctx.config.test_command.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -822,6 +822,29 @@ fn agents_json(agents: &IndexMap<String, AgentDef>, models: &HashMap<String, Str
         out.insert(a.name.clone(), def);
     }
     Value::Object(out)
+}
+
+/// The agents as a list under group headings, in the library's group order; ungrouped ones last.
+fn agent_list(agents: &IndexMap<String, AgentDef>) -> String {
+    let mut groups: Vec<Option<&str>> = vec![];
+    for g in agents.values().map(|a| a.group.as_deref()) {
+        if !groups.contains(&g) {
+            groups.push(g);
+        }
+    }
+    let rank = |g: &Option<&str>| match g {
+        Some(g) => crate::library::GROUPS.iter().position(|x| x == g).unwrap_or(crate::library::GROUPS.len()),
+        None => usize::MAX,
+    };
+    groups.sort_by_key(rank);
+    groups
+        .iter()
+        .map(|g| {
+            let lines: Vec<String> = agents.values().filter(|a| a.group.as_deref() == *g).map(|a| format!("- {}: {}", a.name, a.description)).collect();
+            format!("## {}\n{}", g.unwrap_or("Other"), lines.join("\n"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The orchestrator's tools plus every agent's: the session's tool list also limits its subagents.
@@ -936,6 +959,7 @@ mod tests {
             effort: None,
             tools: tools.iter().map(|s| s.to_string()).collect(),
             skills: vec![],
+            group: None,
             prompt: format!("You are {name}."),
             source: Layer::Builtin,
             path: String::new(),
@@ -1005,6 +1029,20 @@ mod tests {
         assert_eq!(resume_label(&one), "Follow-up 3");
         let two = [follow_up(1, "a"), follow_up(2, "b")];
         assert_eq!(resume_prompt(&two), "Messages from the user, oldest first:\n- a\n- b");
+    }
+
+    #[test]
+    fn agents_are_listed_by_group_in_library_order() {
+        let mut agents = IndexMap::new();
+        for (n, g) in [("cto", Some("C-level")), ("helper", None), ("engineer", Some("Engineering")), ("tester", Some("Quality")), ("frontend", Some("Engineering"))] {
+            let mut a = agent(n, &[]);
+            a.group = g.map(String::from);
+            agents.insert(n.to_string(), a);
+        }
+        assert_eq!(
+            agent_list(&agents),
+            "## Engineering\n- engineer: engineer role\n- frontend: frontend role\n\n## Quality\n- tester: tester role\n\n## C-level\n- cto: cto role\n\n## Other\n- helper: helper role"
+        );
     }
 
     #[test]
