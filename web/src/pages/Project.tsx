@@ -11,14 +11,12 @@ import { CompactSettings, DEFAULT_COMPACT_THRESHOLD } from './ChatCompactSetting
 
 type Tab = 'chat' | 'board' | 'team' | 'settings';
 const TABS: [Tab, string][] = [['chat', 'Chat'], ['board', 'Board'], ['team', 'Team'], ['settings', 'Settings']];
-/** Team shows agents or workflows; each keeps its own URL (/projects/<id>/agents, /workflows). */
-type TeamKind = 'agents' | 'workflows';
 
 export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: string }) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === id);
-  const kind: TeamKind | undefined = tab === 'agents' || tab === 'team' ? 'agents' : tab === 'workflows' ? 'workflows' : undefined;
-  const current = (kind ? 'team' : TABS.some(([t]) => t === tab) ? tab : 'chat') as Tab;
+  // The Team tab lives at /projects/<id>/agents.
+  const current = (tab === 'agents' ? 'team' : TABS.some(([t]) => t === tab) ? tab : 'chat') as Tab;
 
   if (!project) {
     return (
@@ -56,14 +54,7 @@ export function ProjectPage({ id, tab, sub }: { id: string; tab?: string; sub?: 
             <Kanban runs={ui.runs.filter((r) => r.projectId === id)} />
           </>
         )}
-        {kind && (
-          <div className="page">
-            <div className="team-switch">
-              <Tabs<TeamKind> value={kind} onChange={(k) => navigate(`/projects/${id}/${k}`)} tabs={[['agents', 'Agents'], ['workflows', 'Workflows']]} />
-            </div>
-            <ProjectDefs kind={kind} projectId={id} />
-          </div>
-        )}
+        {current === 'team' && <div className="page"><ProjectDefs projectId={id} /></div>}
         {current === 'settings' && <Settings projectId={id} name={project.name} path={project.path} />}
       </div>
       )}

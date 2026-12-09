@@ -1,18 +1,17 @@
 import {
-  Bot, Compass, CircleCheck, CircleDashed, CircleDot, CircleX, ClipboardList, Crown, FlaskConical, GitMerge, LoaderCircle,
-  Monitor, Network, Palette, PauseCircle, ScanEye, Server, Wrench, CircleSlash, Eye, type LucideIcon,
+  Bot, CircleCheck, CircleDot, CircleX, ClipboardList, Crown, FlaskConical, LoaderCircle,
+  Monitor, Network, Palette, PauseCircle, ScanEye, Server, Wrench, CircleSlash, type LucideIcon,
 } from 'lucide-react';
 import type { Run } from './api.ts';
 
 const AGENTS: Record<string, [LucideIcon, string]> = {
-  lead: [Crown, 'var(--ag-lead)'],
+  orchestrator: [Crown, 'var(--ag-lead)'],
   'product-manager': [ClipboardList, 'var(--ag-pm)'],
   designer: [Palette, 'var(--ag-designer)'],
   architect: [Network, 'var(--ag-architect)'],
   'backend-engineer': [Server, 'var(--ag-backend)'],
   'frontend-engineer': [Monitor, 'var(--ag-frontend)'],
   engineer: [Wrench, 'var(--ag-engineer)'],
-  integrator: [GitMerge, 'var(--ag-integrator)'],
   tester: [FlaskConical, 'var(--ag-tester)'],
   reviewer: [ScanEye, 'var(--ag-reviewer)'],
 };
@@ -25,14 +24,10 @@ export function agentStyle(name?: string): [LucideIcon, string] {
   return [Bot, FALLBACK[h % FALLBACK.length]];
 }
 
-/** Triage is done by a built-in system agent (stored as 'pilot', or 'lead' in old runs); show the step, never the agent name. */
-export const TRIAGE_LABEL = 'Triage';
-export const agentLabel = (agent?: string, stageId?: string) => (stageId === 'triage' ? TRIAGE_LABEL : agent);
+export const agentLabel = (agent: string) => (agent === 'orchestrator' ? 'Orchestrator' : agent);
 
-export function AgentIcon({ name, size = 'md', stageId }: { name?: string; size?: 'md' | 'lg'; stageId?: string }) {
-  const triage = stageId === 'triage';
-  const [Icon, color]: [LucideIcon, string] = triage ? [Compass, 'var(--text-2)'] : agentStyle(name);
-  if (triage) name = TRIAGE_LABEL;
+export function AgentIcon({ name, size = 'md' }: { name?: string; size?: 'md' | 'lg' }) {
+  const [Icon, color] = agentStyle(name);
   return (
     <span className={`agent-ico ${size === 'lg' ? 'lg' : ''}`} style={{ background: `color-mix(in srgb, ${color} 13%, transparent)`, color }} title={name}>
       <Icon size={size === 'lg' ? 16 : 13} strokeWidth={2.2} />
@@ -48,11 +43,8 @@ export function runState(run: Run): { column: 'working' | 'needs' | 'ready' | 'd
     case 'queued':
     case 'running':
       return { column: 'working', tone: 'blue', label: 'Working' };
-    case 'awaiting_approval': {
-      const st = run.stages.find((s) => s.status === 'awaiting_approval');
-      if (st?.type === 'verify') return { column: 'needs', tone: 'amber', label: 'Review results' };
-      return { column: 'needs', tone: 'amber', label: `Approve ${st?.id ?? 'stage'}` };
-    }
+    case 'awaiting_approval':
+      return { column: 'needs', tone: 'amber', label: 'Has a question' };
     case 'failed':
       return { column: 'needs', tone: 'red', label: 'Failed' };
     case 'interrupted':
@@ -69,19 +61,12 @@ export function runState(run: Run): { column: 'working' | 'needs' | 'ready' | 'd
 const STATUS_ICON: Record<string, [LucideIcon, Tone, boolean?]> = {
   running: [LoaderCircle, 'blue', true],
   queued: [LoaderCircle, 'blue', true],
-  merging: [LoaderCircle, 'violet', true],
   awaiting_approval: [PauseCircle, 'amber'],
   interrupted: [PauseCircle, 'amber'],
   done: [CircleCheck, 'green'],
   completed: [CircleCheck, 'green'],
-  pass: [CircleCheck, 'green'],
   failed: [CircleX, 'red'],
-  fail: [CircleX, 'red'],
   cancelled: [CircleSlash, 'muted'],
-  blocked: [CircleSlash, 'amber'],
-  skipped: [CircleDashed, 'muted'],
-  needs_review: [Eye, 'amber'],
-  waived: [CircleSlash, 'muted'],
   pending: [CircleDot, 'muted'],
 };
 

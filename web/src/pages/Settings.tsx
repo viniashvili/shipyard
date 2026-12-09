@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { Check, Loader2, Monitor, Moon, RefreshCw, Settings as SettingsIcon, Sun, Zap } from 'lucide-react';
 import {
   fetchConnections, fetchSettings, saveSettings, testClaude, useFetch,
-  type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings, type SkippableStage,
+  type AuthMethod, type ClaudeTest, type Connections, type Library, type LibraryMode, type LandingPage, type ModePreview, type Settings,
 } from '../api.ts';
 import { Chev, Link, RadioSeg, Swatches, toast } from '../components.tsx';
 import { CHAT_MODELS, MODELS, modelLabel, settingsChatModel } from '../models.ts';
@@ -94,7 +94,7 @@ function Skeletons() {
 
 export const GROUPS = [
   { id: 'general', label: 'General', hint: 'Appearance and how the app behaves' },
-  { id: 'workspace', label: 'Workspace', hint: 'Agents, workflows, runs and models' },
+  { id: 'workspace', label: 'Workspace', hint: 'Agents, runs and models' },
   { id: 'connections', label: 'Connections', hint: 'Claude and GitHub status' },
 ] as const;
 type GroupId = (typeof GROUPS)[number]['id'];
@@ -172,9 +172,9 @@ export function SettingsPage({ group: param }: { group?: string }) {
 // ---------------------------------------------------------------- workspace
 
 const MODES: { value: LibraryMode; title: string; text: string }[] = [
-  { value: 'empty', title: 'None', text: 'No built-in agents or workflows. Only your own definitions.' },
-  { value: 'starter', title: 'Minimal', text: 'Quick, Bugfix and Feature workflows and the agents they use.' },
-  { value: 'full', title: 'Full build', text: 'Every built-in agent and workflow.' },
+  { value: 'empty', title: 'None', text: 'No built-in agents. Only your own.' },
+  { value: 'starter', title: 'Minimal', text: 'A small team: product manager, architect, designer, engineer, reviewer and tester.' },
+  { value: 'full', title: 'Full build', text: 'Every built-in agent.' },
 ];
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const modeTitle = (m: LibraryMode) => MODES.find((x) => x.value === m)?.title ?? m;
@@ -185,7 +185,7 @@ function WorkspaceGroup({ settings }: { settings: Settings }) {
   return (
     <>
       <LibrarySection settings={settings} modes={modes} />
-      <RunsSection settings={settings} lib={lib} />
+      <RunsSection settings={settings} />
       <ModelsSection settings={settings} lib={lib} />
     </>
   );
@@ -207,7 +207,7 @@ function LibrarySection({ settings, modes }: { settings: Settings; modes: Return
   };
 
   return (
-    <Section id={`${id}-lib`} title="Built-in agents and workflows" status={<SaveStatus s={sv} />}>
+    <Section id={`${id}-lib`} title="Built-in agents" status={<SaveStatus s={sv} />}>
       <fieldset className="settings-fs stack" disabled={!!pendingMode}>
         <legend className="sr-only">Library mode</legend>
         {modes.error && (
@@ -224,13 +224,12 @@ function LibrarySection({ settings, modes }: { settings: Settings; modes: Return
                 <span className="stack choice-body">
                   <span className="row"><b>{m.title}</b>{mode === m.value && <span className="badge tone-ok">Active</span>}</span>
                   <span className="hint">{m.text}</span>
-                  <span className="hint">{p ? `${plural(p.agents.length, 'agent')} · ${plural(p.workflows.length, 'workflow')}` : '…'}</span>
+                  <span className="hint">{p ? plural(p.agents.length, 'agent') : '…'}</span>
                   {p && (
                     <details>
                       <summary><Chev /> What's included</summary>
-                      {p.agents.length === 0 && p.workflows.length === 0 && <p className="hint">Nothing built in.</p>}
+                      {p.agents.length === 0 && <p className="hint">Nothing built in.</p>}
                       <div className="chips">{p.agents.map((a) => <code key={`a-${a}`}>{a}</code>)}</div>
-                      {p.workflows.length > 0 && <div className="chips">{p.workflows.map((w) => <code key={`w-${w}`}>{w}</code>)}</div>}
                     </details>
                   )}
                 </span>
@@ -243,30 +242,11 @@ function LibrarySection({ settings, modes }: { settings: Settings; modes: Return
   );
 }
 
-function RunsSection({ settings, lib }: { settings: Settings; lib: LibraryQuery }) {
+function RunsSection({ settings }: { settings: Settings }) {
   const id = useId();
   const sv = useSectionSave();
-  const [pendingWf, setPendingWf] = useState<string>();
-  const [pendingSkip, setPendingSkip] = useState<SkippableStage[]>();
   const [pendingMax, setPendingMax] = useState<number>();
-  const wf = pendingWf ?? settings.defaultWorkflow;
-  const skip = pendingSkip ?? settings.skipStages;
   const max = pendingMax ?? settings.maxParallelRuns;
-  const workflows = lib.data?.workflows ?? [];
-  const wfNames = new Set(workflows.map((w) => w.name));
-  const hiddenWf = wf !== 'auto' && lib.data && !wfNames.has(wf) ? wf : undefined;
-
-  const chooseWf = async (w: string) => {
-    setPendingWf(w);
-    await sv.save({ defaultWorkflow: w }, { revert: () => setPendingWf(undefined) });
-    setPendingWf(undefined);
-  };
-  const toggleSkip = async (stage: SkippableStage, on: boolean) => {
-    const next = (['design', 'review'] as SkippableStage[]).filter((s) => (s === stage ? on : skip.includes(s)));
-    setPendingSkip(next);
-    await sv.save({ skipStages: next }, { revert: () => setPendingSkip(undefined) });
-    setPendingSkip(undefined);
-  };
   const chooseMax = async (n: number) => {
     setPendingMax(n);
     await sv.save({ maxParallelRuns: n }, { revert: () => setPendingMax(undefined) });
@@ -274,42 +254,12 @@ function RunsSection({ settings, lib }: { settings: Settings; lib: LibraryQuery 
   };
 
   return (
-    <Section id={`${id}-runs`} title="New runs" status={<SaveStatus s={sv} />}>
-      {hiddenWf && (
-        <div className="note warn" role="status">
-          Your default workflow “{hiddenWf}” isn't available in {modeTitle(settings.libraryMode)} mode. New runs use Auto-triage until you switch back or pick another.
-        </div>
-      )}
-      {lib.error && (
-        <div className="note bad" role="alert">
-          Couldn't load agents and workflows: {lib.error} <button className="btn small" onClick={lib.reload}>Retry</button>
-        </div>
-      )}
+    <Section id={`${id}-runs`} title="Runs" status={<SaveStatus s={sv} />}>
       <div className="settings-row">
-        <label htmlFor={`${id}-wf`}>Default workflow</label>
-        <select id={`${id}-wf`} value={wf} onChange={(e) => chooseWf(e.target.value)}>
-          <option value="auto">Auto-triage</option>
-          {workflows.map((w) => <option key={w.name} value={w.name}>{w.name}</option>)}
-          {wf !== 'auto' && !wfNames.has(wf) && <option value={wf}>{wf} (unavailable)</option>}
-        </select>
-        <label htmlFor={`${id}-max`}>Parallel agents</label>
+        <label htmlFor={`${id}-max`}>Runs working at once</label>
         <select id={`${id}-max`} value={max} onChange={(e) => chooseMax(Number(e.target.value))}>
           {Array.from({ length: 16 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
-      </div>
-      <div className="stack">
-        <h3>Optional stages</h3>
-        {(['design', 'review'] as SkippableStage[]).map((st) => (
-          <label key={st} className="row switch-row">
-            <input type="checkbox" role="switch" checked={skip.includes(st)} onChange={(e) => toggleSkip(st, e.target.checked)} />
-            <span className="stack" style={{ gap: 2 }}>
-              <span>Skip {st === 'design' ? 'Design' : 'Review'} stage by default</span>
-              <span className="hint">{st === 'design'
-                ? 'New runs start with this stage skipped. Only applies to workflows where the stage is optional.'
-                : 'Review is only skipped where the workflow marks it optional. Required stages always run.'}</span>
-            </span>
-          </label>
-        ))}
       </div>
     </Section>
   );

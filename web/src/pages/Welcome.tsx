@@ -4,9 +4,9 @@ import { ErrorNote } from '../components.tsx';
 import { Logo } from '../Logo.tsx';
 
 const OPTIONS: { value: LibraryMode; title: string; badge?: string; text: string }[] = [
-  { value: 'starter', title: 'Starter', badge: 'Recommended', text: 'Quick, Bugfix and Feature workflows and the agents they need. A small set that covers most day-to-day work.' },
-  { value: 'full', title: 'Full', text: 'Everything Shipyard ships with: all built-in agents and workflows.' },
-  { value: 'empty', title: 'None', text: 'Start clean. No built-in agents or workflows are shown. You can generate your own agents and workflows with AI in the Library.' },
+  { value: 'starter', title: 'Starter', badge: 'Recommended', text: 'A small team: product manager, architect, designer, engineer, reviewer and tester. Covers most day-to-day work.' },
+  { value: 'full', title: 'Full', text: 'Every built-in agent Shipyard ships with.' },
+  { value: 'empty', title: 'None', text: 'Start clean. No built-in agents are shown. You can generate your own with AI in the Library.' },
 ];
 
 /** First-launch gate: pick which built-in definitions to show. Nothing is deleted; it's a visibility setting. */
@@ -37,9 +37,9 @@ export function Welcome({ initial, onDone }: { initial: LibraryMode; onDone: (s:
       <form className="card stack" onSubmit={submit} aria-busy={busy}>
         <div className="brand"><Logo />Shipyard</div>
         <h1>Welcome to Shipyard</h1>
-        <p className="welcome-intro">Shipyard runs teams of AI agents on your code. You describe a task, a workflow moves it through agents like an engineer and a reviewer, and you inspect the result before it is merged.</p>
+        <p className="welcome-intro">Shipyard runs teams of AI agents on your code. You describe a task, an orchestrator hands it to agents like an engineer and a reviewer, and you inspect the result before it is merged.</p>
         <fieldset className="stack welcome-choices" disabled={busy}>
-          <legend><h2>Choose which built-in agents and workflows to show</h2></legend>
+          <legend><h2>Choose which built-in agents to show</h2></legend>
           {OPTIONS.map((o) => (
             <label key={o.value} className={`choice ${mode === o.value ? 'on' : ''}`}>
               <input type="radio" name="library-mode" value={o.value} checked={mode === o.value} autoFocus={mode === o.value}

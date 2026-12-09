@@ -1,23 +1,19 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef, ModePreview, Connections, ClaudeTest, LandingPage } from './types.ts';
+import type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, ModePreview, Connections, ClaudeTest, LandingPage } from './types.ts';
 
-export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, WorkflowDef, ModePreview, Connections, ClaudeTest, LandingPage };
-export type { LibraryMode, Theme, Accent, Density, FontSize, SkippableStage, AuthMethod } from './types.ts';
+export type { AgentDef, CatalogItem, ChatEvent, ChatMessage, ChatSummary, FollowUp, LogEvent, Project, Proposal, Run, Settings, ToolUse, ModePreview, Connections, ClaudeTest, LandingPage };
+export type { LibraryMode, Theme, Accent, Density, FontSize, AuthMethod } from './types.ts';
 export type ProjectRow = Project & { exists: boolean };
 export interface Library {
   agents: AgentDef[];
-  workflows: WorkflowDef[];
-  errors: { path: string; source: string; error: string }[];
 }
 
-export type DefKind = 'agents' | 'workflows';
+/** Add (opt in) or remove (opt out) library agents for a project. Idempotent; never touches definition files. */
+export const setEnabled = (projectId: string, op: 'add' | 'remove', names: string[]) =>
+  api<{ ok: boolean; enabled: string[] }>('POST', `/projects/${projectId}/library/agents/${op}`, { names });
 
-/** Add (opt in) or remove (opt out) library items for a project. Idempotent; never touches definition files. */
-export const setEnabled = (projectId: string, kind: DefKind, op: 'add' | 'remove', names: string[]) =>
-  api<{ ok: boolean; enabled: string[] }>('POST', `/projects/${projectId}/library/${kind}/${op}`, { names });
-
-export const fetchCatalog = (projectId: string, kind: DefKind) =>
-  api<{ items: CatalogItem[] }>('GET', `/projects/${projectId}/library/catalog?kind=${kind}`).then((r) => r.items);
+export const fetchCatalog = (projectId: string) =>
+  api<{ items: CatalogItem[] }>('GET', `/projects/${projectId}/library/catalog`).then((r) => r.items);
 
 export const fetchSettings = () => api<Settings>('GET', '/settings');
 export const saveSettings = (patch: Partial<Settings>) => api<Settings>('PUT', '/settings', patch);

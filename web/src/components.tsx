@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExterna
 import { marked } from 'marked';
 import { Check, ChevronRight, X } from 'lucide-react';
 import { UiContext } from './ui.tsx';
-import { api, navigate, type LogEvent, type Run } from './api.ts';
+import { navigate, type LogEvent } from './api.ts';
 
 export function Link({ to, children, className, title, 'aria-current': ariaCurrent }: { to: string; children: ReactNode; className?: string; title?: string; 'aria-current'?: 'page' }) {
   return (
@@ -288,30 +288,6 @@ export function InvocationLog({ events, ids, tall }: { events: LogEvent[]; ids?:
         </div>
       ))}
       {!shown.length && <div className="muted">Nothing yet.</div>}
-    </div>
-  );
-}
-
-/** Feedback box with Approve / Send back for a run waiting at an approval gate. */
-export function ApprovalControls({ run }: { run: Run }) {
-  const [feedback, setFeedback] = useState('');
-  return (
-    <div className="stack">
-      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="What should change? (only needed to send it back)" />
-      <div className="row">
-        <Action kind="primary" onRun={async () => {
-          // Approving ignores the box: don't let written feedback be thrown away silently.
-          if (feedback.trim()) {
-            if (window.confirm('Approve ignores what you wrote in the box. Send it back to the agent instead?')) {
-              await api('POST', `/runs/${run.id}/reject`, { feedback });
-              setFeedback('');
-            }
-            return;
-          }
-          await api('POST', `/runs/${run.id}/approve`);
-        }}>Approve & continue</Action>
-        <Action disabled={!feedback.trim()} onRun={() => api('POST', `/runs/${run.id}/reject`, { feedback })}>Send back</Action>
-      </div>
     </div>
   );
 }

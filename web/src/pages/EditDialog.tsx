@@ -1,22 +1,19 @@
 import { useRef, useState } from 'react';
 import { Pencil, Sparkles, Trash2 } from 'lucide-react';
-import type { AgentDef, WorkflowDef } from '../api.ts';
+import type { AgentDef } from '../api.ts';
 import { Modal, RadioSeg } from '../components.tsx';
-import { AgentForm, WorkflowForm } from './Library.tsx';
+import { AgentForm } from './Library.tsx';
 import { EditWithAi } from './EditWithAi.tsx';
 
 type How = 'manual' | 'ai';
 
-/** The one way to edit (or customize) an agent or workflow: a dialog where you edit it yourself or describe the change to the AI. */
-export function EditDialog({ kind, current, customize, projectId, existingNames, agentNames, onAddAgent, onSaved, onAiApplied, onClose, onDelete }: {
-  kind: 'agent' | 'workflow';
-  current: AgentDef | WorkflowDef;
+/** The one way to edit (or customize) an agent: a dialog where you edit it yourself or describe the change to the AI. */
+export function EditDialog({ current, customize, projectId, existingNames, onSaved, onAiApplied, onClose, onDelete }: {
+  current: AgentDef;
   /** A library definition: saving creates the project's own copy. */
   customize: boolean;
   projectId?: string;
   existingNames: string[];
-  agentNames?: string[];
-  onAddAgent?: (name: string) => Promise<unknown>;
   onSaved: (name: string) => void;
   onAiApplied: (name: string) => void;
   onClose: () => void;
@@ -32,8 +29,7 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
   };
   const close = () => leave(onClose);
   const remove = async () => {
-    const ask = kind === 'agent' ? `Delete ${current.name}? Workflows that use it won't run until you add it back.` : `Delete your version of ${current.name}?`;
-    if (!window.confirm(ask)) return;
+    if (!window.confirm(`Delete ${current.name}?`)) return;
     await onDelete?.();
     onClose();
   };
@@ -57,11 +53,8 @@ export function EditDialog({ kind, current, customize, projectId, existingNames,
         <span className="hint">{how === 'manual' ? 'Change the fields yourself.' : 'Describe the change. You review it before anything is saved.'}</span>
       </div>
       {how === 'manual'
-        ? kind === 'agent'
-          ? <AgentForm {...formProps} agent={customize ? undefined : current as AgentDef} prefill={customize ? current as AgentDef : undefined} />
-          : <WorkflowForm {...formProps} agentNames={agentNames} onAddAgent={onAddAgent}
-              workflow={customize ? undefined : current as WorkflowDef} prefill={customize ? current as WorkflowDef : undefined} />
-        : <EditWithAi embedded kind={kind} current={current} projectId={projectId} onClose={close} onApplied={onAiApplied} />}
+        ? <AgentForm {...formProps} agent={customize ? undefined : current} prefill={customize ? current : undefined} />
+        : <EditWithAi embedded current={current} projectId={projectId} onClose={close} onApplied={onAiApplied} />}
     </Modal>
   );
 }

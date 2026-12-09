@@ -7,19 +7,17 @@ import { ToastHost } from '../components.tsx';
 import type { Settings } from '../types.ts';
 
 const base: Settings = {
-  libraryMode: 'starter', onboardingCompleted: true, defaultWorkflow: 'auto', models: {}, skipStages: [],
+  libraryMode: 'starter', onboardingCompleted: true, models: {},
   theme: 'dark', accent: 'blue', density: 'comfortable', fontSize: 'medium', reducedMotion: false,
   defaultModel: null, maxParallelRuns: 6, confirmDestructive: true, landingPage: 'runs',
 };
 const modes = {
-  empty: { agents: [], workflows: [] },
-  starter: { agents: ['engineer', 'reviewer'], workflows: ['quick', 'bugfix', 'feature'] },
-  full: { agents: ['engineer', 'reviewer', 'architect', 'designer'], workflows: ['quick', 'bugfix', 'feature', 'full-build'] },
+  empty: { agents: [] },
+  starter: { agents: ['engineer', 'reviewer'] },
+  full: { agents: ['engineer', 'reviewer', 'architect', 'designer'] },
 };
 const library = {
   agents: ['engineer', 'reviewer'].map((name) => ({ name, description: '', tools: [], prompt: '', source: 'builtin', path: '', overrides: [] })),
-  workflows: ['quick', 'bugfix', 'feature'].map((name) => ({ name, description: '', stages: [], source: 'builtin', path: '', overrides: [], raw: '' })),
-  errors: [],
 };
 const connections = {
   claude: { installed: true, version: '2.0.1', authenticated: true, authMethod: 'cli_login' },
@@ -62,10 +60,10 @@ const html = document.documentElement;
 describe('SettingsPage', () => {
   it('renders the workspace group with mode counts, and the group nav', async () => {
     mount();
-    for (const n of ['Built-in agents and workflows', 'New runs', 'Models']) expect(screen.getByRole('heading', { name: n })).toBeInTheDocument();
-    expect(await screen.findByText('0 agents · 0 workflows')).toBeInTheDocument();
-    expect(screen.getByText('2 agents · 3 workflows')).toBeInTheDocument();
-    expect(screen.getByText('4 agents · 4 workflows')).toBeInTheDocument();
+    for (const n of ['Built-in agents', 'Runs', 'Models']) expect(screen.getByRole('heading', { name: n })).toBeInTheDocument();
+    expect(await screen.findByText('0 agents')).toBeInTheDocument();
+    expect(screen.getByText('2 agents')).toBeInTheDocument();
+    expect(screen.getByText('4 agents')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: 'Settings groups' });
     expect(Array.from(nav.querySelectorAll('a')).map((a) => a.textContent)).toEqual(['General', 'Workspace', 'Connections']);
@@ -96,7 +94,7 @@ describe('SettingsPage', () => {
     fireEvent.change(await screen.findByLabelText('Fallback model'), { target: { value: 'haiku' } });
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(puts()[0].body).toEqual({ defaultModel: 'haiku' });
-    fireEvent.change(screen.getByLabelText('Parallel agents'), { target: { value: '12' } });
+    fireEvent.change(screen.getByLabelText('Runs working at once'), { target: { value: '12' } });
     await waitFor(() => expect(puts()).toHaveLength(2));
     expect(puts()[1].body).toEqual({ maxParallelRuns: 12 });
   });
@@ -123,24 +121,24 @@ describe('SettingsPage', () => {
     const gate = new Promise<void>((r) => { release = r; });
     routes['PUT /api/settings'] = async (b) => { await gate; return { json: { ...base, ...b } }; };
     const { setSettings } = mount();
-    const sw = await screen.findByRole('switch', { name: /Skip Review/ });
-    fireEvent.click(sw);
+    const sel = await screen.findByLabelText('Runs working at once');
+    fireEvent.change(sel, { target: { value: '3' } });
     expect(await screen.findByText('Saving…')).toBeInTheDocument();
     await act(async () => release());
     expect(await screen.findByText('Saved')).toBeInTheDocument();
     expect(puts()).toHaveLength(1);
-    expect(puts()[0].body).toEqual({ skipStages: ['review'] });
-    expect(setSettings).toHaveBeenCalledWith({ ...base, skipStages: ['review'] });
+    expect(puts()[0].body).toEqual({ maxParallelRuns: 3 });
+    expect(setSettings).toHaveBeenCalledWith({ ...base, maxParallelRuns: 3 });
   });
 
   it('shows the error and Retry on a failed save and reverts the control', async () => {
     routes['PUT /api/settings'] = () => ({ status: 400, json: { error: 'bad value', code: 'BAD_REQUEST' } });
     const { setSettings } = mount();
-    const sw = await screen.findByRole('switch', { name: /Skip Design/ });
-    fireEvent.click(sw);
+    const sel = await screen.findByLabelText('Runs working at once');
+    fireEvent.change(sel, { target: { value: '3' } });
     expect(await screen.findByText(/Couldn't save: bad value/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
-    expect(sw).not.toBeChecked();
+    expect((sel as HTMLSelectElement).value).toBe('6');
     expect(setSettings).not.toHaveBeenCalled();
   });
 
@@ -190,12 +188,6 @@ describe('SettingsPage', () => {
     expect(puts()[0].body).toEqual({ models: { architect: 'opus', engineer: 'haiku', reviewer: 'haiku' } });
   });
 
-  it('warns about a hidden default workflow without clearing it', async () => {
-    mount({ ...base, defaultWorkflow: 'full-build' });
-    expect(await screen.findByText(/“full-build” isn't available/)).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'full-build (unavailable)' })).toBeInTheDocument();
-    expect(puts()).toHaveLength(0);
-  });
 
   it('shows Claude status and runs the connection test', async () => {
     routes['POST /api/connections/claude/test'] = () => ({ json: { ok: true, message: 'Connection works', authMethod: 'cli_login', durationMs: 1800 } });
@@ -276,7 +268,7 @@ describe('SettingsPage', () => {
 
   it('empty mode card shows nothing built in', async () => {
     mount({ ...base, libraryMode: 'empty' });
-    expect(await screen.findByText('0 agents · 0 workflows')).toBeInTheDocument();
+    expect(await screen.findByText('0 agents')).toBeInTheDocument();
     expect(screen.getByText('Nothing built in.')).toBeInTheDocument();
     expect(screen.queryByText(/lead/i)).toBeNull();
   });

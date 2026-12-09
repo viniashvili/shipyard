@@ -22,6 +22,23 @@ pub enum ActivityKind {
     Tool,
 }
 
+/// A subagent started by an orchestrator session through its Agent tool. `id` is that tool call's id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SubagentEvent {
+    Started { id: String, agent: String, label: String },
+    Activity { id: String, kind: ActivityKind, text: String },
+    Finished { id: String, ok: bool, summary: String },
+}
+
+pub type SubagentFn = Arc<dyn Fn(SubagentEvent) + Send + Sync>;
+
+/// Keep the conversation so it can be continued: start it under this id, or resume it.
+#[derive(Clone, Debug)]
+pub enum Session {
+    New(String),
+    Resume(String),
+}
+
 pub struct AgentCall {
     pub cwd: PathBuf,
     pub system_prompt: String,
@@ -39,6 +56,11 @@ pub struct AgentCall {
     pub on_spawn: Arc<dyn Fn(u32) + Send + Sync>,
     /// Extra environment for the agent (e.g. a shared build cache).
     pub env: Vec<(String, String)>,
+    /// None: a one-off conversation that isn't saved.
+    pub session: Option<Session>,
+    /// A JSON file of subagents this session can call (`--agents`).
+    pub agents_file: Option<PathBuf>,
+    pub on_subagent: Option<SubagentFn>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -48,6 +70,7 @@ pub struct AgentResult {
     pub structured: Option<Value>,
     pub error: Option<String>,
     pub cancelled: bool,
+    pub session_id: Option<String>,
 }
 
 /// Env vars that would switch the Claude CLI from the subscription login to API billing.
@@ -151,12 +174,19 @@ pub fn agent_args(call: &AgentCall, system_prompt_file: &Path) -> Vec<String> {
         call.permission_mode.clone(),
         "--setting-sources".into(),
         call.setting_sources.clone(),
-        "--no-session-persistence".into(),
         "--tools".into(),
         tools.clone(),
         "--allowedTools".into(),
         tools,
     ];
+    match &call.session {
+        None => args.push("--no-session-persistence".into()),
+        Some(Session::New(id)) => args.extend(["--session-id".into(), id.clone()]),
+        Some(Session::Resume(id)) => args.extend(["--resume".into(), id.clone()]),
+    }
+    if let Some(f) = &call.agents_file {
+        args.extend(["--agents".into(), f.display().to_string()]);
+    }
     for d in &call.add_dirs {
         args.push("--add-dir".into());
         args.push(d.display().to_string());
@@ -224,6 +254,7 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
     let mut result: Option<AgentResult> = None;
     let mut last_text = String::new();
     let mut cancelled = false;
+    let mut session_id: Option<String> = None;
 
     loop {
         tokio::select! {
@@ -241,6 +272,14 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
                     let _ = f.write_all(format!("{line}\n").as_bytes()).await;
                 }
                 let Ok(ev) = serde_json::from_str::<Value>(line) else { continue };
+                if session_id.is_none() {
+                    session_id = ev.get("session_id").and_then(Value::as_str).map(String::from);
+                }
+                if let Some(f) = &call.on_subagent {
+                    for e in subagent_events(&ev, &call.cwd) {
+                        f(e);
+                    }
+                }
                 match ev.get("type").and_then(Value::as_str) {
                     Some("assistant") if ev.get("parent_tool_use_id").is_none_or(Value::is_null) => {
                         let blocks = ev.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -277,6 +316,7 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
                             structured,
                             error: (!ok).then(|| if result_text.is_empty() { subtype.to_string() } else { format!("{subtype}: {}", clip(&result_text, 500)) }),
                             cancelled: false,
+                            session_id: None,
                         });
                     }
                     _ => {}
@@ -293,9 +333,9 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
     };
 
     if cancelled || call.cancel.is_cancelled() {
-        return AgentResult { text: last_text, error: Some("cancelled".into()), cancelled: true, ..Default::default() };
+        return AgentResult { text: last_text, error: Some("cancelled".into()), cancelled: true, session_id, ..Default::default() };
     }
-    match result {
+    let mut out = match result {
         Some(mut r) => {
             if r.ok && call.json_schema.is_some() && r.structured.is_none() {
                 r.ok = false;
@@ -312,6 +352,45 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
             )),
             ..Default::default()
         },
+    };
+    out.session_id = session_id;
+    out
+}
+
+/// Subagent lifecycle and tool use in one stream-json event of an orchestrator session.
+pub fn subagent_events(ev: &Value, cwd: &Path) -> Vec<SubagentEvent> {
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
+    match (s(ev.get("type")).as_str(), s(ev.get("subtype")).as_str()) {
+        ("system", "task_started") if ev.get("tool_use_id").is_some() => vec![SubagentEvent::Started {
+            id: s(ev.get("tool_use_id")),
+            agent: s(ev.get("subagent_type")),
+            label: s(ev.get("description")),
+        }],
+        ("system", "task_notification") if ev.get("tool_use_id").is_some() => vec![SubagentEvent::Finished {
+            id: s(ev.get("tool_use_id")),
+            ok: s(ev.get("status")) == "completed",
+            summary: s(ev.get("summary")),
+        }],
+        ("assistant", _) => {
+            let Some(id) = ev.get("parent_tool_use_id").and_then(Value::as_str) else { return vec![] };
+            let blocks = ev.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
+            blocks
+                .iter()
+                .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let text = s(b.get("text"));
+                        (!text.trim().is_empty()).then(|| SubagentEvent::Activity { id: id.into(), kind: ActivityKind::Text, text: clip(text.trim(), 4000) })
+                    }
+                    Some("tool_use") => Some(SubagentEvent::Activity {
+                        id: id.into(),
+                        kind: ActivityKind::Tool,
+                        text: describe_tool(&s(b.get("name")), b.get("input").unwrap_or(&Value::Null), cwd),
+                    }),
+                    _ => None,
+                })
+                .collect()
+        }
+        _ => vec![],
     }
 }
 
@@ -340,6 +419,9 @@ mod tests {
             on_activity: Arc::new(|_, _| {}),
             on_spawn: Arc::new(|_| {}),
             env: vec![],
+            session: None,
+            agents_file: None,
+            on_subagent: None,
         }
     }
 

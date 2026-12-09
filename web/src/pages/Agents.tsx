@@ -2,18 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Bot, ChevronDown, ChevronRight } from 'lucide-react';
 import { api, useConnected, useLastActions, useLive, type LogEvent, type Run } from '../api.ts';
 import { InvocationLog, Link, duration } from '../components.tsx';
-import { AgentIcon } from '../icons.tsx';
+import { AgentIcon, agentLabel } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
 import { firstLine } from '../util.ts';
 import { modelLabel } from '../models.ts';
 import type { Invocation } from '../types.ts';
 
-const stageName = (id: string) => {
-  const m = /^follow-up-(\d+)-(.+)$/.exec(id);
-  const t = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
-  return m ? `Follow-up ${m[1]} · ${t(m[2])}` : t(id);
-};
 const shorten = (text: string) => text.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1');
 
 export interface Row { run: Run; inv: Invocation; project: string }
@@ -79,8 +74,7 @@ export function AgentRow({ row, action, showProject }: { row: Row; action: strin
   const [open, setOpen] = useState(false);
   const [events, setEvents] = useState<LogEvent[]>();
   const buffer = useRef<LogEvent[]>([]);
-  const task = inv.taskId ? run.tasks.find((t) => t.id === inv.taskId) : undefined;
-  const where = task ? `Task: ${task.title}` : `Stage: ${stageName(inv.stageId)}`;
+  const where = inv.label;
   const elapsed = duration(inv.startedAt);
 
   useLive((m) => {
@@ -115,7 +109,7 @@ export function AgentRow({ row, action, showProject }: { row: Row; action: strin
       >
         <AgentIcon name={inv.agent} size="lg" />
         <div className="agent-main">
-          <div className="agent-name">{inv.agent} <span className="mono small muted">{modelLabel(inv.model)}{inv.effort ? ` · ${inv.effort}` : ''}</span></div>
+          <div className="agent-name">{agentLabel(inv.agent)} <span className="mono small muted">{modelLabel(inv.model)}{inv.effort ? ` · ${inv.effort}` : ''}</span></div>
           <div className="sub agent-action">{action}</div>
           <div className="sub agent-where">{showProject && `${project} · `}<span className="agent-prompt">{firstLine(run.prompt)} · </span>{where}</div>
         </div>

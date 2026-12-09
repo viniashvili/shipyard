@@ -12,36 +12,23 @@ use crate::paths::{ensure_dir, expand_home, now, project_orch_dir, projects_file
 use crate::types::{Project, ProjectConfig};
 
 pub const DEFAULT_CONFIG_YAML: &str = r#"# Shipyard — per-project settings.
-# Agents and workflows placed in .orchestrator/agents and .orchestrator/workflows
-# override the global and built-in ones with the same name, for this project only.
+# Agents placed in .orchestrator/agents override the global and built-in ones with the
+# same name, for this project only.
 
 # Facts every agent should know about this project (stack, conventions, gotchas).
 context: |
 
-# Command that runs the test suite (optional). Shipyard runs it once per verification round for all testers.
+# Command that runs the test suite (optional; detected from the project when empty).
+# Shipyard runs it on the finished work, and a run fails when it fails.
 testCommand:
 
-# Command that starts the app for verification (optional), e.g.  npm run dev -- --port $PORT
-# Shipyard runs it with a free port in $PORT (or {PORT}) so testers share one running app.
-# previewCommand:
-
-# Path prefixes that count as UI, e.g. [web/]. Browser checks only run when a change touches them.
-# Without it, UI file types count (.tsx, .jsx, .vue, .svelte, .css, .html, …).
-# uiPaths: []
-
-# Workflow used when you don't pick one: auto | feature | bugfix | quick | <your own>
-defaultWorkflow: auto
-
-# Per-agent model overrides, e.g.  architect: opus
+# Per-agent model overrides, e.g.  architect: opus  (lead: the orchestrator and the chat)
 models: {}
-
-# Max agents running at the same time for one run.
-maxParallelAgents: 3
 
 # Which Claude Code settings agents load: "project" keeps your personal plugins/hooks out.
 settingSources: project
 
-# Start the lead's run proposals immediately instead of waiting for you to press Start.
+# Start the chat's run proposals immediately instead of waiting for you to press Start.
 # chatAutoStart: false
 
 # Compact a chat (handoff first) before the next message when its context is nearly full.
@@ -52,9 +39,6 @@ settingSources: project
 
 # Library agents enabled for this project, by name. Agents in .orchestrator/agents are always on.
 enabledAgents: []
-
-# Library workflows enabled for this project, by name. Workflows in .orchestrator/workflows are always on.
-enabledWorkflows: []
 "#;
 
 pub const DEFAULT_COMPACT_THRESHOLD: u32 = 80;
@@ -93,7 +77,6 @@ pub async fn add_project(dir: &str, init_git: bool, name: Option<String>) -> Res
     let path = abs.display().to_string();
     let orch = project_orch_dir(&path);
     ensure_dir(&orch.join("agents"))?;
-    ensure_dir(&orch.join("workflows"))?;
     let cfg = orch.join("config.yaml");
     let mut projects = list_projects();
     let registered = projects.iter().find(|p| p.path == path).cloned();
@@ -197,21 +180,14 @@ pub fn remove_config_key(raw: &str, key: &str) -> String {
     if out.is_empty() { String::new() } else { out.join("\n") + "\n" }
 }
 
-/// For a config that lacks the enabled lists, the text with both set to `[]`; None if nothing to do
-/// (lists present, or the YAML is broken).
+/// For a config that lacks the enabled list, the text with it set to `[]`; None if nothing to do
+/// (list present, or the YAML is broken).
 fn opt_in_config(raw: &str) -> Option<String> {
     let cfg = serde_yaml::from_str::<Option<ProjectConfig>>(raw).ok()?.unwrap_or_default();
-    if cfg.enabled_agents.is_some() && cfg.enabled_workflows.is_some() {
+    if cfg.enabled_agents.is_some() {
         return None;
     }
-    let mut out = raw.to_string();
-    if cfg.enabled_agents.is_none() {
-        out = set_config_list(&out, "enabledAgents", &[]);
-    }
-    if cfg.enabled_workflows.is_none() {
-        out = set_config_list(&out, "enabledWorkflows", &[]);
-    }
-    Some(remove_config_key(&out, "disabledAgents"))
+    Some(remove_config_key(&set_config_list(raw, "enabledAgents", &[]), "disabledAgents"))
 }
 
 /// Replace (or append) top-level `key:` with a one-line flow list, e.g. `disabledAgents: ["a", "b"]`.
@@ -317,10 +293,8 @@ mod tests {
     fn enabled_lists_parse_and_default_config_is_opt_in() {
         let cfg: ProjectConfig = serde_yaml::from_str("enabledAgents: [a, b]\n").unwrap();
         assert_eq!(cfg.enabled_agents.as_deref(), Some(&["a".to_string(), "b".to_string()][..]));
-        assert_eq!(cfg.enabled_workflows, None);
         let default: ProjectConfig = serde_yaml::from_str::<Option<ProjectConfig>>(DEFAULT_CONFIG_YAML).unwrap().unwrap();
         assert_eq!(default.enabled_agents, Some(vec![]));
-        assert_eq!(default.enabled_workflows, Some(vec![]));
         assert_eq!(default.disabled_agents, None);
         let v: Value = serde_yaml::from_str("enabledAgents: x\n").unwrap();
         assert!(serde_yaml::from_value::<ProjectConfig>(v).is_err());
@@ -339,11 +313,8 @@ mod tests {
         let out = opt_in_config("budgetUsd: 1\ndisabledAgents: [x]\n").unwrap();
         let cfg: ProjectConfig = serde_yaml::from_str(&out).unwrap();
         assert_eq!(cfg.enabled_agents, Some(vec![]));
-        assert_eq!(cfg.enabled_workflows, Some(vec![]));
         assert!(!out.contains("disabledAgents"));
-        let partial = opt_in_config("enabledAgents: [a]\n").unwrap();
-        assert!(partial.contains("enabledAgents: [\"a\"]") || partial.contains("enabledAgents: [a]"));
-        assert!(partial.contains("enabledWorkflows: []"));
+        assert_eq!(opt_in_config("enabledAgents: [a]\n"), None);
         assert!(opt_in_config(DEFAULT_CONFIG_YAML).is_none());
         assert!(opt_in_config("budgetUsd: [oops\n").is_none());
     }

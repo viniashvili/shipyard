@@ -1,9 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
-import { api, ApiError, type AgentDef, type WorkflowDef } from '../api.ts';
+import { api, ApiError, type AgentDef } from '../api.ts';
 import type { GenerateResult, GeneratedAgent, ReviseRequest } from '../types.ts';
 import { Modal } from '../components.tsx';
-import { StageTrack } from './StageTrack.tsx';
 import { diffLines, diffList, type DiffLine } from '../diff.ts';
 import { useUi } from '../ui.tsx';
 import { modelLabel, settingsChatModel } from '../models.ts';
@@ -12,13 +11,9 @@ const MAX_INSTRUCTION = 4000;
 const COLLAPSE_OVER = 6;
 const CONTEXT = 2;
 
-type Kind = 'agent' | 'workflow';
-type Current = AgentDef | WorkflowDef;
-type Result = Extract<GenerateResult, { kind: 'agent' }> | Extract<GenerateResult, { kind: 'workflow' }>;
-
 /** "Edit with AI" button plus its modal. */
-export function EditWithAiButton({ kind, current, projectId, dirty, onApplied, variant = 'button' }: {
-  kind: Kind; current: Current; projectId?: string; dirty?: boolean; onApplied: (name: string) => void;
+export function EditWithAiButton({ current, projectId, dirty, onApplied, variant = 'button' }: {
+  current: AgentDef; projectId?: string; dirty?: boolean; onApplied: (name: string) => void;
   /** `tool`: styled for a `.toolbar`. */
   variant?: 'button' | 'tool';
 }) {
@@ -29,7 +24,7 @@ export function EditWithAiButton({ kind, current, projectId, dirty, onApplied, v
         ? <button type="button" className="tool-btn" onClick={() => setOpen(true)}><Sparkles size={14} className="ai" aria-hidden /> Edit with AI</button>
         : <button type="button" className="btn small" onClick={() => setOpen(true)}><Sparkles size={13} aria-hidden /> Edit with AI</button>}
       {open && (
-        <EditWithAi kind={kind} current={current} projectId={projectId} dirty={dirty}
+        <EditWithAi current={current} projectId={projectId} dirty={dirty}
           onClose={() => setOpen(false)} onApplied={(n) => { setOpen(false); onApplied(n); }} />
       )}
     </>
@@ -38,7 +33,7 @@ export function EditWithAiButton({ kind, current, projectId, dirty, onApplied, v
 
 const show = (v: unknown, empty: string) => (v === undefined || v === null || v === '' ? empty : String(v));
 
-function savesHint(current: Current, projectId: string | undefined): string {
+function savesHint(current: AgentDef, projectId: string | undefined): string {
   if (projectId) {
     return current.source === 'project'
       ? "Applying replaces this project's definition."
@@ -49,8 +44,8 @@ function savesHint(current: Current, projectId: string | undefined): string {
     : 'Applying replaces the global definition.';
 }
 
-export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied, embedded }: {
-  kind: Kind; current: Current; projectId?: string; dirty?: boolean; onClose: () => void; onApplied: (name: string) => void;
+export function EditWithAi({ current, projectId, dirty, onClose, onApplied, embedded }: {
+  current: AgentDef; projectId?: string; dirty?: boolean; onClose: () => void; onApplied: (name: string) => void;
   /** Rendered inside another dialog: no Modal of its own, and its buttons sit at the end of the content. */
   embedded?: boolean;
 }) {
@@ -61,7 +56,7 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
   const settings = useUi()?.settings;
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState('');
-  const [result, setResult] = useState<Result>();
+  const [result, setResult] = useState<GeneratedAgent>();
   const [saving, setSaving] = useState(false);
   const [applyError, setApplyError] = useState('');
   const abort = useRef<AbortController | null>(null);
@@ -81,10 +76,10 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
     setStatus('loading');
     setError('');
     try {
-      const body: ReviseRequest = { kind, name, instruction, projectId };
+      const body: ReviseRequest = { name, instruction, projectId };
       const r = await api<GenerateResult>('POST', '/library/revise', body, ctl.signal);
       if (ctl.signal.aborted) return;
-      setResult(r as Result);
+      setResult(r.agent);
       setApplyError('');
       setStatus('idle');
       setPhase('preview');
@@ -108,7 +103,10 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
     onClose();
   };
 
-  const changes = useMemo(() => (result ? summarize(kind, current, result) : { count: 0, label: '' }), [kind, current, result]);
+  const changes = useMemo(() => {
+    const n = result ? Object.values(agentFieldsChanged(current, result)).filter(Boolean).length : 0;
+    return { count: n, label: `${n} ${n === 1 ? 'field' : 'fields'} changed` };
+  }, [current, result]);
 
   const apply = async () => {
     if (!result || saving || changes.count === 0) return;
@@ -118,15 +116,11 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
     const q = projectId ? `?project=${projectId}` : '';
     const layer = projectId ? 'project' : 'global';
     try {
-      if (result.kind === 'agent') {
-        const a = result.agent;
-        await api('PUT', `/library/agents${q}`, {
-          layer,
-          agent: { name, description: a.description, model: a.model, effort: a.effort || undefined, tools: a.tools, prompt: a.prompt },
-        });
-      } else {
-        await api('PUT', `/library/workflows${q}`, { layer, raw: result.raw });
-      }
+      const a = result;
+      await api('PUT', `/library/agents${q}`, {
+        layer,
+        agent: { name, description: a.description, model: a.model, effort: a.effort || undefined, tools: a.tools, prompt: a.prompt },
+      });
       onApplied(name);
     } catch (e) {
       setApplyError((e as Error).message);
@@ -149,7 +143,7 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
         <section className={`gen-box${embedded ? ' plain' : ''}`} aria-busy={loading}>
           <label htmlFor={`${id}-text`}>What should change?</label>
           <textarea id={`${id}-text`} ref={area} rows={4} autoFocus value={text} readOnly={loading}
-            placeholder={kind === 'agent' ? 'Make this agent stricter about tests' : 'Add a review stage before the final build'}
+            placeholder="Make this agent stricter about tests"
             aria-invalid={tooLong || undefined}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } }} />
@@ -185,15 +179,8 @@ export function EditWithAi({ kind, current, projectId, dirty, onClose, onApplied
             {changes.count > 0 && <span className="badge">{changes.label}</span>}
           </div>
           {changes.count === 0 && <p className="note info">The AI returned the same definition. Nothing would change.</p>}
-          {result.kind === 'workflow' && result.missingAgents.length > 0 && (
-            <p className="note warn">
-              This workflow needs {result.missingAgents.map((a) => `“${a}”`).join(', ')}, which {result.missingAgents.length === 1 ? "isn't" : "aren't"} in the {projectId ? 'project' : 'library'}.
-            </p>
-          )}
           <p className="hint">{savesHint(current, projectId)}</p>
-          {result.kind === 'agent'
-            ? <AgentDiff before={current as AgentDef} after={result.agent} />
-            : <WorkflowDiff before={current as WorkflowDef} after={result} />}
+          <AgentDiff before={current} after={result} />
           {applyError && <div className="note bad" role="alert">{applyError}</div>}
         </div>
       )}
@@ -212,20 +199,6 @@ function agentFieldsChanged(a: AgentDef, b: GeneratedAgent) {
     tools: removed.length + added.length > 0,
     prompt: a.prompt !== b.prompt,
   };
-}
-
-function summarize(kind: Kind, current: Current, r: Result): { count: number; label: string } {
-  if (kind === 'agent' && r.kind === 'agent') {
-    const n = Object.values(agentFieldsChanged(current as AgentDef, r.agent)).filter(Boolean).length;
-    return { count: n, label: `${n} ${n === 1 ? 'field' : 'fields'} changed` };
-  }
-  if (r.kind === 'workflow') {
-    const d = diffLines((current as WorkflowDef).raw, r.raw);
-    const add = d.filter((l) => l.type === 'add').length;
-    const del = d.filter((l) => l.type === 'del').length;
-    return { count: add + del, label: `+${add} −${del} lines` };
-  }
-  return { count: 0, label: '' };
 }
 
 function Field({ label, changed, children }: { label: string; changed: boolean; children: React.ReactNode }) {
@@ -292,24 +265,6 @@ function AgentDiff({ before, after }: { before: AgentDef; after: GeneratedAgent 
         <DiffView lines={diffLines(before.prompt, after.prompt)} />
       </Field>
       {unchanged.length > 0 && <p className="hint">Unchanged: {unchanged.join(', ')}</p>}
-    </div>
-  );
-}
-
-function WorkflowDiff({ before, after }: { before: WorkflowDef; after: Extract<Result, { kind: 'workflow' }> }) {
-  const stages = after.workflow.stages as { id: string; type: string; agent?: string; fixAgent?: string; maxParallel?: number; optional?: boolean }[];
-  const old = new Map(before.stages.map((s) => [s.id, JSON.stringify(s)]));
-  const tag = (s: unknown & { id: string }) => (!old.has(s.id) ? 'new' : old.get(s.id) !== JSON.stringify(s) ? 'changed' : '');
-  return (
-    <div className="diff-fields">
-      <section className="diff-field">
-        <h4>Proposed stages</h4>
-        <StageTrack stages={stages} label="Proposed pipeline" note={(s) => tag(s) || undefined} />
-      </section>
-      <section className="diff-field">
-        <h4>Definition</h4>
-        <DiffView lines={diffLines(before.raw, after.raw)} />
-      </section>
     </div>
   );
 }

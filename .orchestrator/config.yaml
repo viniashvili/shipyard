@@ -13,22 +13,13 @@ context: |
     cargo run -q -p shipyard-cli -- serve &           # then http://127.0.0.1:4399
   Register a scratch project with: curl -X POST localhost:4399/api/projects -H 'content-type: application/json'
   -d '{"path":"<a temp git repo>","initGit":true}'. Real agent runs and chat messages cost money: use
-  "modelOverride":"haiku" for runs and set models: {lead: haiku} in the scratch project's config (it sets the chat and triage model;
+  "modelOverride":"haiku" for runs and set models: {lead: haiku} in the scratch project's config (it sets the chat and orchestrator model;
   Settings > Chat model does the same globally).
   Check the UI with headless Chrome against port 4399. Stop the server when done.
   src-tauri needs its bundled CLI to compile; test with `cargo test -p crew`, not the whole workspace.
 
-# Command that runs the test suite (optional). Shipyard runs it once per verification round for all testers.
+# Command that runs the test suite. Shipyard runs it on the finished work; a run fails when it fails.
 testCommand: cargo test -p crew && npm run typecheck
-
-# Starts a throwaway Shipyard from the worktree for verification (scratch data dir, free port from Shipyard).
-previewCommand: npm install --no-audit --no-fund --prefer-offline --silent && npm run build --silent && ORCH_HOME=$(mktemp -d) cargo run -q -p shipyard-cli -- serve
-
-# The UI lives in web/: browser checks only when a change touches it.
-uiPaths: [web/]
-
-# Workflow used when you don't pick one: auto | feature | bugfix | quick | <your own>
-defaultWorkflow: auto
 
 # Per-agent model overrides, e.g.  architect: opus
 models: {}
@@ -36,10 +27,6 @@ models: {}
 # Stop a run when its total cost passes this many USD.
 budgetUsd: 20
 
-# Max agents running at the same time for one run.
-maxParallelAgents: 3
-
 # Which Claude Code settings agents load: "project" keeps your personal plugins/hooks out.
 settingSources: project
-enabledAgents: ["architect", "backend-engineer", "designer", "engineer", "frontend-engineer", "integrator", "product-manager", "reviewer", "tester"]
-enabledWorkflows: ["bugfix", "feature", "quick"]
+enabledAgents: ["architect", "backend-engineer", "designer", "engineer", "frontend-engineer", "product-manager", "reviewer", "tester"]

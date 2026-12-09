@@ -11,7 +11,7 @@ let routes: Record<string, (body: any) => Resp>;
 let calls: { key: string; body: any }[];
 
 const proj = (id: string) => ({ id, name: `P-${id}`, path: `/tmp/${id}`, exists: true });
-const run = (id: string, projectId: string) => ({ id, projectId, prompt: 'x', status: 'running', branch: 'b/main', updatedAt: '2026-01-01T00:00:00Z', stages: [], invocations: [], tasks: [], criteria: [] });
+const run = (id: string, projectId: string) => ({ id, projectId, prompt: 'x', status: 'running', branch: 'b/main', updatedAt: '2026-01-01T00:00:00Z', invocations: [] });
 
 beforeEach(() => {
   calls = [];
@@ -73,7 +73,7 @@ describe('New chat entry points', () => {
     const { ChatTab } = await import('./Chat.tsx');
     const proposal: ChatMessage = {
       id: 'm1', kind: 'proposal', createdAt: '2026-01-01',
-      proposal: { id: 'p1', kind: 'run', prompt: 'Do it', workflow: 'auto', status: 'pending' },
+      proposal: { id: 'p1', kind: 'run', prompt: 'Do it', status: 'pending' },
     } as unknown as ChatMessage;
     routes['GET /api/projects/a/chats'] = () => ({ json: [{ id: 'c1', title: 'T', updatedAt: '2026-01-01' }] });
     routes['GET /api/projects/a/chats/c1'] = () => ({ json: { chat: { id: 'c1', title: 'T', updatedAt: '2026-01-01' }, messages: [proposal] } });

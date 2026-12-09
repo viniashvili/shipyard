@@ -1,5 +1,5 @@
-//! Built-in system agents: `harbormaster` (project chat) and `pilot` (run triage). They exist only in code,
-//! are never part of any library listing and cannot be overridden by a user file of the same name.
+//! The built-in chat assistant, `harbormaster`. It exists only in code, is never part of any library listing
+//! and cannot be overridden by a user file of the same name.
 
 use indexmap::IndexMap;
 
@@ -8,15 +8,7 @@ use crate::settings::{self, Settings};
 use crate::types::{AgentDef, Layer, Project};
 
 pub const HARBORMASTER: &str = "harbormaster";
-pub const PILOT: &str = "pilot";
 pub const CHAT_MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
-pub const EMPTY_LIBRARY_MSG: &str =
-    "No agents or workflows are available yet. Ask the user to create an agent or workflow first, for example with Generate with AI.";
-
-pub fn is_system_agent(name: &str) -> bool {
-    name == HARBORMASTER || name == PILOT
-}
-
 fn system_agent(name: &str, description: &str, prompt: &str) -> AgentDef {
     AgentDef {
         name: name.into(),
@@ -33,15 +25,6 @@ fn system_agent(name: &str, description: &str, prompt: &str) -> AgentDef {
 
 pub fn harbormaster() -> AgentDef {
     system_agent(HARBORMASTER, "Project chat assistant.", include_str!("../prompts/harbormaster.md"))
-}
-
-pub fn pilot() -> AgentDef {
-    system_agent(PILOT, "Run triage.", include_str!("../prompts/pilot.md"))
-}
-
-/// The pilot reading a follow-up on a stopped run: resume, skip stages, or new work.
-pub fn router() -> AgentDef {
-    system_agent(PILOT, "Follow-up routing.", include_str!("../prompts/router.md"))
 }
 
 /// Some(normalized) when `m` (trimmed, lowercased) is one of `CHAT_MODELS`.
@@ -117,12 +100,10 @@ mod tests {
 
     #[test]
     fn system_agents_have_prompts_without_lead() {
-        for a in [harbormaster(), pilot(), router()] {
-            assert!(!a.prompt.trim().is_empty());
-            assert!(!a.prompt.to_lowercase().contains("lead"), "{}", a.name);
-            assert_eq!(a.effort, None);
-            assert_eq!(a.tools, ["Read", "Glob", "Grep"]);
-        }
-        assert!(is_system_agent("pilot") && is_system_agent("harbormaster") && !is_system_agent("lead"));
+        let a = harbormaster();
+        assert!(!a.prompt.trim().is_empty());
+        assert!(!a.prompt.to_lowercase().contains("lead"), "{}", a.name);
+        assert_eq!(a.effort, None);
+        assert_eq!(a.tools, ["Read", "Glob", "Grep"]);
     }
 }

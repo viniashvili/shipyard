@@ -1,38 +1,26 @@
-import { resolved } from '../types.ts';
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronDown, ChevronRight, FileText, GitBranch, Play, Rocket, ShieldCheck, SkipForward, Square, Trash2, X } from 'lucide-react';
-import { ApiError, api, navigate, useFetch, useLive, type Library, type LogEvent, type Run } from '../api.ts';
-import { Chev, Action, ApprovalControls, ErrorNote, InvocationLog, Markdown, Modal, ago, duration } from '../components.tsx';
-import { AgentIcon, StatusIcon, agentLabel, runState, toneOf } from '../icons.tsx';
-import { TaskList } from './TaskList.tsx';
+import { useEffect, useState } from 'react';
+import { ArrowUp, ChevronRight, FileText, Play, Rocket, Square, Trash2 } from 'lucide-react';
+import { ApiError, api, navigate, useFetch, useLive, type Run } from '../api.ts';
+import { Chev, Action, ErrorNote, Markdown, Modal, duration } from '../components.tsx';
+import { AgentIcon, StatusIcon, agentLabel, runState } from '../icons.tsx';
 import { useUi } from '../ui.tsx';
 import { Topbar } from '../App.tsx';
-import { AgentRows, useRunningAgents, type Row } from './Agents.tsx';
-import { filterByRound, firstLine, roundOf, unfence } from '../util.ts';
-import type { FollowUpSize, StageDef, StageState } from '../types.ts';
+import { firstLine, unfence } from '../util.ts';
 
 interface ChangedFile { path: string; added: number; removed: number; binary?: boolean }
 interface RunDiff { stat: string; patch: string; files?: ChangedFile[] }
-const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ');
-const FU_STAGE = /^follow-up-(\d+)-(.+)$/;
-const followUpOf = (stageId: string) => { const m = FU_STAGE.exec(stageId); return m ? Number(m[1]) : undefined; };
-/** "follow-up-2-spec" → "Follow-up 2 · Spec"; other ids as before. */
-const stageTitle = (id: string) => { const m = FU_STAGE.exec(id); return m ? `Follow-up ${m[1]} · ${title(m[2])}` : title(id); };
+type Inv = Run['invocations'][number];
 
 export function RunPage({ id }: { id: string }) {
   const ui = useUi();
   const runQ = useFetch<Run>(`/runs/${id}`);
   const run = runQ.data;
-  const events = useFetch<LogEvent[]>(`/runs/${id}/events`);
-  const lib = useFetch<Library>(run ? `/library?project=${run.projectId}` : null, [run?.projectId]);
   const artifacts = useFetch<{ name: string; size: number }[]>(`/runs/${id}/artifacts`, [run?.updatedAt]);
   const [open, setOpen] = useState<string>();
   const [, tick] = useState(0);
-  const running = useRunningAgents().filter((r) => r.run.id === id);
 
   useLive((m) => {
     if (m.type === 'run' && m.run.id === id) runQ.setData(m.run);
-    if (m.type === 'log' && m.runId === id) events.setData((prev) => [...(prev ?? []), m.event]);
   }, [id]);
 
   useEffect(() => {
@@ -45,68 +33,14 @@ export function RunPage({ id }: { id: string }) {
   if (!run) return <><Topbar title="Run" /><div className="page muted">Loading…</div></>;
 
   const project = ui.projects.find((p) => p.id === run.projectId);
-  const wf = lib.data?.workflows.find((w) => w.name === run.workflow);
-  // A full follow-up's stages are the workflow's own, prefixed with follow-up-N-.
-  const defOf = (sid: string) => {
-    const m = FU_STAGE.exec(sid);
-    const full = m && run.followUps?.find((f) => f.n === Number(m[1]))?.route?.size === 'full';
-    return wf?.stages.find((s) => s.id === (full ? m[2] : sid));
-  };
   const state = runState(run);
-  const current = run.stages.find((s) => s.status === 'running' || s.status === 'awaiting_approval');
-  const files = artifacts.data?.map((a) => a.name) ?? [];
-  // While verification waits for your review, the criteria (with their review buttons) sit right under it.
-  const reviewStage = run.stages.find((s) => s.type === 'verify' && s.status === 'awaiting_approval');
-  const criteriaAfter = reviewStage?.id ?? run.stages.find((s) => defOf(s.id)?.output === 'criteria')?.id ?? run.stages[0]?.id;
-  const original = run.stages.filter((s) => followUpOf(s.id) === undefined);
-  const nums = [...new Set([...(run.followUps ?? []).map((f) => f.n), ...run.stages.flatMap((s) => followUpOf(s.id) ?? [])])].sort((x, y) => x - y);
-  const groups = nums.map((n) => ({
-    n,
-    info: run.followUps?.find((f) => f.n === n),
-    stages: run.stages.filter((s) => followUpOf(s.id) === n),
-    run: { ...run, tasks: run.tasks.filter((t) => t.followUp === n) },
-  }));
-  const originalRun = groups.length ? { ...run, tasks: run.tasks.filter((t) => t.followUp === undefined) } : run;
-
-  const renderStages = (stages: StageState[], scoped: Run, withCriteria: boolean) => {
-    const skipped = stages.filter((s) => s.status === 'skipped');
-    const upcoming = stages.filter((s) => s.status === 'pending');
-    return (
-      <>
-        {stages.filter((s) => s.status !== 'pending' && s.status !== 'skipped').map((st) => (
-          <div key={st.id} className="stack" style={{ gap: 18 }}>
-            {st.type === 'fanout' ? (
-              <TaskList tasks={scoped.tasks} expandable />
-            ) : (
-              <StageBlock run={scoped} st={st} def={defOf(st.id)} files={files} events={events.data ?? []} onOpen={setOpen} />
-            )}
-            {withCriteria && st.id === criteriaAfter && run.criteria.length > 0 && <Criteria run={run} />}
-          </div>
-        ))}
-        {(skipped.length > 0 || upcoming.length > 0) && (
-          <p className="hint">
-            {upcoming.length > 0 && <>Up next: {upcoming.map((s) => s.id).join(' › ')}</>}
-            {upcoming.length > 0 && skipped.length > 0 && ' · '}
-            {skipped.length > 0 && <>Skipped: {skipped.map((s) => s.id).join(', ')}</>}
-          </p>
-        )}
-      </>
-    );
-  };
+  const current = [...run.invocations].reverse().find((i) => i.status === 'running' && i.agent !== 'orchestrator');
   const act = (route: string) => () => api('POST', `/runs/${id}/${route}`);
-  const stopped = ['failed', 'interrupted', 'cancelled'].includes(run.status);
-  // The stage a resume would start with: the one to offer skipping.
-  const nextUp = stopped ? run.stages.find((s) => ['failed', 'running', 'pending', 'awaiting_approval'].includes(s.status)) : undefined;
-  const skipNext = nextUp && (
-    <Action kind="ghost" confirm={`Skip "${stageTitle(nextUp.id)}" and continue from the next stage?`} onRun={() => api('POST', `/runs/${id}/skip`, { stageId: nextUp.id })}>
-      <SkipForward size={14} /> Skip {stageTitle(nextUp.id).toLowerCase()}
-    </Action>
-  );
 
   return (
     <>
       <Topbar
-        icon={current?.agent ? <AgentIcon name={current.agent} stageId={current.id} /> : <StatusIcon status={run.merged ? 'done' : run.status} size={17} />}
+        icon={current ? <AgentIcon name={current.agent} /> : <StatusIcon status={run.merged ? 'done' : run.status} size={17} />}
         title={firstLine(run.prompt)}
         sub={project?.name}
         actions={
@@ -114,17 +48,17 @@ export function RunPage({ id }: { id: string }) {
             <span className={`badge tone-${{ blue: 'run', red: 'bad', amber: 'warn', green: 'ok', violet: 'accent', muted: 'muted' }[state.tone]}`}>
               {state.label}
             </span>
-            {['running', 'queued', 'awaiting_approval'].includes(run.status) && (
+            {['running', 'queued'].includes(run.status) && (
               <Action kind="ghost" confirm="Stop all agents in this run?" destructive onRun={act('cancel')}><Square size={14} /> Stop</Action>
             )}
             {['failed', 'interrupted', 'cancelled'].includes(run.status) && (
-              <><Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>{skipNext}</>
+              <Action kind="primary" onRun={act('resume')}><Play size={14} /> Resume</Action>
             )}
             {run.status === 'completed' && !run.merged && (
               <LaunchButton run={run} projectPath={project?.path} />
             )}
             {!['running', 'queued'].includes(run.status) && (
-              <Action kind="ghost" confirm="Delete this run with its worktrees, branches and artifacts?" destructive
+              <Action kind="ghost" confirm="Delete this run with its worktree, branch and artifacts?" destructive
                 onRun={async () => { await api('DELETE', `/runs/${id}`); navigate(project ? `/projects/${project.id}` : '/'); }}>
                 <Trash2 size={14} />
               </Action>
@@ -133,41 +67,45 @@ export function RunPage({ id }: { id: string }) {
         }
       />
       <div className="scroll">
-          <Timeline key={run.id} run={run} current={current} defOf={defOf} files={files} events={events.data ?? []} criteriaStage={criteriaAfter}
-            onOpen={setOpen} />
+        <Timeline key={run.id} run={run} files={artifacts.data?.map((a) => a.name) ?? []} onOpen={setOpen} />
       </div>
       {open && <ArtifactModal runId={id} name={open} version={run.updatedAt} onClose={() => setOpen(undefined)} />}
     </>
   );
 }
 
-// ---------------------------------------------------------------- simple view
+/** One orchestrator session and the agent calls it made: they show first, its own box (live, then its report) last. */
+interface Session { orchestrator?: Inv; calls: Inv[]; followUp?: number }
 
-/** The run page by default: the prompt, then each agent call in order (live while it runs, its output once done),
- *  acceptance criteria folded in, one card for what needs you, and the reply box. */
-function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }: {
-  run: Run; current?: StageState; defOf: (sid: string) => StageDef | undefined; files: string[]; events: LogEvent[];
-  criteriaStage?: string; onOpen: (f: string) => void;
-}) {
-  const invs = run.invocations;
-  const firstOfFollowUp = new Map<number, string>();
-  for (const i of invs) {
-    const n = followUpOf(i.stageId);
-    if (n !== undefined && !firstOfFollowUp.has(n)) firstOfFollowUp.set(n, i.id);
+function sessions(invs: Inv[]): Session[] {
+  const out: Session[] = [];
+  for (const inv of invs) {
+    if (inv.agent === 'orchestrator') {
+      const m = /^Follow-up (\d+)$/.exec(inv.label);
+      out.push({ orchestrator: inv, calls: [], followUp: m ? Number(m[1]) : undefined });
+    } else {
+      // Runs from before the orchestrator have agent calls without one.
+      if (!out.length) out.push({ calls: [] });
+      out[out.length - 1].calls.push(inv);
+    }
   }
-  const acAfter = criteriaStage ? [...invs].reverse().find((i) => i.stageId === criteriaStage)?.id : undefined;
-  const pendingFollowUps = (run.followUps ?? []).filter((f) => !firstOfFollowUp.has(f.n));
+  return out;
+}
+
+/** The run page: the prompt, then each orchestrator session (its agents' calls, then its report), your follow-ups
+ *  in between, one card for where the run stands, and the reply box. */
+function Timeline({ run, files, onOpen }: { run: Run; files: string[]; onOpen: (f: string) => void }) {
+  const groups = sessions(run.invocations);
+  const shown = new Set(groups.flatMap((g) => (g.followUp === undefined ? [] : [g.followUp])));
+  const pending = (run.followUps ?? []).filter((f) => !shown.has(f.n));
   const working = run.status === 'running' || run.status === 'queued';
-  const waitingVerify = current?.status === 'awaiting_approval' && current.type === 'verify';
-  const produced = current ? (defOf(current.id)?.produces ?? []).filter((f) => files.includes(f)) : [];
-  const checks = run.criteria.length;
-  const passed = run.criteria.filter((c) => c.status === 'pass').length;
   // Calls are open; click one to fold it.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const isOpen = (id: string) => toggled[id] ?? true;
-  const followUpBubble = (n: number) => {
+  const call = (inv: Inv) => <Call key={inv.id} inv={inv} open={isOpen(inv.id)} onToggle={() => setToggled((t) => ({ ...t, [inv.id]: !isOpen(inv.id) }))} />;
+  const bubble = (n: number) => {
     const f = run.followUps?.find((x) => x.n === n);
-    return f ? <div className="bubble">{f.message}</div> : null;
+    return f ? <div key={`f${n}`} className="bubble">{f.message}</div> : null;
   };
 
   return (
@@ -178,28 +116,20 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }:
           {files.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} />{f}</button>)}
         </div>
       )}
-      {invs.map((inv) => {
-        const n = followUpOf(inv.stageId);
-        return (
-          <div key={inv.id} className="stack" style={{ gap: 14 }}>
-            {n !== undefined && firstOfFollowUp.get(n) === inv.id && followUpBubble(n)}
-            <Call inv={inv} open={isOpen(inv.id)} onToggle={() => setToggled((t) => ({ ...t, [inv.id]: !isOpen(inv.id) }))} />
-            {inv.id === acAfter && checks > 0 && (
-              <details className="ac-box">
-                <summary><Chev /> Acceptance criteria <span className="muted">· {checks} {passed ? `· ${passed} passed` : ''}</span></summary>
-                <Criteria run={run} />
-              </details>
-            )}
-          </div>
-        );
-      })}
-      {pendingFollowUps.map((f) => <div key={f.n}>{followUpBubble(f.n)}</div>)}
-      {working && !invs.some((i) => i.status === 'running') && <p className="muted row" style={{ gap: 8, margin: 0 }}><StatusIcon status="running" size={13} /> Working…</p>}
+      {groups.map((g, k) => (
+        <div key={g.orchestrator?.id ?? k} className="stack" style={{ gap: 14 }}>
+          {g.followUp !== undefined && bubble(g.followUp)}
+          {g.calls.map(call)}
+          {g.orchestrator && call(g.orchestrator)}
+        </div>
+      ))}
+      {pending.map((f) => bubble(f.n))}
+      {working && !run.invocations.some((i) => i.status === 'running') && <p className="muted row" style={{ gap: 8, margin: 0 }}><StatusIcon status="running" size={13} /> Working…</p>}
 
-      {run.status === 'awaiting_approval' && current && (
+      {run.status === 'awaiting_approval' && (
         <div className="block needs">
           <div className="block-head"><StatusIcon status="awaiting_approval" size={18} /><span className="title">Needs you</span></div>
-          <div className="block-body stack">{waitingVerify ? <ReviewGate run={run} /> : <Approval run={run} st={current} file={produced[0]} />}</div>
+          <div className="block-body say">The orchestrator has a question (above). Answer it below to continue.</div>
         </div>
       )}
       {run.status === 'completed' && (
@@ -207,7 +137,6 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }:
           <div className="block-head">
             <StatusIcon status="done" size={18} />
             <span className="title">{run.merged ? `Merged into ${run.baseBranch}` : 'Ready to merge'}</span>
-            {checks > 0 && <span className="aside">{passed} of {checks} checks passed</span>}
           </div>
           {!run.merged && <div className="block-body say">Look at the changes, then <b>Accept & merge</b> at the top. Not right? Say what to change below.</div>}
         </div>
@@ -227,35 +156,29 @@ function Timeline({ run, current, defOf, files, events, criteriaStage, onOpen }:
   );
 }
 
-/** One agent call: who and what; while running, what it's doing; once done, what it said. */
-function Call({ inv, open, onToggle }: { inv: Run['invocations'][number]; open: boolean; onToggle: () => void }) {
+/** One call: who and what; while running, what it's doing; once done, what it said. */
+function Call({ inv, open, onToggle }: { inv: Inv; open: boolean; onToggle: () => void }) {
   const running = inv.status === 'running';
   const error = inv.status !== 'done' && inv.error;
+  const head = (
+    <>
+      <AgentIcon name={inv.agent} />
+      <b>{agentLabel(inv.agent)}</b>
+      <span className="muted call-label">{inv.label}</span>
+      <span className="spacer" />
+      {(running || inv.status === 'failed') && <StatusIcon status={inv.status} size={13} />}
+      <span className="muted small">{duration(inv.startedAt, inv.endedAt)}</span>
+    </>
+  );
   // Nothing to show under the header: no arrow, no folding.
   if (!running && !error && !inv.summary) {
-    return (
-      <div className={`call ${inv.status}`}>
-        <div className="call-head static">
-          <AgentIcon name={inv.agent} stageId={inv.stageId} />
-          <b>{agentLabel(inv.agent, inv.stageId) ?? inv.agent}</b>
-          <span className="muted call-label">{inv.label}</span>
-          <span className="spacer" />
-          {inv.status === 'failed' && <StatusIcon status={inv.status} size={13} />}
-          <span className="muted small">{duration(inv.startedAt, inv.endedAt)}</span>
-        </div>
-      </div>
-    );
+    return <div className={`call ${inv.status}`}><div className="call-head static">{head}</div></div>;
   }
   return (
     <div className={`call ${inv.status}${open ? '' : ' folded'}`}>
       <button type="button" className="call-head" aria-expanded={open} onClick={onToggle}>
         <ChevronRight size={13} className={`call-chev${open ? ' rot' : ''}`} aria-hidden />
-        <AgentIcon name={inv.agent} stageId={inv.stageId} />
-        <b>{agentLabel(inv.agent, inv.stageId) ?? inv.agent}</b>
-        <span className="muted call-label">{inv.label}</span>
-        <span className="spacer" />
-        {(running || inv.status === 'failed') && <StatusIcon status={inv.status} size={13} />}
-        <span className="muted small">{duration(inv.startedAt, inv.endedAt)}</span>
+        {head}
       </button>
       {!open ? null : running ? (
         <div className="call-activity">{inv.activity ? inv.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Thinking…'}</div>
@@ -264,111 +187,6 @@ function Call({ inv, open, onToggle }: { inv: Run['invocations'][number]; open: 
       ) : inv.summary ? (
         <div className="call-out"><Collapsible text={inv.summary} /></div>
       ) : null}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- pipeline
-
-const HULL_WORD = { done: 'Done', running: 'Running', awaiting: 'Needs you', pending: 'Waiting', failed: 'Failed', skipped: 'Skipped' } as const;
-
-function Pipeline({ run, defOf }: { run: Run; defOf: (sid: string) => { optional?: boolean } | undefined }) {
-  if (!run.stages.length) return null;
-  return (
-    <div className="hull-wrap">
-      <ol className="hull" aria-label="Pipeline">
-        {run.stages.map((st) => {
-          const state: keyof typeof HULL_WORD =
-            st.status === 'awaiting_approval' ? 'awaiting'
-              : st.status === 'done' || st.status === 'running' || st.status === 'failed' || st.status === 'skipped' ? st.status
-                : 'pending';
-          const optional = !!defOf(st.id)?.optional || state === 'skipped';
-          return (
-            <li key={st.id} className={`hull-seg ${state}${optional ? ' optional' : ''}`} aria-current={state === 'running' ? 'step' : undefined}>
-              <span className="hull-name">
-                {state === 'done' && <Check size={11} aria-hidden className="hull-glyph" />}
-                {state === 'failed' && <X size={11} aria-hidden className="hull-glyph" />}
-                {st.id}
-              </span>
-              <span className="hull-agent">{agentLabel(st.agent, st.id) ?? '\u00a0'}{state === 'awaiting' ? ' · needs you' : ''}{state === 'skipped' ? ' · skipped' : ''}</span>
-              <span className="sr-only">{HULL_WORD[state]}</span>
-            </li>
-          );
-        })}
-      </ol>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- stages
-
-function StageBlock({ run, st, def, files, events, onOpen }: {
-  run: Run; st: StageState; def?: StageDef; files: string[]; events: LogEvent[]; onOpen: (f: string) => void;
-}) {
-  const [showLog, setShowLog] = useState(false);
-  const invs = run.invocations.filter((i) => i.stageId === st.id && !i.taskId);
-  const produced = (def?.produces ?? []).filter((f) => files.includes(f));
-  const awaiting = st.status === 'awaiting_approval';
-  const steps = events.filter((e) => e.kind === 'tool' && invs.some((i) => i.id === e.invocationId)).length;
-  const isVerify = st.type === 'verify';
-
-  return (
-    <div className={`block ${awaiting ? 'needs' : st.status === 'failed' ? 'bad' : ''}`}>
-      <div className="block-head">
-        {isVerify ? <span className="agent-ico lg ok"><ShieldCheck size={16} /></span> : <AgentIcon name={st.agent} size="lg" stageId={st.id} />}
-        <div>
-          <div className="title">{followUpOf(st.id) !== undefined ? stageTitle(st.id) : isVerify ? 'Verification' : title(st.id)}</div>
-          <div className="muted small">{agentLabel(st.agent, st.id)}{isVerify && def?.fixAgent ? ` · fixes by ${def.fixAgent}` : ''}</div>
-        </div>
-        <span className="aside">
-          {isVerify && st.iterations ? <span>round {st.iterations}{def?.maxIterations ? ` of ${def.maxIterations}` : ''}</span> : null}
-          {st.startedAt && (
-            // Agents' working time only; the wait for you is shown separately.
-            <span title="Time the agents spent on this stage">{duration(st.startedAt, st.awaitingSince ?? st.endedAt)}</span>
-          )}
-          {awaiting && st.awaitingSince && (
-            <span title={new Date(st.awaitingSince).toLocaleString()}>
-              waiting for you since {new Date(st.awaitingSince).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}
-            </span>
-          )}
-          <span className={`row c-${toneOf(st.status)}`} style={{ gap: 6, fontWeight: 550 }}>
-            <StatusIcon status={st.status} size={14} />
-            {awaiting ? <span className="badge tone-warn">Needs you</span> : title(st.status)}
-          </span>
-        </span>
-      </div>
-      <div className="block-body stack">
-        {st.status === 'running' && run.activity && invs.some((i) => i.status === 'running') && (
-          <div className="row small c-blue" style={{ gap: 6 }}><StatusIcon status="running" size={13} />{run.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1')}</div>
-        )}
-        {awaiting && isVerify ? (
-          <ReviewGate run={run} />
-        ) : awaiting ? (
-          <Approval run={run} st={st} file={produced[0]} />
-        ) : st.summary ? (
-          <Collapsible text={st.summary} />
-        ) : st.status === 'running' ? null : (
-          <p className="hint">No summary.</p>
-        )}
-        {st.error && <div className="note bad">{st.error}</div>}
-        {st.feedback.length > 0 && (
-          <div className="hint">Your feedback: {st.feedback.map((f, i) => <div key={i}>“{f}”</div>)}</div>
-        )}
-        <div className="row wrap">
-          {produced.length > 0 && (
-            <div className="chips">
-              {produced.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} />{f}</button>)}
-            </div>
-          )}
-          <span className="spacer" />
-          {invs.length > 0 && (
-            <button className="disclose" onClick={() => setShowLog(!showLog)}>
-              {steps} step{steps === 1 ? '' : 's'}{invs.length > 1 ? ` · ${invs.length} calls` : ''} {showLog ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-          )}
-        </div>
-      </div>
-      {showLog && <InvocationLog events={events} ids={invs.map((i) => i.id)} />}
     </div>
   );
 }
@@ -392,130 +210,6 @@ function Collapsible({ text: raw }: { text: string }) {
     <div>
       <Markdown source={full || !long ? text : `${text.slice(0, 420).trimEnd()}…`} />
       {long && <button className="disclose" aria-expanded={full} onClick={() => setFull(!full)}><Chev /> {full ? 'Show less' : 'Show more'}</button>}
-    </div>
-  );
-}
-
-function Approval({ run, st, file }: { run: Run; st: StageState; file?: string }) {
-  const [doc, setDoc] = useState<string>();
-  useEffect(() => {
-    if (file) api<string>('GET', `/runs/${run.id}/artifacts/${file}`).then((t) => setDoc(String(t))).catch(() => setDoc(undefined));
-  }, [file, run.id, run.updatedAt]);
-  const plan = run.tasks.length > 0 && run.stages.findIndex((s) => s.id === st.id) < run.stages.findIndex((s) => s.type === 'fanout');
-
-  return (
-    <div className="stack">
-      <div className="gate-head"><span className="badge tone-warn">Needs you</span></div>
-      <p className="say" style={{ margin: 0 }}>
-        Check this before the team continues. Approve, or tell the {agentLabel(st.agent, st.id) ?? 'agent'} what to change and it will redo this step.
-      </p>
-      {doc && <div className="doc-preview"><div className="doc-name">{file}</div><Markdown source={doc} /></div>}
-      {plan && <TaskList tasks={run.tasks} />}
-      <ApprovalControls run={run} />
-    </div>
-  );
-}
-
-const REVIEW_TAG: Record<string, string> = { needs_review: 'needs your review', fail: 'failing', waived: 'waived by you' };
-// Auto-resolved criteria keep status "waived"; the tag above is chosen from `reviewed` first.
-const REASON_TAG: Record<string, string> = { not_run: 'tester couldn\u2019t run the check', needs_human: 'needs a person to check', criterion_wrong: 'criterion looks wrong' };
-
-function Criteria({ run }: { run: Run }) {
-  const passed = run.criteria.filter(resolved).length;
-  const reviewing = run.stages.some((s) => s.type === 'verify' && s.status === 'awaiting_approval');
-  // Decisions can be changed whenever no agent is working on the run.
-  const editable = !['running', 'queued'].includes(run.status);
-  return (
-    <div className="block">
-      <div className="block-head">
-        <ShieldCheck size={16} className="muted" />
-        <span className="title">Acceptance criteria</span>
-        <span className="aside">{passed}/{run.criteria.length} verified</span>
-      </div>
-      <div className="tl">
-        {run.criteria.map((c) => (
-          <div key={c.id} className={`tl-item ${c.status === 'waived' && c.reviewed !== 'auto' ? 'waived' : ''}`}>
-            <span className="ico"><StatusIcon status={c.status} size={17} /></span>
-            <div className="text">
-              {c.text}<span className="tag">{c.id}</span>
-              {c.check && c.check !== 'code' && <span className="tag" title="How the tester checks it">{c.check === 'ui' ? 'browser' : 'live app'}</span>}
-              {REVIEW_TAG[c.status] && (
-                <span className={`tag c-${c.reviewed === 'auto' ? 'amber' : c.status === 'fail' ? 'red' : c.status === 'waived' ? 'muted' : 'amber'}`}>
-                  {c.reviewed === 'auto' ? 'not verified — check it' : c.reviewed === 'superseded' ? 'superseded by a follow-up'
-                    : c.status === 'needs_review' && c.reviewReason ? REASON_TAG[c.reviewReason] : REVIEW_TAG[c.status]}
-                </span>
-              )}
-              {c.reviewed === 'confirmed' && <span className="tag c-green">confirmed by you</span>}
-            </div>
-            <span className="right">{c.coveredBy.join(', ')}</span>
-            {c.evidence && <div className="detail">+ {c.evidence.length > 300 ? `${c.evidence.slice(0, 300)}…` : c.evidence}</div>}
-            {c.reviewNote && <div className="detail">{c.reviewed === 'superseded' || c.reviewed === 'auto' ? c.reviewNote : `Your note: ${c.reviewNote}`}</div>}
-            {editable && (reviewing ? !resolved(c) || c.reviewed : c.reviewed) && <CriterionReview run={run} c={c} />}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/** Confirm / waive one criterion during review, or undo an earlier decision. */
-function CriterionReview({ run, c }: { run: Run; c: Run['criteria'][number] }) {
-  const [note, setNote] = useState('');
-  const review = (action: 'confirm' | 'waive' | 'reopen') =>
-    api('POST', `/runs/${run.id}/criteria/${c.id}/review`, { action, note: note.trim() || undefined });
-  if (c.reviewed) {
-    return (
-      <div className="review-row">
-        <Action small kind="ghost" onRun={() => review('reopen')}>Undo — check it again</Action>
-      </div>
-    );
-  }
-  return (
-    <div className="review-row">
-      <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional): what you checked, or why it doesn't apply" />
-      <Action small onRun={() => review('confirm')}>Confirm: it works</Action>
-      <Action small kind="ghost" onRun={() => review('waive')}>Waive</Action>
-    </div>
-  );
-}
-
-/** Verification paused: the user decides the open criteria, then completes or sends it back. */
-function ReviewGate({ run }: { run: Run }) {
-  const open = run.criteria.filter((c) => !resolved(c));
-  const failing = open.filter((c) => c.status === 'fail').length;
-  const unsure = open.filter((c) => c.status !== 'fail').length;
-  const [feedback, setFeedback] = useState('');
-  const [note, setNote] = useState('');
-  const bulk = (action: 'confirm' | 'waive') => async () => {
-    const verb = action === 'confirm' ? 'Confirm' : 'Waive';
-    if (!window.confirm(`${verb} all ${open.length} open criteria? You can undo each one afterwards.`)) return;
-    await api('POST', `/runs/${run.id}/criteria/review`, { action, note: note.trim() || undefined });
-  };
-  return (
-    <div className="stack">
-      <p className="say" style={{ margin: 0 }}>
-        {open.length
-          ? <>Verification needs your decision on <b>{open.length}</b> criteria
-              {failing > 0 && <> ({failing} still failing after the fix rounds)</>}
-              {unsure > 0 && <>{failing > 0 ? ', and' : ' —'} {unsure} the tester couldn't check or thinks are wrong</>}.
-              For each one in the list below: <b>Confirm</b> it if you checked it yourself, or <b>Waive</b> it if it's wrong or not needed.
-              Or send the run back with feedback for another round of fixes.</>
-          : <>Every criterion is decided. Complete verification to finish the run.</>}
-      </p>
-      {open.length > 1 && (
-        <div className="review-row bulk">
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note for all of them (optional), e.g. “checked the app myself”" />
-          <Action small onRun={bulk('confirm')}>Confirm all {open.length}</Action>
-          <Action small kind="ghost" onRun={bulk('waive')}>Waive all {open.length}</Action>
-        </div>
-      )}
-      <textarea rows={2} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="Instructions for the engineer, to send it back for another round of fixes. To accept criteria, use Confirm instead." />
-      <div className="row wrap">
-        <Action kind="primary" disabled={open.length > 0} onRun={() => api('POST', `/runs/${run.id}/approve`)}>
-          {open.length ? `Decide ${open.length} more to complete` : 'Complete verification'}
-        </Action>
-        <Action disabled={!feedback.trim()} onRun={() => api('POST', `/runs/${run.id}/reject`, { feedback })}>Send back for fixes</Action>
-      </div>
     </div>
   );
 }
@@ -573,75 +267,18 @@ function ChangedFiles({ d }: { d: { data?: RunDiff; error?: string } }) {
   );
 }
 
-/** Left column: live agents first, then the run's finished calls and the artifacts its agents produced. */
-function SideColumn({ run, running, files, onOpen }: { run: Run; running: Row[]; files: string[]; onOpen: (f: string) => void }) {
-  const [sel, setSel] = useState<number | 'all'>('all');
-  const rounds = [...new Set([0, ...run.stages.map((s) => roundOf(s.id)), ...run.invocations.map((i) => roundOf(i.stageId)), ...(run.followUps ?? []).map((f) => f.n)])].sort((a, b) => a - b);
-  const round = typeof sel === 'number' && !rounds.includes(sel) ? 'all' : sel;
-  const shownRunning = running.filter((r) => round === 'all' || roundOf(r.inv.stageId) === round);
-  const calls = filterByRound(run.invocations, round);
-  const past = calls.filter((i) => i.status !== 'running').reverse();
-  return (
-    <>
-      {rounds.length > 1 && (
-        <select className="round-select" aria-label="Show agent calls of" value={round}
-          onChange={(e) => setSel(e.target.value === 'all' ? 'all' : Number(e.target.value))}>
-          <option value="all">All</option>
-          {rounds.map((n) => <option key={n} value={n}>{n === 0 ? 'Original' : `Follow-up ${n}`}</option>)}
-        </select>
-      )}
-      {shownRunning.length > 0 && (
-        <div className="side-group">
-          <div className="side-title">Working now</div>
-          <AgentRows rows={shownRunning} showProject={false} />
-        </div>
-      )}
-      {past.length > 0 && (
-        <div className="side-group">
-          <div className="side-title">Agent calls ({calls.length})</div>
-          <div className="block" role="list">
-            {past.map((i) => (
-              <div key={i.id} role="listitem" className="call-row" title={i.error ?? i.summary ?? ''}>
-                <AgentIcon name={i.agent} stageId={i.stageId} />
-                <div style={{ minWidth: 0 }}>
-                  <div className="name">{agentLabel(i.agent, i.stageId)}</div>
-                  <div className="sub">{i.label}</div>
-                </div>
-                <div className="call-meta">
-                  <span className={`row c-${toneOf(i.status)}`} style={{ gap: 5, justifyContent: 'flex-end' }}><StatusIcon status={i.status} size={12} />{i.status}</span>
-                  <div>{duration(i.startedAt, i.endedAt)}</div>
-                  <a className="c-blue" href={`/api/runs/${run.id}/logs/${i.id}`} target="_blank" rel="noreferrer">raw</a>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-      {calls.length === 0 && rounds.length > 1 && <p className="hint">No agent calls in this round.</p>}
-      <div className="side-group">
-        <div className="side-title">Artifacts ({files.length})</div>
-        {files.length
-          ? <div className="chips">{files.map((f) => <button key={f} className="chip" onClick={() => onOpen(f)}><FileText size={13} /><span>{f}</span></button>)}</div>
-          : <p className="hint">No artifacts yet.</p>}
-      </div>
-    </>
-  );
-}
-
 // ---------------------------------------------------------------- follow-up box
 
 const FOLLOW_UP_DISABLED: Record<string, string> = {
-  running: 'Agents are working. You can send a follow-up when this run finishes.',
-  queued: 'Agents are working. You can send a follow-up when this run finishes.',
-  awaiting_approval: 'Waiting for your approval. Approve or send back first.',
-  interrupted: 'Resume this run first, then you can follow up.',
+  running: 'Agents are working. You can send a follow-up when this run stops.',
+  queued: 'Agents are working. You can send a follow-up when this run stops.',
 };
 
 function FollowUpBox({ run }: { run: Run }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
-  const enabled = ['completed', 'failed', 'cancelled'].includes(run.status);
+  const enabled = !FOLLOW_UP_DISABLED[run.status];
   const send = async () => {
     if (!enabled || busy || !message.trim()) return;
     setBusy(true);
@@ -663,7 +300,7 @@ function FollowUpBox({ run }: { run: Run }) {
           rows={1}
           value={message}
           disabled={!enabled || busy}
-          placeholder="Ask for a change or something more…"
+          placeholder={run.status === 'awaiting_approval' ? 'Answer the question…' : 'Ask for a change or something more…'}
           aria-label="Follow-up message"
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={(e) => {
@@ -683,25 +320,6 @@ function FollowUpBox({ run }: { run: Run }) {
       {err && <span className="action-error">{err}</span>}
       {!enabled && <p className="hint">{FOLLOW_UP_DISABLED[run.status]}</p>}
     </div>
-  );
-}
-
-/** How a follow-up on a stopped run was read: which stages resumed or were skipped, and whether new work follows. */
-function RouteNote({ route, chosen, workflow }: { route: NonNullable<NonNullable<Run['followUps']>[number]['route']>; chosen: boolean; workflow: string }) {
-  const list = (ids: string[]) => ids.map(stageTitle).join(', ');
-  const stopped = route.resumed.length > 0 || route.skipped.length > 0;
-  const size = route.size === 'full'
-    ? <>{stopped ? 'Then runs' : 'Runs'} the full <b>{workflow}</b> workflow for it.</>
-    : route.size === 'small'
-      ? <>{stopped ? 'Then a' : 'A'} <b>small follow-up</b>: spec, build, verify.</>
-      : route.newWork ? <>{stopped ? 'Then builds' : 'Builds'} what you asked for.</> : <>No new work.</>;
-  return (
-    <p className="say">
-      {route.resumed.length > 0 && <>Resumed <b>{list(route.resumed)}</b>. </>}
-      {route.skipped.length > 0 && <>Skipped <b>{list(route.skipped)}</b>. </>}
-      {size}{route.size && chosen ? ' (your choice)' : ''}{' '}
-      {route.reasoning && <span className="muted">{route.reasoning}</span>}
-    </p>
   );
 }
 

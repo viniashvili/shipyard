@@ -1,4 +1,4 @@
-//! Shipyard core: role-based AI agent pipelines on any git project.
+//! Shipyard core: an orchestrator that runs a team of AI agents on any git project.
 
 pub mod api;
 pub mod chat;
@@ -17,7 +17,6 @@ pub mod models;
 pub mod paths;
 pub mod platform;
 pub mod projects;
-pub mod schemas;
 pub mod server;
 pub mod settings;
 pub mod skill_setup;

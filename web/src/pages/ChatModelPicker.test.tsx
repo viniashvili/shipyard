@@ -14,7 +14,7 @@ let lib: any;
 beforeEach(() => {
   calls = [];
   chat = { id: 'c1', title: 'T', createdAt: '2026-01-01', updatedAt: '2026-01-01', model: null, effectiveModel: 'sonnet' };
-  lib = { agents: [{ name: 'engineer' }], workflows: [{ name: 'quick' }], errors: [] };
+  lib = { agents: [{ name: 'engineer' }] };
   routes = {
     'GET /api/projects/p/chats': () => ({ json: [chat] }),
     'GET /api/projects/p/chats/c1': () => ({ json: { chat, messages: [] } }),
@@ -45,22 +45,11 @@ describe('chat composer', () => {
     expect(screen.queryByLabelText('Chat model')).toBeNull();
   });
 
-  it('shows the empty-library note only when both lists are empty', async () => {
-    lib = { agents: [], workflows: [], errors: [] };
-    const { unmount } = mount();
-    expect(await screen.findByText(/Your library is empty/)).toBeInTheDocument();
-    expect(screen.queryByText('Add a dark-mode toggle')).toBeNull();
-    unmount();
-    lib = { agents: [], workflows: [{ name: 'quick' }], errors: [] };
-    mount();
-    await screen.findByText('Add a dark-mode toggle');
-    expect(screen.queryByText(/Your library is empty/)).toBeNull();
-  });
 });
 
 describe('generate model', () => {
   it('has no model picker and sends no model', async () => {
-    render(<UiContext.Provider value={ui}><CreateChat kind="agent" projectId="p" existingNames={[]} onOpen={() => {}} onDone={() => {}} onBack={() => {}} /></UiContext.Provider>);
+    render(<UiContext.Provider value={ui}><CreateChat projectId="p" existingNames={[]} onOpen={() => {}} onDone={() => {}} onBack={() => {}} /></UiContext.Provider>);
     expect(screen.queryByRole('combobox', { name: 'Model' })).toBeNull();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a reviewer' } });
     fireEvent.click(screen.getByRole('button', { name: /Build/ }));
@@ -70,13 +59,11 @@ describe('generate model', () => {
   });
 });
 
-describe('triage label', () => {
-  it('never shows the agent name for the triage stage', () => {
-    expect(agentLabel('pilot', 'triage')).toBe('Triage');
-    expect(agentLabel('lead', 'triage')).toBe('Triage');
-    expect(agentLabel('lead', 'build')).toBe('lead');
-    render(<AgentIcon name="pilot" stageId="triage" />);
-    expect(screen.getByTitle('Triage')).toBeInTheDocument();
-    expect(screen.queryByTitle('pilot')).toBeNull();
+describe('agent label', () => {
+  it('names the orchestrator and leaves other agents as they are', () => {
+    expect(agentLabel('orchestrator')).toBe('Orchestrator');
+    expect(agentLabel('engineer')).toBe('engineer');
+    render(<AgentIcon name="engineer" />);
+    expect(screen.getByTitle('engineer')).toBeInTheDocument();
   });
 });

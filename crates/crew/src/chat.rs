@@ -22,7 +22,7 @@ use crate::claude::{claude_bin, claude_command, describe_tool, track_child, untr
 use crate::engine::Engine;
 use crate::error::coded;
 use crate::git;
-use crate::library::{load_project_agents, load_project_workflows, project_library_empty};
+use crate::library::load_project_agents;
 use crate::system_agents;
 use crate::models::effective_effort;
 use crate::paths::{clip, now, project_orch_dir, read_json, write_json};
@@ -120,8 +120,6 @@ pub struct Proposal {
     pub id: String,
     pub kind: ProposalKind,
     pub prompt: String,
-    #[serde(default)]
-    pub workflow: Option<String>,
     #[serde(default)]
     pub target_run_id: Option<String>,
     #[serde(default)]
@@ -460,9 +458,6 @@ pub fn summary(m: &ChatMeta) -> Value {
     })
 }
 
-/// Appended to the chat system prompt instead of the agent/workflow lists when the project has neither.
-const EMPTY_LIBRARY_BLOCK: &str = "This project has no agents or workflows yet, so a run cannot work. Do not call propose_run or propose_follow_up. If the user wants a change made, say so plainly and ask them to create an agent or workflow first, and suggest using Generate with AI in the Library (Definitions). You can still answer questions about the code.";
-
 fn not_found(what: &str, id: &str) -> anyhow::Error {
     coded("NOT_FOUND", format!("unknown {what} {id}"))
 }
@@ -740,26 +735,13 @@ impl ChatManager {
         let base = system_agents::harbormaster().prompt;
         let config = load_config(project);
         let mut out = format!("{base}\n\n# Chat context\n\nYou are in a chat with the user about the project \"{}\" (root: {}). Use the shipyard tools (list_runs, get_run, propose_run, propose_follow_up) to look at runs and to propose work; nothing starts until the user presses Start.\n\n", project.name, project.path);
-        if project_library_empty(project) {
-            out.push_str(EMPTY_LIBRARY_BLOCK);
-            out.push('\n');
-        } else {
-            out.push_str("Enabled agents:\n");
-            let agents = load_project_agents(project);
-            if agents.is_empty() {
-                out.push_str("- none\n");
-            }
-            for (name, a) in &agents {
-                out.push_str(&format!("- {name}: {}\n", a.description.trim()));
-            }
-            out.push_str("\nAvailable workflows:\n");
-            let workflows = load_project_workflows(project).0;
-            for (name, wf) in &workflows {
-                out.push_str(&format!("- {name}: {}\n", wf.description.trim()));
-            }
-            if workflows.is_empty() {
-                out.push_str("- none. No workflows are enabled: proposed runs use the default generalist (leave workflow empty or \"auto\").\n");
-            }
+        out.push_str("A run is led by an orchestrator that calls the project's agents as it sees fit. The project's agents:\n");
+        let agents = load_project_agents(project);
+        if agents.is_empty() {
+            out.push_str("- none yet: the orchestrator uses a general-purpose agent\n");
+        }
+        for (name, a) in &agents {
+            out.push_str(&format!("- {name}: {}\n", a.description.trim()));
         }
         if let Some(ctx) = config.context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             out.push_str(&format!("\nProject notes:\n{ctx}\n"));
@@ -1115,13 +1097,12 @@ impl ChatManager {
     // ------------------------------------------------------------ proposals
 
     /// Add a proposal card. With `chatAutoStart` it starts right away; a failed auto-start leaves it pending with `error` set.
-    pub async fn add_proposal(self: &Arc<Self>, chat_id: &str, kind: ProposalKind, prompt: &str, workflow: Option<String>, target_run_id: Option<String>, reason: Option<String>) -> Result<Proposal> {
+    pub async fn add_proposal(self: &Arc<Self>, chat_id: &str, kind: ProposalKind, prompt: &str, target_run_id: Option<String>, reason: Option<String>) -> Result<Proposal> {
         let project_id = self.project_of(chat_id).ok_or_else(|| not_found("chat", chat_id))?;
         let proposal = Proposal {
             id: format!("p-{:08x}", rand::random::<u32>()),
             kind,
             prompt: prompt.trim().to_string(),
-            workflow: workflow.filter(|w| !w.is_empty()),
             target_run_id,
             reason: reason.filter(|r| !r.trim().is_empty()),
             status: ProposalStatus::Pending,
@@ -1138,7 +1119,7 @@ impl ChatManager {
         if !auto {
             return Ok(proposal);
         }
-        match self.start_proposal(&project_id, chat_id, &proposal.id, None, None, None, None).await {
+        match self.start_proposal(&project_id, chat_id, &proposal.id, None, None, None).await {
             Ok((ChatMessage::Proposal { proposal, .. }, _)) => Ok(proposal),
             Ok(_) => Ok(proposal),
             Err(e) => {
@@ -1189,47 +1170,35 @@ impl ChatManager {
             .ok_or_else(|| not_found("proposal", proposal_id))
     }
 
-    /// Start a pending proposal with the (possibly edited) prompt and workflow.
+    /// Start a pending proposal with the (possibly edited) prompt.
     /// `uncommitted`: what to do with uncommitted changes in the project folder (see `Engine::create_run`).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn start_proposal(&self, project_id: &str, chat_id: &str, proposal_id: &str, prompt: Option<String>, workflow: Option<String>, model_override: Option<String>, uncommitted: Option<String>) -> Result<(ChatMessage, Run)> {
+    pub async fn start_proposal(&self, project_id: &str, chat_id: &str, proposal_id: &str, prompt: Option<String>, model_override: Option<String>, uncommitted: Option<String>) -> Result<(ChatMessage, Run)> {
         self.meta(project_id, chat_id)?;
         if !self.starting.lock().insert(proposal_id.to_string()) {
             return Err(coded("CONFLICT", "this proposal is already starting"));
         }
         // Guard held: re-read the status so a finished start can't be repeated.
         let result = match self.find_proposal(chat_id, proposal_id).and_then(|p| transition(p.status, ProposalStatus::Started).map(|_| p)) {
-            Ok(proposal) => self.do_start(project_id, chat_id, &proposal, prompt, workflow, model_override, uncommitted.as_deref()).await,
+            Ok(proposal) => self.do_start(project_id, chat_id, &proposal, prompt, model_override, uncommitted.as_deref()).await,
             Err(e) => Err(e),
         };
         self.starting.lock().remove(proposal_id);
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn do_start(&self, project_id: &str, chat_id: &str, proposal: &Proposal, prompt: Option<String>, workflow: Option<String>, model_override: Option<String>, uncommitted: Option<&str>) -> Result<(ChatMessage, Run)> {
+    async fn do_start(&self, project_id: &str, chat_id: &str, proposal: &Proposal, prompt: Option<String>, model_override: Option<String>, uncommitted: Option<&str>) -> Result<(ChatMessage, Run)> {
         let prompt = prompt.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| proposal.prompt.clone());
-        let workflow = match proposal.kind {
-            ProposalKind::Run => workflow.or_else(|| proposal.workflow.clone()).filter(|w| !w.is_empty()),
-            ProposalKind::FollowUp => None,
-        };
         let run = match proposal.kind {
-            ProposalKind::Run => {
-                let wf = workflow.clone().filter(|w| w != "auto");
-                self.engine.create_run(project_id, &prompt, wf, model_override.filter(|m| !m.is_empty()), uncommitted).await?
-            }
+            ProposalKind::Run => self.engine.create_run(project_id, &prompt, model_override.filter(|m| !m.is_empty()), uncommitted).await?,
             ProposalKind::FollowUp => {
                 let target = proposal.target_run_id.clone().ok_or_else(|| anyhow!("follow-up proposal has no target run"))?;
-                self.engine.follow_up(&target, &prompt, None).await?
+                self.engine.follow_up(&target, &prompt).await?
             }
         };
         let run_id = run.id.clone();
         let msg = self.mutate_proposal(chat_id, &proposal.id, |p| {
             p.status = transition(p.status, ProposalStatus::Started)?;
             p.prompt = prompt;
-            if p.kind == ProposalKind::Run {
-                p.workflow = workflow;
-            }
             p.run_id = Some(run_id);
             p.error = None;
             Ok(())
@@ -1546,7 +1515,7 @@ mod tests {
     #[test]
     fn compacted_divider_leaves_pending_proposal_alone() {
         let dir = tmp_dir();
-        let proposal = Proposal { id: "p-1".into(), kind: ProposalKind::Run, prompt: "do it".into(), workflow: None, target_run_id: None, reason: None, status: ProposalStatus::Pending, run_id: None, error: None };
+        let proposal = Proposal { id: "p-1".into(), kind: ProposalKind::Run, prompt: "do it".into(), target_run_id: None, reason: None, status: ProposalStatus::Pending, run_id: None, error: None };
         append_line(&dir, &ChatMessage::Proposal { id: "m-1".into(), ts: now(), proposal }).unwrap();
         append_line(&dir, &ChatMessage::Compacted { id: "m-2".into(), ts: now(), auto: true, pct: Some(86) }).unwrap();
         let msgs = read_messages(&dir);
@@ -1601,7 +1570,7 @@ mod tests {
 
     #[test]
     fn prompt_and_model_come_from_the_system_agent_not_user_files() {
-        let (dir, p) = scratch_project("sys", "models: {lead: opus}\nenabledAgents: []\nenabledWorkflows: []\n");
+        let (dir, p) = scratch_project("sys", "models: {lead: opus}\nenabledAgents: []\n");
         for n in ["lead", "harbormaster", "pilot"] {
             write_agent(&dir, n, &format!("---\nname: {n}\nmodel: haiku\neffort: max\n---\nHIJACK-{n}"));
         }
@@ -1612,25 +1581,12 @@ mod tests {
         assert!(!prompt.contains("HIJACK"));
         assert_eq!(ChatManager::effort_for(), None);
         // user agents are listed as ordinary agents, so the library is not empty
-        assert!(prompt.contains("Enabled agents:") && prompt.contains("- lead:"));
+        assert!(prompt.contains("The project's agents:") && prompt.contains("- lead:"));
         // project models.lead is the chat model layer; the agent's own model is ignored
         assert_eq!(ChatManager::model_for(&p, &meta), "opus");
         let mut picked = sample_meta();
         picked.model = Some("haiku".into());
         assert_eq!(ChatManager::model_for(&p, &picked), "haiku");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn empty_library_prompt_tells_the_model_not_to_propose() {
-        let (dir, p) = scratch_project("empty", "enabledAgents: []\nenabledWorkflows: []\n");
-        let prompt = manager().system_prompt(&p, &sample_meta());
-        assert!(prompt.starts_with(&system_agents::harbormaster().prompt));
-        assert!(prompt.contains(EMPTY_LIBRARY_BLOCK) && prompt.contains("Generate with AI"));
-        assert!(!prompt.contains("Enabled agents:") && !prompt.contains("Available workflows:"));
-        // chat tools are unchanged in an empty library
-        let args = chat_args(&ChatArgs { model: "haiku", effort: None, system_prompt: &prompt, session_id: "s", resume: false, mcp_config: "{}", setting_sources: "project" });
-        assert!(args.iter().any(|a| a.contains("mcp__shipyard__propose_run")));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1643,7 +1599,7 @@ mod tests {
         let meta = read_json::<ChatMeta>(&dir.join("meta.json")).unwrap();
         assert_eq!(meta.model, None);
         assert!(!serde_json::to_string(&meta).unwrap().contains("\"model\""));
-        let (dir2, p) = scratch_project("resume", "enabledAgents: []\nenabledWorkflows: []\n");
+        let (dir2, p) = scratch_project("resume", "enabledAgents: []\n");
         let prompt = manager().system_prompt(&p, &meta);
         let args = chat_args(&ChatArgs { model: "sonnet", effort: None, system_prompt: &prompt, session_id: &meta.session_id, resume: meta.session_started, mcp_config: "{}", setting_sources: "project" });
         let at = args.iter().position(|a| a == "--resume").expect("resume");
@@ -1655,7 +1611,7 @@ mod tests {
 
     #[tokio::test]
     async fn model_is_set_cleared_and_persisted() {
-        let (dir, p) = scratch_project("model", "enabledAgents: []\nenabledWorkflows: []\n");
+        let (dir, p) = scratch_project("model", "enabledAgents: []\n");
         assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
         let m = manager();
         let created = m.create(&p, None, Some("haiku".into())).await.unwrap();

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, MessageSquare, Pencil, Plus, Sparkles, Square, Trash2, X } from 'lucide-react';
 import {
-  api, ApiError, navigate, useConnected, useFetch, useLive,
-  type ChatMessage, type ChatSummary, type Library, type Proposal, type ToolUse,
+  api, ApiError, navigate, useConnected, useLive,
+  type ChatMessage, type ChatSummary, type Proposal, type ToolUse,
 } from '../api.ts';
 import { Chev, Action, ErrorNote, Link, Markdown, Modal, ago } from '../components.tsx';
 import { StatusIcon } from '../icons.tsx';
@@ -206,7 +206,6 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
 }) {
   const ui = useUi();
   const project = ui.projects.find((p) => p.id === projectId);
-  const lib = useFetch<Library>(`/library?project=${encodeURIComponent(projectId)}`);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loaded, setLoaded] = useState(!chatId);
   const [error, setError] = useState<string>();
@@ -362,7 +361,6 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
   const empty = loaded && !messages.length && !pending.length && !streaming;
   const title = summary?.title ?? 'New chat';
   const disabled = project && !project.exists;
-  const emptyLibrary = !!lib.data && lib.data.agents.length === 0 && lib.data.workflows.length === 0;
 
   return (
     <section className="chat-pane">
@@ -379,13 +377,8 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
             <div className="empty chat-empty">
               <MessageSquare size={28} className="muted" aria-hidden />
               <h2>Chat about {project?.name ?? 'this project'}</h2>
-              {emptyLibrary && (
-                <div className="note info" role="status">
-                  Your library is empty, so chat can't propose runs yet. Create an agent or workflow first, for example with Generate with AI, in <Link to={`/projects/${projectId}/agents/definitions`}>Definitions</Link>.
-                </div>
-              )}
               <div className="row wrap" style={{ justifyContent: 'center' }}>
-                {(emptyLibrary ? SUGGESTIONS.slice(0, 2) : SUGGESTIONS).map((s) => (
+                {SUGGESTIONS.map((s) => (
                   <button key={s} className="chip" onClick={() => { setText(s); input.current?.focus(); }}>{s}</button>
                 ))}
               </div>
@@ -412,7 +405,7 @@ function ChatPane({ projectId, chatId, summary, streamingList, onSummary, onCrea
               }
               case 'compacted': return <CompactedDivider key={m.id} msg={m} />;
               case 'proposal': return (
-                <ProposalCard key={m.id} projectId={projectId} chatId={chatId!} msg={m} workflows={lib.data?.workflows.map((w) => w.name) ?? []} onUpdate={patchMessage} />
+                <ProposalCard key={m.id} projectId={projectId} chatId={chatId!} msg={m} onUpdate={patchMessage} />
               );
             }
           })}
@@ -534,13 +527,12 @@ function ToolGroup({ tools, live }: { tools: ToolUse[]; live?: boolean }) {
 }
 
 // ---------------------------------------------------------------- proposals
-function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
-  projectId: string; chatId: string; msg: ProposalMsg; workflows: string[]; onUpdate: (m: ChatMessage) => void;
+function ProposalCard({ projectId, chatId, msg, onUpdate }: {
+  projectId: string; chatId: string; msg: ProposalMsg; onUpdate: (m: ChatMessage) => void;
 }) {
   const p: Proposal = msg.proposal;
   const isRun = p.kind === 'run';
   const [prompt, setPrompt] = useState(p.prompt);
-  const [workflow, setWorkflow] = useState(p.workflow || 'auto');
   const [economy, setEconomy] = useState(false);
   /** Set when the project has uncommitted changes: the server's message listing them. */
   const [dirty, setDirty] = useState<string>();
@@ -548,7 +540,7 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
   const start = async (uncommitted?: 'commit' | 'ignore') => {
     try {
       const r = await api<{ message: ChatMessage }>('POST', `${base}/start`, {
-        prompt, uncommitted, ...(isRun ? { workflow, modelOverride: economy ? 'haiku' : undefined } : {}),
+        prompt, uncommitted, ...(isRun ? { modelOverride: economy ? 'haiku' : undefined } : {}),
       });
       setDirty(undefined);
       onUpdate(r.message);
@@ -567,8 +559,6 @@ function ProposalCard({ projectId, chatId, msg, workflows, onUpdate }: {
     return <div className="hint chat-dismissed">Dismissed · {firstLine(p.prompt)}</div>;
   }
 
-  const options = ['auto', ...workflows.filter((w) => w !== 'auto')];
-  if (workflow && !options.includes(workflow)) options.push(workflow);
   return (
     <div className="block" role="group" aria-label="Run proposal">
       <div className="block-head">

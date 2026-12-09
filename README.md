@@ -22,13 +22,13 @@
 
 ## Why Shipyard
 
-- **A real team, not one prompt.** A product manager writes the spec and acceptance criteria. An architect splits the work. Engineers build in parallel. A tester verifies every criterion with evidence.
-- **Nothing lands without proof.** Each criterion passes, gets fixed and re-checked, or comes back to you. You confirm, waive or send it back.
+- **A real team, not one prompt.** An orchestrator reads your request and calls the agents it needs: a product manager for the spec, engineers to build, a reviewer and a tester to check, and sends work back until it's right.
+- **Nothing lands unchecked.** When the orchestrator is done, Shipyard runs your test suite on the result. A failing run can't be merged until a follow-up fixes it.
 - **Your working copy stays yours.** Every run works on its own git branch and worktrees. You review the result and press **Launch** to merge it.
 - **Runs on your machine.** A native app for macOS and Linux with a local server. Agents use your existing Claude Code login.
 
 <p align="center">
-  <img src="docs/screenshots/run.png" alt="A run: agent calls, the pipeline from spec to verify, and verified acceptance criteria">
+  <img src="docs/screenshots/run.png" alt="A run: the agents the orchestrator called, and its report">
 </p>
 
 ## Install
@@ -63,7 +63,6 @@ sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu
 Notes:
 
 - Data lives in `~/.agents-orchestrator`, as on macOS.
-- `shipyard browser` needs Chrome, Chromium, Edge or Brave on your PATH.
 - **Shipyard menu → Install Command Line Tool…** links `shipyard` into `~/.local/bin` on Linux (no root needed).
 - **Wayland / Hyprland:** the app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` automatically under Wayland unless you already set it (set it to `0` to opt out). If the window is still blank, launch with `GDK_BACKEND=x11 shipyard-desktop`. The app never sets `GDK_BACKEND` itself.
 
@@ -95,11 +94,10 @@ Or add the folder in the app and describe the change in the project's chat. The 
 ## How a run works
 
 ```
-request → triage → spec → design → architecture → build ×N → integrate → review → verify → launch
-                   ⏸ you approve                    parallel worktrees          ↻ fix until every criterion passes
+request → orchestrator → calls your agents (spec, build, review, test…) → commit → test suite → Accept & merge
 ```
 
-Workflows are YAML and agents are Markdown, in the same format as Claude Code subagents. Use the built-ins, or write your own for a single project or for all of them.
+The orchestrator is a Claude Code session; your agents are its subagents. Agents are Markdown, in the same format as Claude Code subagents. Use the built-ins, or write your own for a single project or for all of them. There are no pipelines to define: the orchestrator decides who does what for each task.
 
 <p align="center">
   <img src="docs/screenshots/library.png" alt="The library: built-in agents with model, effort, tools and role prompt">
@@ -117,7 +115,7 @@ npm run dist:linux     # → target/release/bundle/{deb,appimage}/ (on Linux)
 
 ## Learn more
 
-- **[Guide](docs/guide.md)**: chat, follow-ups, custom agents and workflows, the API, where data lives.
+- **[Guide](docs/guide.md)**: chat, follow-ups, custom agents, the API, where data lives.
 - **[Spec](SPEC.md)**: the full requirements.
 
 > [!WARNING]

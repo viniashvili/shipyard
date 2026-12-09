@@ -12,9 +12,7 @@ use serde_json::{Value, json};
 
 use crate::api::AppState;
 use crate::chat::{MCP_TOOLS, ProposalKind, ProposalStatus};
-use crate::library::{check_workflow_runnable, load_project_workflows, project_library_empty};
 use crate::projects::get_project;
-use crate::system_agents::EMPTY_LIBRARY_MSG;
 use crate::types::{Run, RunStatus};
 
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
@@ -79,12 +77,12 @@ fn tool_defs() -> Value {
     json!([
         {
             "name": "list_runs",
-            "description": "List the runs of a project: id, title, status, workflow, acceptance criteria passed/total.",
+            "description": "List the runs of a project: id, title, status and branch.",
             "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string", "description": "Defaults to this chat's project." } } }
         },
         {
             "name": "get_run",
-            "description": "Details of one run: stages, tasks, acceptance criteria with evidence, error and branch.",
+            "description": "Details of one run: status, the orchestrator's report, each agent call with its result, follow-ups, error and branch.",
             "inputSchema": { "type": "object", "properties": { "runId": { "type": "string" } }, "required": ["runId"] }
         },
         {
@@ -92,13 +90,12 @@ fn tool_defs() -> Value {
             "description": "Propose a new run to the user. Nothing starts until they press Start. Use for any change to the code.",
             "inputSchema": { "type": "object", "properties": {
                 "prompt": { "type": "string", "description": "The complete task for the team." },
-                "workflow": { "type": "string", "description": "A workflow name, or auto to let triage pick." },
-                "reason": { "type": "string", "description": "One sentence on why this workflow." }
+                "reason": { "type": "string", "description": "One sentence on why." }
             }, "required": ["prompt"] }
         },
         {
             "name": "propose_follow_up",
-            "description": "Propose a follow-up on a finished (completed, failed or cancelled) run, continuing on the same branch. Nothing starts until the user presses Start.",
+            "description": "Propose a follow-up on a run that has stopped (finished, failed, cancelled, or waiting for an answer), continuing on the same branch. Nothing starts until the user presses Start.",
             "inputSchema": { "type": "object", "properties": {
                 "runId": { "type": "string" },
                 "message": { "type": "string", "description": "What to change or fix." },
@@ -110,10 +107,6 @@ fn tool_defs() -> Value {
 
 fn title_of(r: &Run) -> String {
     r.prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().chars().take(100).collect()
-}
-
-fn criteria_counts(r: &Run) -> (usize, usize) {
-    (r.criteria.iter().filter(|c| c.resolved()).count(), r.criteria.len())
 }
 
 fn status_str(s: RunStatus) -> Value {
@@ -151,28 +144,6 @@ pub async fn handle(state: &AppState, chat_id: Option<&str>, req: Value) -> Opti
     })
 }
 
-/// Errors (as tool messages) when a proposal can't work: an empty library, or a named workflow that
-/// is unknown or can't run. `auto` and no workflow always pass once the library has something in it.
-fn check_library_usable(project: &crate::types::Project, workflow: Option<&str>) -> Result<(), String> {
-    if project_library_empty(project) {
-        return Err(EMPTY_LIBRARY_MSG.into());
-    }
-    match workflow.filter(|w| *w != "auto") {
-        Some(w) => check_workflow_runnable(project, w).map_err(|e| runnable_hint(project, e.to_string())),
-        None => Ok(()),
-    }
-}
-
-/// The check's error plus the project's runnable workflow names, so the assistant can correct itself.
-fn runnable_hint(project: &crate::types::Project, err: String) -> String {
-    let runnable: Vec<String> = load_project_workflows(project).0.keys().filter(|n| check_workflow_runnable(project, n).is_ok()).cloned().collect();
-    if runnable.is_empty() {
-        format!("{err}. Use \"auto\".")
-    } else {
-        format!("{err}. Pick one of: {}, or use \"auto\".", runnable.join(", "))
-    }
-}
-
 fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
@@ -194,10 +165,7 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
                 .store
                 .list(Some(&project))
                 .iter()
-                .map(|r| {
-                    let (passed, total) = criteria_counts(r);
-                    json!({ "id": r.id, "title": title_of(r), "status": status_str(r.status), "workflow": r.workflow, "criteriaPassed": passed, "criteriaTotal": total, "branch": r.branch })
-                })
+                .map(|r| json!({ "id": r.id, "title": title_of(r), "status": status_str(r.status), "branch": r.branch }))
                 .collect();
             Ok(json_text(Value::Array(rows)))
         }
@@ -208,11 +176,9 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
                 return Err(format!("run {run_id} belongs to another project"));
             }
             Ok(json_text(json!({
-                "id": r.id, "title": title_of(&r), "prompt": r.prompt, "status": status_str(r.status), "workflow": r.workflow,
+                "id": r.id, "title": title_of(&r), "prompt": r.prompt, "status": status_str(r.status), "summary": r.summary,
                 "branch": r.branch, "error": r.error, "merged": r.merged,
-                "stages": r.stages.iter().map(|s| json!({ "id": s.id, "type": s.kind, "agent": s.agent, "status": s.status, "error": s.error, "summary": s.summary })).collect::<Vec<_>>(),
-                "tasks": r.tasks.iter().map(|t| json!({ "id": t.id, "title": t.title, "agent": t.agent, "status": t.status, "error": t.error })).collect::<Vec<_>>(),
-                "criteria": r.criteria.iter().map(|c| json!({ "id": c.id, "text": c.text, "status": c.status, "evidence": c.evidence })).collect::<Vec<_>>(),
+                "calls": r.invocations.iter().map(|i| json!({ "agent": i.agent, "label": i.label, "status": i.status, "summary": i.summary, "error": i.error })).collect::<Vec<_>>(),
                 "followUps": r.follow_ups.iter().map(|f| json!({ "n": f.n, "message": f.message })).collect::<Vec<_>>(),
             })))
         }
@@ -220,15 +186,10 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
             let chat = chat_id.filter(|_| chat_project.is_some()).ok_or("this tool only works inside a chat (missing or unknown chat id)")?;
             let project = chat_project.clone().unwrap_or_default();
             let reason = str_arg(args, "reason").map(String::from);
-            let p = get_project(&project).map_err(|e| e.to_string())?;
-            if name == "propose_follow_up" {
-                check_library_usable(&p, None)?;
-            }
+            get_project(&project).map_err(|e| e.to_string())?;
             let proposal = if name == "propose_run" {
                 let prompt = str_arg(args, "prompt").ok_or("prompt is required")?;
-                let workflow = str_arg(args, "workflow").map(String::from);
-                check_library_usable(&p, workflow.as_deref())?;
-                state.chats.add_proposal(chat, ProposalKind::Run, prompt, workflow, None, reason).await
+                state.chats.add_proposal(chat, ProposalKind::Run, prompt, None, reason).await
             } else {
                 let run_id = str_arg(args, "runId").ok_or("runId is required")?;
                 let message = str_arg(args, "message").ok_or("message is required")?;
@@ -236,10 +197,10 @@ async fn call_tool(state: &AppState, chat_id: Option<&str>, name: &str, args: &V
                 if r.project_id != project {
                     return Err(format!("run {run_id} belongs to another project"));
                 }
-                if !matches!(r.status, RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled) {
-                    return Err(format!("run {run_id} is {} — a follow-up needs a completed, failed or cancelled run", status_str(r.status).as_str().unwrap_or("not finished")));
+                if matches!(r.status, RunStatus::Queued | RunStatus::Running) {
+                    return Err(format!("run {run_id} is still working — a follow-up needs a run that has stopped"));
                 }
-                state.chats.add_proposal(chat, ProposalKind::FollowUp, message, None, Some(run_id.to_string()), reason).await
+                state.chats.add_proposal(chat, ProposalKind::FollowUp, message, Some(run_id.to_string()), reason).await
             }
             .map_err(|e| e.to_string())?;
             Ok(match (proposal.status, &proposal.run_id) {
@@ -323,46 +284,5 @@ mod tests {
         }
     }
 
-    fn scratch(tag: &str, config: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, crate::types::Project) {
-        let dir = std::env::temp_dir().join(format!("shipyard-mcp-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".orchestrator/agents")).unwrap();
-        std::fs::create_dir_all(dir.join(".orchestrator/workflows")).unwrap();
-        std::fs::write(dir.join(".orchestrator/config.yaml"), config).unwrap();
-        for (f, body) in files {
-            std::fs::write(dir.join(".orchestrator").join(f), body).unwrap();
-        }
-        let p = crate::types::Project { id: tag.into(), name: tag.into(), path: dir.display().to_string(), added_at: String::new() };
-        (dir, p)
-    }
 
-    #[test]
-    fn empty_library_rejects_every_proposal() {
-        let (dir, p) = scratch("mcp-empty", "enabledAgents: []\nenabledWorkflows: []\n", &[]);
-        for w in [None, Some("auto"), Some("feature"), Some("nope")] {
-            assert_eq!(check_library_usable(&p, w), Err(EMPTY_LIBRARY_MSG.to_string()), "{w:?}");
-        }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn missing_or_not_runnable_workflow_lists_the_runnable_ones() {
-        let wf = "name: mine\nstages:\n  - id: a\n    type: agent\n    agent: zed\n";
-        let broken = "name: broken\nstages:\n  - id: a\n    type: agent\n    agent: ghost\n";
-        let files = [("agents/zed.md", "---\nname: zed\n---\nhi"), ("workflows/mine.yaml", wf), ("workflows/broken.yaml", broken)];
-        let (dir, p) = scratch("mcp-wf", "enabledAgents: []\nenabledWorkflows: [mine, broken]\n", &files);
-        assert_eq!(check_library_usable(&p, Some("mine")), Ok(()));
-        assert_eq!(check_library_usable(&p, Some("auto")), Ok(()));
-        assert_eq!(check_library_usable(&p, None), Ok(()));
-        let e = check_library_usable(&p, Some("missing")).unwrap_err();
-        assert_eq!(e, "unknown workflow \"missing\". Pick one of: mine, or use \"auto\".");
-        let e = check_library_usable(&p, Some("broken")).unwrap_err();
-        assert!(e.starts_with("workflow \"broken\" needs agent \"ghost\"") && e.ends_with("Pick one of: mine, or use \"auto\"."), "{e}");
-        let _ = std::fs::remove_dir_all(dir);
-
-        // agents but no workflows: a missing name is rejected without a list
-        let (dir, p) = scratch("mcp-agents-only", "enabledAgents: []\nenabledWorkflows: []\n", &[("agents/zed.md", "---\nname: zed\n---\nhi")]);
-        assert_eq!(check_library_usable(&p, Some("feature")).unwrap_err(), "workflow \"feature\" is not enabled for this project. Use \"auto\".");
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }

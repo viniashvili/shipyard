@@ -22,14 +22,14 @@ use crate::engine::Engine;
 use crate::error::{Coded, coded};
 use crate::export::export_claude_agents;
 use crate::generate;
-use crate::library::{self, AgentInput, DefKind};
+use crate::library::{self, AgentInput};
 use crate::paths::web_dist;
 use crate::projects;
 use crate::settings;
 use crate::skill_setup;
 use crate::skills;
 use crate::system_agents;
-use crate::types::{FollowUpSize, Layer, Project};
+use crate::types::{Layer, Project};
 
 /// Native features only the desktop app can provide (folder picker, opening links).
 pub struct DesktopHooks {
@@ -111,8 +111,8 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}", delete(remove_project))
         .route("/projects/{id}/config", get(get_config).put(put_config).patch(patch_config))
         .route("/projects/{id}/library/catalog", get(library_catalog))
-        .route("/projects/{id}/library/{kind}/add", post(library_add))
-        .route("/projects/{id}/library/{kind}/remove", post(library_remove))
+        .route("/projects/{id}/library/agents/add", post(library_add))
+        .route("/projects/{id}/library/agents/remove", post(library_remove))
         .route("/projects/{id}/chats", get(list_chats).post(create_chat))
         .route("/projects/{id}/chats/{chat}", get(get_chat).patch(update_chat).delete(delete_chat))
         .route("/projects/{id}/chats/{chat}/messages", post(send_message))
@@ -143,20 +143,12 @@ pub fn router(state: AppState) -> Router {
         .route("/library/agents/{name}", delete(delete_agent))
         .route("/library/agents/{name}/hide", post(hide_agent))
         .route("/library/agents/{name}/raw", get(agent_raw))
-        .route("/library/workflows", put(put_workflow))
-        .route("/library/workflows/validate", post(validate_workflow))
-        .route("/library/workflows/{name}", delete(delete_workflow))
         .route("/runs", get(list_runs).post(create_run))
         .route("/runs/{id}", get(get_run).delete(delete_run))
         .route("/runs/{id}/events", get(run_events))
         .route("/runs/{id}/follow-up", post(follow_up))
-        .route("/runs/{id}/criteria/review", post(review_criteria))
-        .route("/runs/{id}/criteria/{cid}/review", post(review_criterion))
-        .route("/runs/{id}/approve", post(approve))
-        .route("/runs/{id}/reject", post(reject))
         .route("/runs/{id}/cancel", post(cancel))
         .route("/runs/{id}/resume", post(resume))
-        .route("/runs/{id}/skip", post(skip_stage))
         .route("/runs/{id}/merge", post(merge))
         .route("/runs/{id}/diff", get(diff))
         .route("/runs/{id}/artifacts", get(list_artifacts))
@@ -210,7 +202,6 @@ async fn get_config(UrlPath(id): UrlPath<String>) -> ApiResult {
     Ok(Json(json!({
         "raw": projects::read_config_raw(&project),
         "enabledAgents": cfg.enabled_agents.clone().unwrap_or_default(),
-        "enabledWorkflows": cfg.enabled_workflows.clone().unwrap_or_default(),
         "chatAutoStart": cfg.chat_auto_start == Some(true),
         "chatAutoCompact": cfg.chat_auto_compact == Some(true),
         "chatCompactThreshold": projects::compact_threshold(&cfg),
@@ -244,19 +235,9 @@ async fn patch_config(UrlPath(id): UrlPath<String>, Json(b): Json<ConfigPatch>) 
     Ok(Json(json!({ "ok": true, "raw": raw })))
 }
 
-#[derive(Deserialize)]
-struct CatalogQuery {
-    kind: Option<String>,
-}
-
-fn def_kind(kind: &str) -> Result<DefKind, ApiError> {
-    Ok(kind.parse()?)
-}
-
-async fn library_catalog(UrlPath(id): UrlPath<String>, Query(q): Query<CatalogQuery>) -> ApiResult {
+async fn library_catalog(UrlPath(id): UrlPath<String>) -> ApiResult {
     let project = projects::get_project(&id)?;
-    let kind = def_kind(q.kind.as_deref().unwrap_or_default())?;
-    Ok(Json(json!({ "items": library::catalog(&project, kind) })))
+    Ok(Json(json!({ "items": library::catalog(&project) })))
 }
 
 #[derive(Deserialize)]
@@ -265,9 +246,9 @@ struct NamesBody {
     names: Vec<String>,
 }
 
-async fn set_enabled(id: &str, kind: &str, names: &[String], enabled: bool) -> ApiResult {
+async fn set_enabled(id: &str, names: &[String], enabled: bool) -> ApiResult {
     let project = projects::get_project(id)?;
-    let list = library::set_enabled(&project, def_kind(kind)?, names, enabled)?;
+    let list = library::set_enabled(&project, names, enabled)?;
     Ok(Json(json!({ "ok": true, "enabled": list })))
 }
 
@@ -384,12 +365,12 @@ async fn hide_agent(UrlPath(name): UrlPath<String>) -> ApiResult {
     Ok(Json(json!({ "path": library::hide_agent(&name)?.display().to_string() })))
 }
 
-async fn library_add(UrlPath((id, kind)): UrlPath<(String, String)>, Json(b): Json<NamesBody>) -> ApiResult {
-    set_enabled(&id, &kind, &b.names, true).await
+async fn library_add(UrlPath(id): UrlPath<String>, Json(b): Json<NamesBody>) -> ApiResult {
+    set_enabled(&id, &b.names, true).await
 }
 
-async fn library_remove(UrlPath((id, kind)): UrlPath<(String, String)>, Json(b): Json<NamesBody>) -> ApiResult {
-    set_enabled(&id, &kind, &b.names, false).await
+async fn library_remove(UrlPath(id): UrlPath<String>, Json(b): Json<NamesBody>) -> ApiResult {
+    set_enabled(&id, &b.names, false).await
 }
 
 #[derive(Deserialize)]
@@ -522,7 +503,6 @@ async fn put_handoff(State(s): State<AppState>, UrlPath((id, chat)): UrlPath<(St
 #[serde(rename_all = "camelCase")]
 struct StartBody {
     prompt: Option<String>,
-    workflow: Option<String>,
     model_override: Option<String>,
     /// Uncommitted changes in the project folder: "commit" or "ignore" (see `Engine::create_run`).
     uncommitted: Option<String>,
@@ -530,7 +510,7 @@ struct StartBody {
 
 async fn start_proposal(State(s): State<AppState>, UrlPath((id, chat, pid)): UrlPath<(String, String, String)>, body: Option<Json<StartBody>>) -> ApiResult {
     let b = body.map(|b| b.0).unwrap_or_default();
-    let (message, run) = s.chats.start_proposal(&id, &chat, &pid, b.prompt, b.workflow, b.model_override, b.uncommitted).await?;
+    let (message, run) = s.chats.start_proposal(&id, &chat, &pid, b.prompt, b.model_override, b.uncommitted).await?;
     Ok(Json(json!({ "message": message, "run": run })))
 }
 
@@ -544,19 +524,19 @@ async fn generate_def(Json(b): Json<generate::GenerateRequest>) -> ApiResult {
     let description = generate::validate_description(&b.description)?;
     let model = generate::validate_model(b.model.as_deref())?;
     let project = b.project_id.as_deref().map(projects::get_project).transpose()?;
-    let ctx = generate::context_for(b.kind, project.as_ref(), model);
+    let ctx = generate::context_for(project.as_ref(), model);
     let cancel = tokio_util::sync::CancellationToken::new();
     // A client disconnect drops this future, which cancels the model call and kills claude.
     let _stop = cancel.clone().drop_guard();
-    to_json(generate::generate(b.kind, &description, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
+    to_json(generate::generate(&description, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
 }
 
 async fn revise_def(Json(b): Json<generate::ReviseRequest>) -> ApiResult {
     let instruction = generate::validate_instruction(&b.instruction)?;
     let model = generate::validate_model(b.model.as_deref())?;
     let project = b.project_id.as_deref().map(projects::get_project).transpose()?;
-    let current = generate::find_current(b.kind, &b.name, project.as_ref())?;
-    let ctx = generate::context_for(b.kind, project.as_ref(), model);
+    let current = generate::find_current(&b.name, project.as_ref())?;
+    let ctx = generate::context_for(project.as_ref(), model);
     let cancel = tokio_util::sync::CancellationToken::new();
     let _stop = cancel.clone().drop_guard();
     to_json(generate::revise(&current, &instruction, &ctx, |req| generate::run_model(req, cancel.clone())).await?)
@@ -590,31 +570,11 @@ async fn test_claude_connection() -> ApiResult {
 }
 
 async fn get_library(Query(q): Query<Scope>) -> ApiResult {
-    let project_path = q.project_path()?;
-    let (agents, (workflows, errors)) = match &q.project {
-        Some(id) => {
-            let project = projects::get_project(id)?;
-            (library::load_project_agents(&project), library::load_project_workflows(&project))
-        }
-        None => (library::load_agents(None), library::load_workflows(None)),
+    let agents = match &q.project {
+        Some(id) => library::load_project_agents(&projects::get_project(id)?),
+        None => library::load_agents(None),
     };
-    let mode = settings::library_mode();
-    let workflows: Vec<Value> = workflows
-        .into_values()
-        .map(|w| {
-            let warnings = library::hidden_agent_warnings(&w, project_path.as_deref(), mode);
-            let mut v = serde_json::to_value(&w).unwrap_or_default();
-            if !warnings.is_empty() {
-                v["warnings"] = json!(warnings);
-            }
-            v
-        })
-        .collect();
-    Ok(Json(json!({
-        "agents": agents.into_values().collect::<Vec<_>>(),
-        "workflows": workflows,
-        "errors": errors,
-    })))
+    Ok(Json(json!({ "agents": agents.into_values().collect::<Vec<_>>() })))
 }
 
 #[derive(Deserialize)]
@@ -646,40 +606,6 @@ async fn agent_raw(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> Ap
     Ok(Json(json!({ "raw": library::agent_to_markdown(&a.name, &a.description, a.model.as_deref(), a.effort.as_deref(), tools, &a.prompt) })))
 }
 
-#[derive(Deserialize)]
-struct WorkflowBody {
-    layer: Option<String>,
-    #[serde(default)]
-    raw: String,
-}
-
-async fn put_workflow(Query(q): Query<Scope>, Json(b): Json<WorkflowBody>) -> ApiResult {
-    let layer = editable_layer(b.layer.as_deref())?;
-    let p = if layer == Layer::Project { q.project_path()? } else { None };
-    Ok(Json(json!({ "path": library::save_workflow(layer, &b.raw, p.as_deref())? })))
-}
-
-/// `?project=` and `?layer=` say where the workflow would be saved, so `extends` resolves as it will after saving.
-async fn validate_workflow(Query(q): Query<Scope>, Json(b): Json<RawBody>) -> ApiResult {
-    let p = q.project_path()?;
-    let layer = match q.layer.as_deref() {
-        Some(l) => editable_layer(Some(l))?,
-        None if p.is_some() => Layer::Project,
-        None => Layer::Global,
-    };
-    Ok(Json(match library::parse_workflow_in(&b.raw, layer, p.as_deref()) {
-        Ok(w) => json!({ "ok": true, "workflow": w }),
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
-    }))
-}
-
-async fn delete_workflow(UrlPath(name): UrlPath<String>, Query(q): Query<Scope>) -> ApiResult {
-    let layer = editable_layer(q.layer.as_deref())?;
-    let p = if layer == Layer::Project { q.project_path()? } else { None };
-    library::delete_from_layer("workflows", layer, &name, p.as_deref())?;
-    ok()
-}
-
 // ---------------------------------------------------------------- runs
 
 async fn list_runs(State(s): State<AppState>, Query(q): Query<Scope>) -> ApiResult {
@@ -692,14 +618,13 @@ struct CreateRun {
     project_id: String,
     #[serde(default)]
     prompt: String,
-    workflow: Option<String>,
     model_override: Option<String>,
     /// Uncommitted changes in the project folder: "commit" or "ignore" (see `Engine::create_run`).
     uncommitted: Option<String>,
 }
 
 async fn create_run(State(s): State<AppState>, Json(b): Json<CreateRun>) -> ApiResult {
-    to_json(s.engine.create_run(&b.project_id, &b.prompt, b.workflow, b.model_override, b.uncommitted.as_deref()).await?)
+    to_json(s.engine.create_run(&b.project_id, &b.prompt, b.model_override, b.uncommitted.as_deref()).await?)
 }
 
 async fn get_run(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -719,52 +644,10 @@ async fn run_events(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> 
 struct FollowUpBody {
     #[serde(default)]
     message: String,
-    /// "small" or "full"; absent = let the router decide.
-    #[serde(default)]
-    size: Option<FollowUpSize>,
-}
-
-#[derive(Deserialize)]
-struct ReviewBody {
-    action: String,
-    note: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct BulkReviewBody {
-    action: String,
-    note: Option<String>,
-    /// Empty or absent = every open criterion.
-    #[serde(default)]
-    ids: Vec<String>,
-}
-
-async fn review_criteria(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(b): Json<BulkReviewBody>) -> ApiResult {
-    to_json(s.engine.review_criteria(&id, &b.ids, &b.action, b.note)?)
-}
-
-async fn review_criterion(State(s): State<AppState>, UrlPath((id, cid)): UrlPath<(String, String)>, Json(b): Json<ReviewBody>) -> ApiResult {
-    to_json(s.engine.review_criterion(&id, &cid, &b.action, b.note)?)
 }
 
 async fn follow_up(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(b): Json<FollowUpBody>) -> ApiResult {
-    to_json(s.engine.follow_up(&id, &b.message, b.size).await?)
-}
-
-async fn approve(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
-    s.engine.approve(&id)?;
-    ok()
-}
-
-#[derive(Deserialize)]
-struct Feedback {
-    #[serde(default)]
-    feedback: String,
-}
-
-async fn reject(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(b): Json<Feedback>) -> ApiResult {
-    s.engine.reject(&id, &b.feedback)?;
-    ok()
+    to_json(s.engine.follow_up(&id, &b.message).await?)
 }
 
 async fn cancel(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -774,17 +657,6 @@ async fn cancel(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiR
 
 async fn resume(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
     s.engine.resume(&id)?;
-    ok()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SkipBody {
-    stage_id: String,
-}
-
-async fn skip_stage(State(s): State<AppState>, UrlPath(id): UrlPath<String>, Json(b): Json<SkipBody>) -> ApiResult {
-    s.engine.skip_stage(&id, &b.stage_id)?;
     ok()
 }
 

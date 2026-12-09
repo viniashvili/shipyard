@@ -222,6 +222,9 @@ async fn ask(model: &str, cwd: &Path, log: PathBuf, prompt: String, tools: &[&st
         on_activity: Arc::new(|_, _| {}),
         on_spawn: Arc::new(|_| {}),
         env: vec![],
+        session: None,
+        agents_file: None,
+        on_subagent: None,
     })
     .await;
     if res.cancelled {

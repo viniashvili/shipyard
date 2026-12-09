@@ -9,8 +9,6 @@ url='https://github.com/viniashvili/shipyard'
 license=(MIT)
 depends=(webkit2gtk-4.1 gtk3 libayatana-appindicator openssl git)
 makedepends=(rust nodejs npm base-devel librsvg xdotool pkgconf)
-optdepends=('chromium: browser for `shipyard browser`'
-            'google-chrome: browser for `shipyard browser`')
 options=(!lto !strip)
 source=()
 sha256sums=()

@@ -1,6 +1,5 @@
 //! `shipyard` — Shipyard CLI. Talks to the local server; starts it in the background when needed.
 
-mod browser;
 
 use std::fs;
 use std::io::{BufRead, Write};
@@ -45,9 +44,6 @@ enum Cmd {
     Run {
         #[arg(required = true, num_args = 1..)]
         request: Vec<String>,
-        /// Workflow: auto | feature | bugfix | quick | <your own>
-        #[arg(long, short)]
-        workflow: Option<String>,
         /// Run every agent on Haiku (cheap trial runs)
         #[arg(long)]
         economy: bool,
@@ -65,11 +61,6 @@ enum Cmd {
     ExportClaude {
         #[arg(long)]
         overwrite: bool,
-    },
-    /// Drive the headless browser Shipyard starts for testers (used by the tester agent)
-    Browser {
-        #[command(subcommand)]
-        cmd: browser::BrowserCmd,
     },
     /// Run the server in the foreground (used by `start`)
     #[command(hide = true)]
@@ -214,7 +205,6 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Serve => serve(),
-        Cmd::Browser { cmd } => browser::run(cmd),
         Cmd::Start { foreground: true } => {
             ensure_ui_built()?;
             serve()
@@ -259,15 +249,15 @@ fn main() -> Result<()> {
             let p = &result["project"];
             println!("Registered \"{}\" ({}).", p["name"].as_str().unwrap_or_default(), p["id"].as_str().unwrap_or_default());
             println!("Settings: {}", Path::new(&path).join(".orchestrator").join("config.yaml").display());
-            println!("Project-only agents/workflows go in .orchestrator/agents and .orchestrator/workflows.");
+            println!("Project-only agents go in .orchestrator/agents.");
             Ok(())
         }
-        Cmd::Run { request, workflow, economy, model, uncommitted } => {
+        Cmd::Run { request, economy, model, uncommitted } => {
             let prompt = request.join(" ");
             start(true)?;
             let project = current_project()?;
             let model = model.or_else(|| economy.then(|| "haiku".to_string()));
-            let body = |uncommitted: Option<&str>| Some(json!({ "projectId": project["id"], "prompt": prompt, "workflow": workflow, "modelOverride": model, "uncommitted": uncommitted }));
+            let body = |uncommitted: Option<&str>| Some(json!({ "projectId": project["id"], "prompt": prompt, "modelOverride": model, "uncommitted": uncommitted }));
             let run = match api("POST", "/runs", body(uncommitted.as_deref())) {
                 Err(e) if e.to_string().starts_with("DIRTY:") => {
                     println!("{}", e.to_string().trim_start_matches("DIRTY:"));
@@ -282,7 +272,7 @@ fn main() -> Result<()> {
                 }
                 other => other?,
             };
-            println!("Started run {} ({}) on branch {}", run["id"].as_str().unwrap_or_default(), run["requestedWorkflow"].as_str().unwrap_or_default(), run["branch"].as_str().unwrap_or_default());
+            println!("Started run {} on branch {}", run["id"].as_str().unwrap_or_default(), run["branch"].as_str().unwrap_or_default());
             println!("Watch it: {}/runs/{}", base(), run["id"].as_str().unwrap_or_default());
             Ok(())
         }
@@ -295,9 +285,8 @@ fn main() -> Result<()> {
                 println!("No runs yet.");
             }
             for r in runs.iter().take(15) {
-                let workflow = r["workflow"].as_str().filter(|w| !w.is_empty()).or(r["requestedWorkflow"].as_str()).unwrap_or_default();
                 let title: String = r["prompt"].as_str().unwrap_or_default().lines().next().unwrap_or_default().chars().take(60).collect();
-                println!("{}  {:<17}  {workflow}  {title}", r["id"].as_str().unwrap_or_default(), r["status"].as_str().unwrap_or_default());
+                println!("{}  {:<17}  {title}", r["id"].as_str().unwrap_or_default(), r["status"].as_str().unwrap_or_default());
             }
             Ok(())
         }

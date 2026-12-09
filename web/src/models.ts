@@ -44,7 +44,7 @@ export const effortsFor = (id?: string): Effort[] => modelInfo(id)?.efforts ?? E
 export const modelLabel = (id?: string) => modelInfo(id)?.label ?? id ?? '';
 
 export const CHAT_MODELS = ['opus', 'sonnet', 'haiku'] as const;
-/** Model chat, triage and Generate use at the Settings level: chatModel, then models.lead (legacy key), defaultModel, then sonnet. */
+/** Model chat, the orchestrator and Generate use at the Settings level: chatModel, then models.lead (legacy key), defaultModel, then sonnet. */
 export function settingsChatModel(s: { chatModel?: string | null; models?: Record<string, string>; defaultModel?: string | null }): string {
   const cm = s.chatModel?.trim().toLowerCase();
   if (cm && (CHAT_MODELS as readonly string[]).includes(cm)) return cm;

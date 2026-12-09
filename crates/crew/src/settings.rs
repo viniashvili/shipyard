@@ -104,24 +104,14 @@ fn yes() -> bool {
 }
 
 pub const ACCENTS: [&str; 6] = ["silver", "blue", "violet", "green", "orange", "rose"];
-/// Optional workflow stages a user may skip by default.
-pub const SKIPPABLE_STAGES: [&str; 2] = ["design", "review"];
-
-fn auto() -> String {
-    "auto".to_string()
-}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub library_mode: LibraryMode,
     pub onboarding_completed: bool,
-    #[serde(default = "auto")]
-    pub default_workflow: String,
     #[serde(default)]
     pub models: IndexMap<String, String>,
-    #[serde(default)]
-    pub skip_stages: Vec<String>,
     #[serde(default)]
     pub theme: Theme,
     #[serde(default)]
@@ -135,7 +125,7 @@ pub struct Settings {
     /// Model for agents with no model anywhere else (run, project, settings, agent definition).
     #[serde(default)]
     pub default_model: Option<String>,
-    /// Most agents running at once across all runs (1-16).
+    /// Most runs working at once (1-16).
     #[serde(default = "default_max_parallel")]
     pub max_parallel_runs: u32,
     /// Ask before deleting or cancelling a run.
@@ -143,7 +133,7 @@ pub struct Settings {
     pub confirm_destructive: bool,
     #[serde(default)]
     pub landing_page: Landing,
-    /// Model for chat, triage and Generate/Edit with AI (opus, sonnet or haiku). Null: fall back to
+    /// Model for chat, the orchestrator and Generate/Edit with AI (opus, sonnet or haiku). Null: fall back to
     /// `models.lead`, then `defaultModel`.
     #[serde(default)]
     pub chat_model: Option<String>,
@@ -154,9 +144,7 @@ impl Settings {
         Settings {
             library_mode,
             onboarding_completed,
-            default_workflow: auto(),
             models: IndexMap::new(),
-            skip_stages: Vec::new(),
             theme: Theme::default(),
             accent: Accent::default(),
             density: Density::default(),
@@ -202,12 +190,10 @@ pub fn resolve_in(home: &Path) -> Settings {
 
 /// Validate a partial JSON body and return the merged settings. Writes nothing.
 pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
-    const KEYS: [&str; 15] = [
+    const KEYS: [&str; 13] = [
         "libraryMode",
         "onboardingCompleted",
-        "defaultWorkflow",
         "models",
-        "skipStages",
         "theme",
         "accent",
         "density",
@@ -237,10 +223,6 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
     if let Some(d) = obj.get("onboardingCompleted") {
         out.onboarding_completed = d.as_bool().ok_or_else(|| bad("onboardingCompleted must be true or false"))?;
     }
-    if let Some(w) = obj.get("defaultWorkflow") {
-        let name = w.as_str().map(str::trim).filter(|s| !s.is_empty());
-        out.default_workflow = name.ok_or_else(|| bad("defaultWorkflow must be \"auto\" or a workflow name"))?.to_string();
-    }
     if let Some(m) = obj.get("models") {
         let msg = "models must map agent names to non-empty model names";
         let map = m.as_object().ok_or_else(|| bad(msg))?;
@@ -253,18 +235,6 @@ pub fn apply_patch(current: Settings, patch: &Value) -> Result<Settings> {
             models.insert(k.to_string(), v.to_string());
         }
         out.models = models;
-    }
-    if let Some(s) = obj.get("skipStages") {
-        let msg = "skipStages items must be design or review, without duplicates";
-        let mut stages: Vec<String> = Vec::new();
-        for item in s.as_array().ok_or_else(|| bad(msg))? {
-            let id = item.as_str().filter(|id| SKIPPABLE_STAGES.contains(id)).ok_or_else(|| bad(msg))?;
-            if stages.iter().any(|x| x == id) {
-                return Err(bad(msg));
-            }
-            stages.push(id.to_string());
-        }
-        out.skip_stages = stages;
     }
     if let Some(v) = obj.get("theme") {
         out.theme = en(v, "theme must be one of light, dark, system")?;
@@ -418,7 +388,7 @@ mod tests {
         Settings::new(LibraryMode::Full, true)
     }
 
-    const NOTHING: &str = "nothing to update: send one or more of libraryMode, onboardingCompleted, defaultWorkflow, models, skipStages, theme, accent, density, fontSize, reducedMotion, defaultModel, maxParallelRuns, confirmDestructive, landingPage, chatModel";
+    const NOTHING: &str = "nothing to update: send one or more of libraryMode, onboardingCompleted, models, theme, accent, density, fontSize, reducedMotion, defaultModel, maxParallelRuns, confirmDestructive, landingPage, chatModel";
 
     #[test]
     fn fresh_home_is_starter_and_only_settings_json_is_written() {
@@ -430,7 +400,7 @@ mod tests {
         let json = serde_json::to_value(resolve_in(&h)).unwrap();
         assert_eq!(
             json,
-            json!({"libraryMode": "starter", "onboardingCompleted": false, "defaultWorkflow": "auto", "models": {}, "skipStages": [],
+            json!({"libraryMode": "starter", "onboardingCompleted": false, "models": {},
                    "theme": "system", "accent": "silver", "density": "comfortable", "fontSize": "medium", "reducedMotion": false,
                    "defaultModel": null, "maxParallelRuns": 6, "confirmDestructive": true, "landingPage": "runs", "chatModel": null})
         );
@@ -602,13 +572,11 @@ mod tests {
     #[test]
     fn each_new_field_patches_alone_and_together() {
         let f = FRESH();
-        assert_eq!(apply_patch(f.clone(), &json!({"defaultWorkflow": "  bugfix "})).unwrap().default_workflow, "bugfix");
         let m = apply_patch(f.clone(), &json!({"models": {"lead": "haiku", " eng ": " opus "}})).unwrap();
         assert_eq!(m.models.get("lead").map(String::as_str), Some("haiku"));
         assert_eq!(m.models.get("eng").map(String::as_str), Some("opus"));
         let m = apply_patch(m, &json!({"models": {}})).unwrap();
         assert!(m.models.is_empty());
-        assert_eq!(apply_patch(f.clone(), &json!({"skipStages": ["design", "review"]})).unwrap().skip_stages, ["design", "review"]);
         assert_eq!(apply_patch(f.clone(), &json!({"theme": "dark"})).unwrap().theme, Theme::Dark);
         assert_eq!(apply_patch(f.clone(), &json!({"accent": "rose"})).unwrap().accent, Accent::Rose);
         assert_eq!(apply_patch(f.clone(), &json!({"accent": "silver"})).unwrap().accent, Accent::Silver);
@@ -618,12 +586,11 @@ mod tests {
         let all = apply_patch(
             f,
             &json!({"theme": "light", "accent": "green", "density": "compact", "fontSize": "small", "reducedMotion": true,
-                    "defaultWorkflow": "quick", "skipStages": ["review"], "models": {"lead": "haiku"}, "bogus": 1}),
+                    "models": {"lead": "haiku"}, "bogus": 1}),
         )
         .unwrap();
         assert_eq!((all.theme, all.accent, all.density, all.font_size), (Theme::Light, Accent::Green, Density::Compact, FontSize::Small));
-        assert_eq!(all.skip_stages, ["review"]);
-        assert_eq!(all.default_workflow, "quick");
+        assert_eq!(all.models.get("lead").map(String::as_str), Some("haiku"));
     }
 
     #[test]
@@ -660,17 +627,10 @@ mod tests {
             json!({"fontSize": "huge"}),
             json!({"reducedMotion": "yes"}),
             json!({"reducedMotion": null}),
-            json!({"skipStages": ["build"]}),
-            json!({"skipStages": ["design", "design"]}),
-            json!({"skipStages": "design"}),
-            json!({"skipStages": [1]}),
             json!({"models": {"": "haiku"}}),
             json!({"models": {"lead": ""}}),
             json!({"models": {"lead": 5}}),
             json!({"models": []}),
-            json!({"defaultWorkflow": ""}),
-            json!({"defaultWorkflow": "   "}),
-            json!({"defaultWorkflow": 5}),
             json!({"theme": "light", "accent": "pink"}),
             json!({"chatModel": "gpt-4"}),
             json!({"chatModel": ""}),
@@ -760,9 +720,9 @@ mod tests {
     fn with_settings_overrides_current() {
         assert_eq!(current(), Settings::new(LibraryMode::Full, true));
         let mut s = FRESH();
-        s.default_workflow = "quick".into();
+        s.max_parallel_runs = 2;
         with_settings(s.clone(), || assert_eq!(current(), s));
-        assert_eq!(current().default_workflow, "auto");
+        assert_eq!(current().max_parallel_runs, DEFAULT_MAX_PARALLEL);
     }
 
     #[test]
