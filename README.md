@@ -30,7 +30,7 @@
 - **Runs on your machine.** A native (GPUI) app for macOS and Linux with a local server. Agents use your existing Claude Code login.
 
 <p align="center">
-  <img src="docs/screenshots/run.png" alt="A run: the request, each agent's report, the orchestrator's summary and a follow-up">
+  <img src="docs/screenshots/run.png" alt="A run: the request and each agent's report">
 </p>
 
 ## Install
@@ -76,7 +76,7 @@ cargo install --path crates/shipyard-cli
 
 `shipyard start` runs the API server only; the window is `shipyard app` (or `shipyard-app`).
 
-The CLI's server listens on port `4317`; the app runs its own on a free port. Both use one data folder, `~/.agents-orchestrator`.
+The server listens on port `4317`: the app runs it inside itself (on a free port only if 4317 is taken), and `shipyard start` runs it on its own. Both use one data folder, `~/.agents-orchestrator`.
 
 Running the app and `shipyard start` at the same time on the same `ORCH_HOME` is unsupported; use one, or give each its own `ORCH_HOME`.
 
