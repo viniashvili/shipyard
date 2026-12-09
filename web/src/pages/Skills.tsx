@@ -1,10 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle, Check, Download, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Download, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { api, ApiError, useFetch } from '../api.ts';
 import type { SkillDetail, SkillDraft, SkillPreview, SkillSummary } from '../types.ts';
-import { ErrorNote, Markdown, Modal, toast } from '../components.tsx';
+import { ErrorNote, Markdown, Modal, Tabs, toast } from '../components.tsx';
 import { agentLabel } from '../icons.tsx';
-import { Menu } from '../Menu.tsx';
 import { GroupSection } from './Library.tsx';
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{1,59}$/;
@@ -15,10 +14,10 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const sourceTag = (s: SkillSummary) => (s.source ? 'Installed' : 'Yours');
 const hostOf = (url: string) => url.replace(/^https?:\/\//, '').replace(/\.git$/, '');
 
-/** Library > Skills: the global skills as a grid of cards, plus write / generate / install. */
+/** Library > Skills: the global skills as a grid of cards, plus create / install. */
 export function SkillsEditor() {
   const list = useFetch<{ skills: SkillSummary[] }>('/library/skills');
-  const [open, setOpen] = useState<{ name?: string; generate?: boolean } | null>(null);
+  const [open, setOpen] = useState<{ name?: string } | null>(null);
   const [installing, setInstalling] = useState(false);
   const skills = list.data?.skills ?? [];
   const group = (title: string, items: SkillSummary[]) =>
@@ -28,11 +27,8 @@ export function SkillsEditor() {
     <>
       <div className="row">
         <span className="spacer" />
-        <Menu label="Add skill" triggerClass="btn light" trigger={<><Plus size={14} /> Add skill</>} entries={[
-          { kind: 'item', label: 'Write', icon: <Pencil size={14} />, onSelect: () => setOpen({}) },
-          { kind: 'item', label: 'Generate with AI', icon: <Sparkles size={14} />, onSelect: () => setOpen({ generate: true }) },
-          { kind: 'item', label: 'Install from GitHub', icon: <Download size={14} />, onSelect: () => setInstalling(true) },
-        ]} />
+        <button className="btn" onClick={() => setInstalling(true)}><Download size={14} /> Install from GitHub</button>
+        <button className="btn light" onClick={() => setOpen({})}><Plus size={14} /> Create</button>
       </div>
       {list.error && !list.data ? (
         <div className="note bad row"><span>{list.error}</span><span className="spacer" /><button className="btn small" onClick={list.reload}>Retry</button></div>
@@ -41,7 +37,7 @@ export function SkillsEditor() {
           <b>No skills yet</b>
           <span className="hint">A skill teaches agents how to do something well: a release checklist, a design system.</span>
           <div className="row">
-            <button className="btn light" onClick={() => setOpen({})}><Plus size={14} /> New skill</button>
+            <button className="btn light" onClick={() => setOpen({})}><Plus size={14} /> Create</button>
             <button className="btn" onClick={() => setInstalling(true)}><Download size={14} /> Install from GitHub</button>
           </div>
         </div>
@@ -52,7 +48,7 @@ export function SkillsEditor() {
         </>
       )}
       {open && (
-        <SkillModal name={open.name} generate={open.generate} taken={skills.map((s) => s.name)} onClose={() => setOpen(null)}
+        <SkillModal name={open.name} taken={skills.map((s) => s.name)} onClose={() => setOpen(null)}
           onSaved={(n) => { setOpen(null); list.reload(); toast({ text: `Saved ${n}` }); }}
           onDeleted={(n) => { setOpen(null); list.reload(); toast({ text: `Deleted ${n}` }); }} />
       )}
@@ -94,11 +90,11 @@ export function SkillCard({ skill, onOpen }: { skill: SkillSummary; onOpen: () =
   );
 }
 
-function SkillModal({ name, generate, taken, onClose, onSaved, onDeleted }: {
-  name?: string; generate?: boolean; taken: string[]; onClose: () => void; onSaved: (n: string) => void; onDeleted: (n: string) => void;
+function SkillModal({ name, taken, onClose, onSaved, onDeleted }: {
+  name?: string; taken: string[]; onClose: () => void; onSaved: (n: string) => void; onDeleted: (n: string) => void;
 }) {
   const detail = useFetch<SkillDetail>(name ? `/library/skills/${name}` : null);
-  const [mode, setMode] = useState<'write' | 'generate'>(generate ? 'generate' : 'write');
+  const [mode, setMode] = useState<'write' | 'generate'>('write');
   const [draft, setDraft] = useState<SkillDraft>();
   const [dirtyFlag, setDirty] = useState(false);
   const [discard, setDiscard] = useState(false);
@@ -111,11 +107,17 @@ function SkillModal({ name, generate, taken, onClose, onSaved, onDeleted }: {
       <Modal wide className="soft" title={name ? name : 'New skill'} onClose={close}>
         {name && detail.error && !current ? (
           <div className="note bad row"><span>{detail.error}</span><span className="spacer" /><button className="btn small" onClick={detail.reload}>Retry</button></div>
-        ) : name && !current ? <p className="hint">Loading…</p> : mode === 'generate' ? (
-          <GeneratePanel onBack={() => setMode('write')} onDraft={(d) => { setDraft(d); setMode('write'); }} onCancel={close} />
-        ) : (
-          <SkillForm key={draft?.name ?? name ?? 'new'} detail={current} draft={draft} taken={taken} onGenerate={name ? undefined : () => setMode('generate')}
-            onDirty={setDirty} onCancel={close} onSaved={onSaved} onDelete={name ? () => setDeleting(true) : undefined} />
+        ) : name && !current ? <p className="hint">Loading…</p> : (
+          <div className="stack">
+            {!name && <Tabs tabs={[['write', 'Write it'], ['generate', 'Generate with AI']]} value={mode} onChange={setMode} />}
+            {mode === 'generate' && !name && (
+              <GeneratePanel onDraft={(d) => { setDraft(d); setMode('write'); }} onCancel={close} />
+            )}
+            <div hidden={mode === 'generate'}>
+              <SkillForm key={draft?.name ?? name ?? 'new'} detail={current} draft={draft} taken={taken}
+                onDirty={setDirty} onCancel={close} onSaved={onSaved} onDelete={name ? () => setDeleting(true) : undefined} />
+            </div>
+          </div>
         )}
       </Modal>
       {discard && (
@@ -131,8 +133,8 @@ function SkillModal({ name, generate, taken, onClose, onSaved, onDeleted }: {
   );
 }
 
-function SkillForm({ detail, draft, taken, onGenerate, onDirty, onCancel, onSaved, onDelete }: {
-  detail?: SkillDetail; draft?: SkillDraft; taken: string[]; onGenerate?: () => void;
+function SkillForm({ detail, draft, taken, onDirty, onCancel, onSaved, onDelete }: {
+  detail?: SkillDetail; draft?: SkillDraft; taken: string[];
   onDirty: (d: boolean) => void; onCancel: () => void; onSaved: (n: string) => void; onDelete?: () => void;
 }) {
   const id = useId();
@@ -181,9 +183,6 @@ function SkillForm({ detail, draft, taken, onGenerate, onDirty, onCancel, onSave
 
   return (
     <form ref={form} className="stack" onSubmit={save} noValidate>
-      {onGenerate && (
-        <div className="row"><button type="button" className="btn" onClick={onGenerate}><Sparkles size={14} aria-hidden /> Generate with AI</button></div>
-      )}
       <fieldset className="group">
         <legend>Basics</legend>
         <div className="field">
@@ -229,7 +228,7 @@ function SkillForm({ detail, draft, taken, onGenerate, onDirty, onCancel, onSave
   );
 }
 
-function GeneratePanel({ onBack, onDraft, onCancel }: { onBack: () => void; onDraft: (d: SkillDraft) => void; onCancel: () => void }) {
+function GeneratePanel({ onDraft, onCancel }: { onDraft: (d: SkillDraft) => void; onCancel: () => void }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -249,7 +248,6 @@ function GeneratePanel({ onBack, onDraft, onCancel }: { onBack: () => void; onDr
       <p className="hint">Uses the chat model and costs one model call. Nothing is saved until you press Save on the draft.{busy && ' Usually under a minute.'}</p>
       {error && <div className="note bad" role="alert">{error}</div>}
       <div className="form-foot">
-        <button type="button" className="btn ghost" onClick={onBack}>Write it myself</button>
         <span className="spacer" />
         <button type="button" className="btn" onClick={onCancel}>Cancel</button>
         <button type="button" className="btn light" disabled={busy || !text.trim()} onClick={() => void run()}>
