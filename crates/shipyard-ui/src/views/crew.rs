@@ -682,7 +682,8 @@ fn star(t: &Theme, run: &Run, nodes: &[Node], window: &Window) -> AnyElement {
     let vh: f32 = window.viewport_size().height.into();
     let narrow = vw <= 900.0;
     let (mx, my) = if narrow { (56.0, 40.0) } else { (110.0, 40.0) };
-    let avail = content_width(window, t);
+    // The page's content is capped at 1240px: size the stage to that, not the window, or it overflows to the right.
+    let avail = content_width(window, t).min(1240.0);
     let w = (avail - 2.0 * mx).max(240.0);
     let h = if narrow {
         w
@@ -798,15 +799,17 @@ fn star(t: &Theme, run: &Run, nodes: &[Node], window: &Window) -> AnyElement {
                     .flex_col()
                     .gap(px(1.0))
                     .child(
+                        // The name truncates; the call count keeps its width so "×2" is never cut to "×".
                         div()
                             .flex()
                             .items_baseline()
-                            .truncate()
+                            .min_w_0()
                             .text_size(px(13.0))
                             .font_weight(FontWeight(550.0))
-                            .child(agent_label(&n.name))
+                            .child(div().min_w_0().truncate().child(agent_label(&n.name)))
                             .children((n.calls > 1).then(|| {
                                 div()
+                                    .flex_none()
                                     .ml(px(5.0))
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight(500.0))

@@ -816,7 +816,8 @@ impl Editor {
 
     fn enter(&mut self, shift: bool, modifier: bool, window: &mut Window, cx: &mut Context<Self>) {
         let submit = match self.submit {
-            SubmitMode::None => false,
+            // A single-line field has no newline to insert: Enter submits, and the owner decides what that does.
+            SubmitMode::None => !self.multiline,
             SubmitMode::Enter => !shift,
             SubmitMode::ModEnter => modifier,
         };

@@ -291,11 +291,13 @@ pub fn kanban(t: &Theme, runs: &[&Run], projects: &[ProjectRow], show_project: b
                         .child(text),
                 );
             }
+            // Columns share the width and shrink down to 150px, so all four fit a narrow window instead of the
+            // last one being cut off (there is no sideways scroll).
             let col_el = div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w(px(240.0))
+                .min_w(px(150.0))
                 .child(
                     div()
                         .relative()

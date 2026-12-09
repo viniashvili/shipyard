@@ -246,6 +246,7 @@ impl PaletteView {
     /// An empty palette; loads the chats of every project for the Chats section.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let me = cx.entity();
+        let me_submit = me.clone();
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Search projects, chats, runs, actions\u{2026}")
@@ -258,6 +259,14 @@ impl PaletteView {
                         p.selected = 0;
                         p.error = None;
                         cx.notify();
+                    });
+                })
+                // Enter is taken by the field as an action, so it never reaches the card's key handler.
+                .on_submit(move |_, window, cx| {
+                    me_submit.update(cx, |p, cx| {
+                        if let Some(it) = p.items(cx).get(p.selected).cloned() {
+                            p.choose(&it, window, cx);
+                        }
                     });
                 })
         });
