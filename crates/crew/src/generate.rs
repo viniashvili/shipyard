@@ -296,6 +296,7 @@ pub async fn run_model(req: ModelRequest, cancel: CancellationToken) -> AgentRes
         env: vec![],
         session: None,
         agents_file: None,
+        settings_file: None,
         on_subagent: None,
     })
     .await;

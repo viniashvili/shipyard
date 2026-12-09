@@ -224,6 +224,7 @@ async fn ask(model: &str, cwd: &Path, log: PathBuf, prompt: String, tools: &[&st
         env: vec![],
         session: None,
         agents_file: None,
+        settings_file: None,
         on_subagent: None,
     })
     .await;

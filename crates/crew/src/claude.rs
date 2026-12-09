@@ -60,6 +60,8 @@ pub struct AgentCall {
     pub session: Option<Session>,
     /// A JSON file of subagents this session can call (`--agents`).
     pub agents_file: Option<PathBuf>,
+    /// Extra settings for this session (`--settings`), e.g. hooks.
+    pub settings_file: Option<PathBuf>,
     pub on_subagent: Option<SubagentFn>,
 }
 
@@ -186,6 +188,9 @@ pub fn agent_args(call: &AgentCall, system_prompt_file: &Path) -> Vec<String> {
     }
     if let Some(f) = &call.agents_file {
         args.extend(["--agents".into(), f.display().to_string()]);
+    }
+    if let Some(f) = &call.settings_file {
+        args.extend(["--settings".into(), f.display().to_string()]);
     }
     for d in &call.add_dirs {
         args.push("--add-dir".into());
@@ -431,6 +436,7 @@ mod tests {
             env: vec![],
             session: None,
             agents_file: None,
+            settings_file: None,
             on_subagent: None,
         }
     }

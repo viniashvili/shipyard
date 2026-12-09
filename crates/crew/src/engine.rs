@@ -665,6 +665,7 @@ impl Engine {
             env: vec![("CARGO_TARGET_DIR".into(), shared_cargo_target(&ctx.project.id).display().to_string())],
             session: Some(session),
             agents_file: Some(agents_file.to_path_buf()),
+            settings_file: Some(write_guard(&self.store.dir(&ctx.run_id)?)?),
             on_subagent: Some(on_subagent),
         })
         .await;
@@ -987,6 +988,39 @@ fn bullets(items: &[String]) -> String {
     items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")
 }
 
+/// The orchestrator's guard: a PreToolUse hook that stops it from changing files itself, so the work goes to its
+/// agents (and through their checks). Their tool calls carry an `agent_id`; its own don't. Bash stays open for
+/// reading, tests and builds; only commands that plainly write files are stopped. Returns the settings file.
+fn write_guard(run_dir: &Path) -> Result<PathBuf> {
+    let script = run_dir.join("guard.sh");
+    fs::write(&script, GUARD)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    }
+    let quoted = format!("'{}'", script.display().to_string().replace('\'', "'\\''"));
+    let settings = json!({ "hooks": { "PreToolUse": [
+        { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [{ "type": "command", "command": quoted }] }
+    ] } });
+    let file = run_dir.join("guard.json");
+    fs::write(&file, serde_json::to_string_pretty(&settings)?)?;
+    Ok(file)
+}
+
+const GUARD: &str = r#"#!/bin/sh
+# Shipyard: a run's orchestrator coordinates and its agents change the files. Agents' tool calls carry an agent_id.
+input=$(cat)
+case "$input" in *'"agent_id"'*) exit 0 ;; esac
+if printf '%s' "$input" | grep -q '"tool_name": *"Bash"'; then
+  # Reading, tests and builds pass; output thrown away or kept in /tmp is fine.
+  cmd=$(printf '%s' "$input" | sed -E -e 's#[0-9&]*>>? *(/dev/null|/tmp/[^ "]*)##g' -e 's#[0-9]*>&[0-9]##g')
+  printf '%s' "$cmd" | grep -Eq '(sed|perl) +-[a-zA-Z]*i|(^|[^a-zA-Z_-])tee |[^0-9<>=&-]>>? *[A-Za-z0-9_./~"$\]' || exit 0
+fi
+echo "Blocked: you are the orchestrator, so you don't change files yourself. Call the agent that fits (e.g. an engineer) with a short brief of the change." >&2
+exit 2
+"#;
+
 fn cut_prompt(cut: &[String]) -> String {
     format!(
         "You ended your turn while these agents were still working, so they were stopped before finishing: {}. Call them again with `run_in_background: false` (pass on what they need), wait for their reports, and finish the task as before.",
@@ -1183,6 +1217,32 @@ mod tests {
         let s = outcome_schema();
         assert_eq!(s["required"], json!(["status", "summary"]));
         assert_eq!(s["properties"]["lessons"]["items"]["required"], json!(["for"]));
+    }
+
+    #[test]
+    fn guard_stops_only_the_orchestrators_own_changes() {
+        let dir = std::env::temp_dir().join(format!("shipyard-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let settings: Value = serde_json::from_str(&fs::read_to_string(write_guard(&dir).unwrap()).unwrap()).unwrap();
+        assert!(settings["hooks"]["PreToolUse"][0]["matcher"].as_str().unwrap().contains("Write"));
+        let run = |input: Value| {
+            let mut child = std::process::Command::new(dir.join("guard.sh")).stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+            child.wait().unwrap().code()
+        };
+        let bash = |cmd: &str| json!({ "tool_name": "Bash", "tool_input": { "command": cmd } });
+        assert_eq!(run(json!({ "tool_name": "Write", "tool_input": { "file_path": "a.txt" } })), Some(2));
+        assert_eq!(run(json!({ "tool_name": "Write", "agent_id": "x", "agent_type": "engineer", "tool_input": { "file_path": "a.txt" } })), Some(0));
+        for ok in ["npm test 2>&1 | tail -20", "cargo build > /dev/null 2>&1", "git log --format='%h -> %s'", "npm test > /tmp/out.log", "cat package.json", "ls -la src"] {
+            assert_eq!(run(bash(ok)), Some(0), "{ok}");
+        }
+        for blocked in ["echo hi > a.txt", "cat >> notes.md <<EOF", "sed -i '' 's/a/b/' x.js", "echo x | tee out.txt", "perl -pi -e 's/a/b/' f"] {
+            assert_eq!(run(bash(blocked)), Some(2), "{blocked}");
+        }
+        assert_eq!(run(json!({ "tool_name": "Bash", "agent_id": "y", "tool_input": { "command": "echo hi > a.txt" } })), Some(0));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

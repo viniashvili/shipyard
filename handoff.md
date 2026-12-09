@@ -31,7 +31,9 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
   `task_notification` events and subagent messages (`claude::subagent_events`). Each running call has `activity` and
   `activityAt`; the run page says "no new step for Xm" after a minute.
 - The orchestrator's tool list is the union of its agents' tools (Claude Code caps subagents by the session's list), so
-  it is kept from editing files only by its prompt. With Haiku it sometimes edits itself.
+  a PreToolUse hook keeps it from changing files (`write_guard` → `<run dir>/guard.sh` + `guard.json`, passed with
+  `--settings`): agents' tool calls carry `agent_id`, the orchestrator's don't; Edit/Write/MultiEdit/NotebookEdit and
+  plainly file-writing Bash (redirects, `sed -i`, `tee`; `/dev/null` and `/tmp` allowed) are blocked with exit 2.
 
 ## Agents, groups, skills, lessons
 
@@ -68,7 +70,7 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 - **Finish every change with:** check no runs are working (`curl -s http://127.0.0.1:4317/api/runs`, status
   running/queued — reinstalling restarts the app and interrupts them), `npm run install:mac`, commit (end message with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin simplify`. Don't ask first.
-- **Tests:** `cargo test -p crew` (169), `npm run typecheck`, `npx vitest run` (78), `npm run build`,
+- **Tests:** `cargo test -p crew` (170), `npm run typecheck`, `npx vitest run` (78), `npm run build`,
   `cargo clippy -p crew -p shipyard-cli` (one old warning in `connections.rs`).
 - **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, register with
   `POST /api/projects {"path":…}`, start runs with `"modelOverride":"haiku","uncommitted":"ignore"`. Don't use port 4317.
@@ -86,9 +88,9 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 
 ## Open items
 
-1. **Orchestrator edits files itself** sometimes. Idea: a Claude Code PreToolUse hook that blocks Edit/Write in the
-   orchestrator but not in subagents (check whether hook input tells them apart).
-2. **More parallel builders:** give each parallel builder its own git worktree (Claude Code subagent isolation, if it
-   works headless) and merge back with conflict handling. Today all a run's agents share one worktree.
-3. Advisers (Leadership/C-level) and the fix rounds haven't been exercised in a real run yet.
-4. Possible: read-only tools for advisers; require a Quality agent to have checked the work before a run completes.
+1. **Prove it on real work:** 5–10 real tasks with Sonnet on real projects (small, normal, big); watch time, whether
+   it delegates, whether lessons are sensible. Then merge `simplify` into `main` (the user's call).
+2. **More parallel builders:** give each parallel builder its own git worktree and merge back with conflict handling.
+   Today all a run's agents share one worktree.
+3. Possible: read-only tools for advisers; require a Quality agent to have checked the work; with many groups, show
+   the orchestrator only counts of each agent's lessons.
