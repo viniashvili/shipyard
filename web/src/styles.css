@@ -535,9 +535,9 @@ details[open] > summary { margin-bottom: 8px; }
 /* The editors stay tall: fields on top, the last section (prompt or YAML) fills the rest, Save/Cancel at the bottom. */
 .dialog.soft.tall { height: min(86vh, 860px); }
 .dialog.soft.compact { height: auto; }
-.dialog.soft .dialog-body > form, .dialog.soft .dialog-body > .stack { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 20px; }
-.dialog.soft.tall .dialog-body > form > .group:last-of-type, .dialog.soft.tall .dialog-body > .stack > .group:last-of-type { flex: 1; min-height: 0; }
-.dialog.soft.tall .group:last-of-type > .field:last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dialog.soft .dialog-body > form, .dialog.soft .dialog-body > .stack { flex: 1; min-height: min-content; display: flex; flex-direction: column; gap: 20px; }
+.dialog.soft.tall .dialog-body > form > .group:last-of-type, .dialog.soft.tall .dialog-body > .stack > .group:last-of-type { flex: 1; min-height: min-content; }
+.dialog.soft.tall .group:last-of-type > .field:last-child { flex: 1; min-height: min-content; display: flex; flex-direction: column; }
 .dialog.soft.tall .group:last-of-type > .field:last-child textarea { flex: 1; min-height: 240px; resize: none; }
 .dialog.soft .form-foot { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 14px 20px 18px; border-top: none; background: var(--card); z-index: 3; }
 .dialog.soft .seg button.active { background: var(--tint-hover); box-shadow: none; }
@@ -1022,3 +1022,5 @@ html.native-app :is(img, a) { -webkit-user-drag: none; }
 .skill-pick.on, .skill-pick.on:hover { background: var(--tint-hover); }
 .skill-pick .desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; color: var(--text-2); }
 .skills-meta { display: flex; align-items: center; gap: 4px; padding-top: 0; margin-top: 0; }
+
+.origin-tag { font-size: 11.5px; white-space: nowrap; }

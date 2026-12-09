@@ -11,7 +11,7 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
 /** SKILL.md without its `---` frontmatter: the editable instructions. */
 export const skillBody = (md: string) => md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').replace(/^\n+/, '');
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const sourceTag = (s: SkillSummary) => (s.source ? 'Installed' : 'Yours');
+const sourceTag = (s: SkillSummary) => (s.source ? 'From GitHub' : 'Created by you');
 const hostOf = (url: string) => url.replace(/^https?:\/\//, '').replace(/\.git$/, '');
 
 /** Library > Skills: the global skills as a grid of cards, plus create / install. */
@@ -43,8 +43,8 @@ export function SkillsEditor() {
         </div>
       ) : (
         <>
-          {group('Yours', skills.filter((s) => !s.source))}
-          {group('Installed', skills.filter((s) => !!s.source))}
+          {group('Created by you', skills.filter((s) => !s.source))}
+          {group('From GitHub', skills.filter((s) => !!s.source))}
         </>
       )}
       {open && (
@@ -81,7 +81,7 @@ export function SkillCard({ skill, onOpen }: { skill: SkillSummary; onOpen: () =
       <div className="def-card-top">
         <Sparkles size={20} aria-hidden />
         <span className="spacer" />
-        <span className={`def-source ${skill.source ? 'project' : 'global'}`}>{sourceTag(skill)}</span>
+        <span className="hint origin-tag" title={skill.source ?? undefined}>{sourceTag(skill)}</span>
       </div>
       <b className="def-card-name">{skill.name}</b>
       <span className="def-card-desc">{skill.description || 'No description.'}</span>
@@ -205,7 +205,7 @@ function SkillForm({ detail, draft, taken, onDirty, onCancel, onSaved, onDelete 
             ? <div className="chips" aria-label="Used by"><span className="hint">Used by:</span>{detail.attachedTo.map((a) => <span key={a} className="chip static">{agentLabel(a)}</span>)}</div>
             : <p className="hint">Not used by any agent yet.</p>
         )}
-        {detail?.source && <p className="hint">Installed from {detail.source}</p>}
+        <p className="hint origin-tag">{detail?.source ? `From GitHub · ${hostOf(detail.source)}` : 'Created by you'}</p>
       </fieldset>
       <fieldset className="group" aria-label="Instructions">
         <div className="field">
@@ -395,6 +395,7 @@ export function SkillPicker({ value, onChange, skills, loaded, error, onRetry }:
                 <li key={n} className={gone ? 'gone' : undefined}>
                   {gone && <AlertTriangle size={13} aria-hidden />}
                   <span className="mono name">{n}</span>
+                  {s && <span className="hint origin-tag">{sourceTag(s)}</span>}
                   <span className="desc">{gone ? 'not in your library' : s ? s.description : loaded ? '' : 'Loading…'}</span>
                   {gone
                     ? <button type="button" className="btn small" aria-label={`Remove skill ${n}`} onClick={() => remove(n)}>Remove</button>
@@ -449,7 +450,7 @@ function SkillPickerModal({ value, skills, onClose, onDone }: { value: string[];
         {shown.map((s) => (
           <label key={s.name} className={`switch-row skill-pick${staged.includes(s.name) ? ' on' : ''}`}>
             <input type="checkbox" checked={staged.includes(s.name)} onChange={() => toggle(s.name)} aria-describedby={`sk-${s.name}`} />
-            <span><b className="mono">{s.name}</b><span id={`sk-${s.name}`} className="desc">{s.description}</span></span>
+            <span><b className="mono">{s.name}</b> <span className="hint origin-tag">{sourceTag(s)}</span><span id={`sk-${s.name}`} className="desc">{s.description}</span></span>
           </label>
         ))}
       </div>
