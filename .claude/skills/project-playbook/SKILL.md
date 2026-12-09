@@ -29,3 +29,5 @@ Kept by Shipyard's orchestrator from real runs: each rule came from something th
 - gpui_platform needs feature `font-kit` or macOS draws no text; gpui svg() doesn't inherit colour, so use components::icons::icon() not raw svg()
 - Overlays (modal, palette, menus, toasts) go through the `layer()` helper in components/modal.rs (deferred, window-sized); `Menu` already includes its own '...' trigger; line_clamp needs text_ellipsis
 - ChatMessage lines in messages.jsonl are tagged "kind" (camelCase variants), not "role"
+- Modal footers go through Modal::footer (not inside the scrolling body); inline modals nested in a view must use layer() and a size_full wrapper; embed EditWithAiView with embedded=true inside another dialog
+- In the shot harness click coordinates are logical (1280x800) while PNGs are 2x
