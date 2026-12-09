@@ -7,8 +7,8 @@ pkgdesc='Desktop app and CLI that run coding agents through a spec-to-verify pip
 arch=(x86_64 aarch64)
 url='https://github.com/viniashvili/shipyard'
 license=(MIT)
-depends=(webkit2gtk-4.1 gtk3 libayatana-appindicator openssl git)
-makedepends=(rust nodejs npm base-devel librsvg xdotool pkgconf)
+depends=(git openssl fontconfig freetype2 libxkbcommon libxkbcommon-x11 wayland libxcb vulkan-icd-loader)
+makedepends=(rust base-devel pkgconf cmake clang)
 options=(!lto !strip)
 source=()
 sha256sums=()
@@ -17,21 +17,20 @@ _root="$startdir/../.."
 
 build() {
   cd "$_root"
-  npm ci
-  npx tauri build --no-bundle
+  cargo build --release -p shipyard-ui -p shipyard-cli
 }
 
 package() {
   cd "$_root"
-  install -Dm755 target/release/shipyard-desktop "$pkgdir/usr/bin/shipyard-desktop"
-  install -Dm755 target/release/shipyard "$pkgdir/usr/bin/shipyard"
-  install -d "$pkgdir/usr/lib/Shipyard/web"
+  _target=$(cargo metadata --format-version 1 --no-deps | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+  install -Dm755 "$_target/release/shipyard-app" "$pkgdir/usr/bin/shipyard-app"
+  install -Dm755 "$_target/release/shipyard" "$pkgdir/usr/bin/shipyard"
+  install -d "$pkgdir/usr/lib/Shipyard"
   cp -r library "$pkgdir/usr/lib/Shipyard/library"
-  cp -r web/dist "$pkgdir/usr/lib/Shipyard/web/dist"
   install -Dm644 "$startdir/shipyard.desktop" "$pkgdir/usr/share/applications/shipyard.desktop"
   for s in 32 128 256 512; do
-    install -Dm644 "src-tauri/icons/${s}x${s}.png" \
-      "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/shipyard-desktop.png"
+    install -Dm644 "crates/shipyard-ui/packaging/${s}x${s}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/shipyard-app.png"
   done
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

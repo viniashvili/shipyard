@@ -6,7 +6,8 @@ description: What the frontend-engineer agent learned about this project in earl
 
 Kept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.
 
-- `.dialog.soft` in styles.css has a fixed editor height; small dialogs need the `.compact` class
-- The app has its own router, not react-router: navigate in-app with `navigate()` from api.ts or `Link` from components.tsx (plain href/target=_blank opens the browser in Tauri)
-- Don't use the `Action` component's `confirm` prop for new destructive buttons: it uses window.confirm, which does nothing in Tauri
-- Status colors live in the `--st-*` CSS variables in styles.css (dark and light blocks) and the shared `StatusBadge` in icons.tsx; reuse them instead of adding new tone maps
+- The UI is GPUI in `crates/shipyard-ui` (no React, npm or webview); check with `cargo test -p crew -p shipyard-ui` and `cargo clippy -p shipyard-ui --all-targets -- -D warnings`
+- Colours, spacing and fonts come from `Theme::get(cx)` (`src/theme.rs`); status colours are the `st_*` fields and `status_color`, reuse them instead of literals
+- Navigate in-app with `route::navigate(path, cx)`; use `external_href` (`native.rs`) for links that open the browser
+- Confirmations go through `Action::confirm` or `confirm_dialog` (in-app dialogs), never a native prompt
+- Adding an icon: put the lucide SVG in `assets/icons` and rerun `assets/gen_embedded.py` (a test checks it)

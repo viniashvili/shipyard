@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Shipyard from this checkout and install it: .deb on Debian/Ubuntu, makepkg on Arch/Omarchy, AppImage elsewhere.
+# Build Shipyard from this checkout and install it: makepkg on Arch/Omarchy, ~/.local elsewhere.
 set -e
 if [ "$(uname -s)" != "Linux" ]; then
   echo "install-app-linux.sh only runs on Linux (use scripts/install-app.sh on macOS)." >&2
@@ -11,22 +11,28 @@ ID=""; ID_LIKE=""
 [ -r /etc/os-release ] && . /etc/os-release
 FAMILY=" $ID $ID_LIKE "
 
-[ -d node_modules ] || npm ci
-
 case "$FAMILY" in
-  *" debian "*|*" ubuntu "*)
-    npx tauri build --bundles deb
-    sudo apt install -y ./target/release/bundle/deb/*.deb
-    ;;
   *" arch "*|*" omarchy "*|*" endeavouros "*|*" manjaro "*)
     cd packaging/arch
     makepkg -si
     ;;
   *)
-    npx tauri build --bundles appimage
-    mkdir -p "$HOME/.local/bin"
-    cp target/release/bundle/appimage/*.AppImage "$HOME/.local/bin/Shipyard.AppImage"
-    chmod +x "$HOME/.local/bin/Shipyard.AppImage"
-    echo "Installed ~/.local/bin/Shipyard.AppImage"
+    # Needs the GPUI build packages (see README): a C toolchain, pkg-config, libxkbcommon, wayland, xcb, vulkan, fontconfig, openssl.
+    export PATH="$HOME/.cargo/bin:$PATH"
+    cargo build --release -p shipyard-ui -p shipyard-cli
+    TARGET=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+    PREFIX="$HOME/.local"
+    install -Dm755 "$TARGET/release/shipyard-app" "$PREFIX/lib/Shipyard/shipyard-app"
+    install -Dm755 "$TARGET/release/shipyard" "$PREFIX/lib/Shipyard/shipyard"
+    rm -rf "$PREFIX/lib/Shipyard/library"
+    cp -r library "$PREFIX/lib/Shipyard/library"
+    mkdir -p "$PREFIX/bin"
+    ln -sf "$PREFIX/lib/Shipyard/shipyard-app" "$PREFIX/bin/shipyard-app"
+    ln -sf "$PREFIX/lib/Shipyard/shipyard" "$PREFIX/bin/shipyard"
+    for s in 32 128 256 512; do
+      install -Dm644 "crates/shipyard-ui/packaging/${s}x${s}.png" "$PREFIX/share/icons/hicolor/${s}x${s}/apps/shipyard-app.png"
+    done
+    install -Dm644 packaging/arch/shipyard.desktop "$PREFIX/share/applications/shipyard.desktop"
+    echo "Installed to $PREFIX (make sure $PREFIX/bin is on PATH)"
     ;;
 esac

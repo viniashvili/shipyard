@@ -1,4 +1,4 @@
-//! REST API + WebSocket live feed + static UI. Same routes and JSON as the original TypeScript server.
+//! REST API + WebSocket live feed. Same routes and JSON as the original TypeScript server.
 //! One file per resource; each exposes `routes()` and `router()` merges them under `/api`.
 
 mod agents;
@@ -13,19 +13,16 @@ mod system;
 
 use std::sync::Arc;
 
-use axum::http::{StatusCode, header};
-use axum::response::Response;
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::{CancellationToken, DropGuard};
-use tower_http::services::{ServeDir, ServeFile};
 
 use crate::chat::ChatManager;
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::paths::web_dist;
 use crate::types::Layer;
 
 /// Native features only the desktop app can provide (folder picker, opening links).
@@ -100,7 +97,7 @@ struct NamesBody {
     names: Vec<String>,
 }
 
-/// Build the full router: `/api/*`, `/ws`, `/mcp` and the static UI.
+/// Build the full router: `/api/*`, `/ws` and `/mcp`.
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .merge(projects::routes())
@@ -112,45 +109,13 @@ pub fn router(state: AppState) -> Router {
         .merge(connections::routes())
         .merge(runs::routes())
         .merge(system::routes())
-        // Unknown /api paths are 404s, never the SPA's index.html.
         .fallback(|| async { (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))) });
 
-    let dist = web_dist();
-    let app = Router::new()
+    Router::new()
         .nest("/api", api)
         .route("/ws", get(system::ws))
-        .route("/mcp", post(crate::mcp::handler));
-    let app = if dist.join("index.html").exists() {
-        // A missing hashed asset is a 404, never the page: a WebView holding an old page must not get HTML for its script.
-        let assets = ServeDir::new(dist.join("assets"));
-        app.nest_service("/assets", assets)
-            .fallback_service(
-                ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))),
-            )
-            .layer(axum::middleware::map_response(no_cache_html))
-    } else {
-        app.fallback(|| async {
-            "UI not built. Run `npm run build`, or `npm run dev:web` for development."
-        })
-    };
-    app.with_state(state)
-}
-
-/// The page must be revalidated on every load: it names the current build's hashed assets, and a cached copy from an
-/// earlier build points at files that no longer exist (the desktop WebView then shows an empty window).
-async fn no_cache_html(mut res: Response) -> Response {
-    let html = res
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|t| t.starts_with("text/html"));
-    if html {
-        res.headers_mut().insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("no-cache"),
-        );
-    }
-    res
+        .route("/mcp", post(crate::mcp::handler))
+        .with_state(state)
 }
 
 #[cfg(test)]

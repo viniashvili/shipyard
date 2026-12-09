@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
-use crew::paths::{app_root, orch_home, web_dist};
+use crew::paths::orch_home;
 use crew::server::{HOST, default_port};
 
 #[derive(Parser)]
@@ -26,7 +26,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start the server in the background (UI at http://127.0.0.1:4317)
+    /// Start the API server in the background (http://127.0.0.1:4317; the desktop UI is `shipyard-app`)
     Start {
         /// Run in this terminal instead of the background
         #[arg(long)]
@@ -34,8 +34,9 @@ enum Cmd {
     },
     /// Stop the background server
     Stop,
-    /// Open the UI in your browser
-    Open,
+    /// Open the desktop app (shipyard-app)
+    #[command(alias = "open")]
+    App,
     /// Register a project (default: current directory)
     Init {
         dir: Option<PathBuf>,
@@ -110,26 +111,6 @@ fn is_up() -> bool {
         .is_ok()
 }
 
-fn ensure_ui_built() -> Result<()> {
-    if web_dist().join("index.html").exists() {
-        return Ok(());
-    }
-    let root = app_root();
-    if !root.join("package.json").exists() {
-        bail!("UI files not found at {}", web_dist().display());
-    }
-    println!("Building UI (first start)…");
-    let status = Command::new("npm")
-        .args(["run", "build", "--silent"])
-        .current_dir(root)
-        .status()
-        .context("running npm")?;
-    if !status.success() {
-        bail!("UI build failed");
-    }
-    Ok(())
-}
-
 fn start(quiet: bool) -> Result<()> {
     if is_up() {
         if !quiet {
@@ -137,7 +118,6 @@ fn start(quiet: bool) -> Result<()> {
         }
         return Ok(());
     }
-    ensure_ui_built()?;
     fs::create_dir_all(orch_home())?;
     let log = fs::OpenOptions::new()
         .create(true)
@@ -196,17 +176,21 @@ fn confirm(question: &str, yes: bool) -> bool {
     matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
-fn open_url(url: &str) {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = Command::new(opener)
-        .arg(url)
+/// Launch `shipyard-app`: next to this executable (installed layouts), else from PATH.
+fn open_app() -> Result<()> {
+    let name = "shipyard-app";
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.canonicalize().ok())
+        .and_then(|e| e.parent().map(|d| d.join(name)))
+        .filter(|p| p.is_file());
+    Command::new(beside.unwrap_or_else(|| PathBuf::from(name)))
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+        .context("starting shipyard-app (is it installed?)")?;
+    Ok(())
 }
 
 fn serve() -> Result<()> {
@@ -222,7 +206,7 @@ fn serve() -> Result<()> {
             return Err(e);
         }
         println!(
-            "Shipyard → http://{HOST}:{port}  (data: {})",
+            "Shipyard API → http://{HOST}:{port}  (no UI here: run `shipyard app` or shipyard-app; data: {})",
             orch_home().display()
         );
         // Stop agent processes with the server; their runs become "interrupted" and can be resumed.
@@ -241,10 +225,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Serve => serve(),
-        Cmd::Start { foreground: true } => {
-            ensure_ui_built()?;
-            serve()
-        }
+        Cmd::Start { foreground: true } => serve(),
         Cmd::Start { foreground: false } => start(false),
         Cmd::Stop => {
             let pid: Option<i32> = fs::read_to_string(pid_file())
@@ -268,11 +249,7 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Cmd::Open => {
-            start(true)?;
-            open_url(&base());
-            Ok(())
-        }
+        Cmd::App => open_app(),
         Cmd::Init { dir, yes } => {
             start(true)?;
             let dir = dir.unwrap_or_else(|| PathBuf::from("."));

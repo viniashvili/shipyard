@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/crew", "crates/shipyard-cli", "src-tauri"]
+members = ["crates/crew", "crates/shipyard-cli", "crates/shipyard-ui"]
 
 [workspace.package]
 version = "0.2.1"

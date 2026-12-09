@@ -4,11 +4,10 @@ set -e
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-npx tauri build --bundles app
-APP=target/release/bundle/macos/Shipyard.app
+APP=$(sh scripts/bundle-macos.sh | tail -1)
 
 # Quit the running app first; its in-progress runs become "interrupted" and can be resumed.
-if pgrep -f "Shipyard.app/Contents/MacOS/shipyard-desktop" >/dev/null; then
+if pgrep -f "Shipyard.app/Contents/MacOS/shipyard-app" >/dev/null; then
   osascript -e 'quit app "Shipyard"' || true
   sleep 2
 fi

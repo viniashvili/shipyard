@@ -1,5 +1,5 @@
-# Renders the 12x12 pixel ship from web/src/Logo.tsx onto a 1024px macOS-style icon.
-# Usage: python3 scripts/app-icon.py /tmp/icon.png && npx tauri icon /tmp/icon.png -o <dir>, then copy the desktop sizes into src-tauri/icons.
+# Renders the 12x12 pixel ship logo (crates/shipyard-ui/src/components/logo.rs) onto a 1024px macOS-style icon.
+# Usage: python3 scripts/app-icon.py /tmp/icon.png, then scale it into crates/shipyard-ui/packaging (PNG sizes via sips/rsvg, icon.icns via iconutil).
 import zlib, struct, sys
 N=1024; CELL=48
 RUNS=[(5,0,1,'hull'),(6,0,1,'c'),(4,1,1,'a'),(5,1,1,'hull'),(6,1,1,'b'),(3,2,2,'a'),(5,2,1,'hull'),(6,2,2,'b'),

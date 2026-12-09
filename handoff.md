@@ -4,10 +4,10 @@ Read this first after compacting. It says what Shipyard is now, how it works, ho
 
 ## The project
 
-**Shipyard** (`~/Desktop/agents-orchestrator`, GitHub `viniashvili/shipyard`): a Tauri desktop app with a Rust server
+**Shipyard** (`~/Desktop/agents-orchestrator`, GitHub `viniashvili/shipyard`): a native GPUI desktop app with a Rust server
 (`crates/crew`, port 4317, data in `~/.agents-orchestrator`). You define agents (Markdown, same format as Claude Code
 subagents); you give a project a task; an orchestrator agent runs your agents on the task in the run's own git branch and
-worktree; Shipyard runs your tests; you accept and merge. UI: React in `web/src`. CLI: `crates/shipyard-cli`.
+worktree; Shipyard runs your tests; you accept and merge. UI: GPUI in `crates/shipyard-ui` (tokens in `src/theme.rs`). CLI: `crates/shipyard-cli`.
 
 Branch: **`simplify`** (everything below is committed and pushed there; the installed app is built from it).
 `main` is untouched. Never merge into `main`.
@@ -38,7 +38,7 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
 ## Agents, groups, skills, lessons
 
 - **Groups:** `group:` in agent frontmatter. Built-ins (`library/agents/`, 20 agents) are in 6 groups: Engineering,
-  Product & design, Quality, Leadership, C-level, Marketing & growth (`library::GROUPS`, `web/src/groups.ts`). New
+  Product & design, Quality, Leadership, C-level, Marketing & growth (`library::GROUPS`, `crates/shipyard-ui/src/groups.rs`). New
   projects start with Engineering + Product & design + Quality (`library::default_agents`). Library, the project's Team
   tab and Add-from-library show agents by group; the Team tab has "Add a group". The orchestrator sees agents by group;
   Leadership/C-level are advisers (prompt only; they have Write).
@@ -67,31 +67,30 @@ Branch: **`simplify`** (everything below is committed and pushed there; the inst
   and give/take a skill per agent for this project (`POST /projects/{id}/agent-skills/set`). Every agent is told the
   project's rules (brief, lessons, CLAUDE.md) win over a general skill.
 
-## UI (web/src)
+## UI (crates/shipyard-ui/src)
 
-- Sidebar: Board, **Crew** (`pages/Crew.tsx`, count of working agents: one box per working run with its metadata, and
+- Sidebar: Board, **Crew** (`views/crew.rs`, count of working agents: one box per working run with its metadata, and
   inside it the orchestrator in the middle with the agents it called around it; latest run when idle; run picker; the
   run page's Crew button opens `/crew?run=<id>`), Library, projects, Settings. The old Agents page is gone.
-- Run page (`pages/Run.tsx`): prompt, artifact chips, each orchestrator session as its agents' calls then its own report
+- Run page (`views/run.rs`): prompt, artifact chips, each orchestrator session as its agents' calls then its own report
   box, follow-up bubbles, status card, learned rules, follow-up box.
-- Project tabs: Chat, Board, Team (`pages/ProjectDefs.tsx`), Settings.
-- Dialogs render through a portal into `.window` (a blurred card used to trap them).
+- Project tabs: Chat, Board, Team (`views/project_defs.rs`), Settings.
+- Dialogs render through the `Overlay` (`components/modal.rs`) above the whole window.
 - Removed: workflows, stages, criteria review, approvals, skip, library modes (Starter/Full/None), the welcome screen,
   `shipyard browser`, the integrator agent.
 
 ## How to work
 
 - **Finish every change with:** check no runs are working (`curl -s http://127.0.0.1:4317/api/runs`, status
-  running/queued — reinstalling restarts the app and interrupts them), `npm run install:mac`, commit (end message with
+  running/queued — reinstalling restarts the app and interrupts them), `sh scripts/install-app.sh`, commit (end message with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`), `git push origin simplify`. Don't ask first.
-- **Tests:** `cargo test -p crew` (180), `npm run typecheck`, `npx vitest run` (91), `npm run build`,
-  `cargo clippy -p crew -p shipyard-cli` (one old warning in `connections.rs`).
-- **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve`, register with
+- **Tests:** `cargo fmt --check`, `cargo clippy -p crew -p shipyard-cli -p shipyard-ui --all-targets -- -D warnings`,
+  `cargo test -p crew -p shipyard-ui`.
+- **E2E:** scratch home + git project, `ORCH_HOME=<dir> PORT=44xx ./target/debug/shipyard serve` (API only), register with
   `POST /api/projects {"path":…}`, start runs with `"modelOverride":"haiku","uncommitted":"ignore"`. Don't use port 4317.
 - **Screenshots:** headless Chrome `--screenshot` against the scratch port. The user's window manager keeps the app on
   another space, so `screencapture` of the app window doesn't work.
-- The server sends HTML with `Cache-Control: no-cache` and 404s missing `/assets/*`: a stale cached page once left the
-  desktop window blank.
+- The web UI and Tauri shell are gone (the React app is in git history before the GPUI migration); the server is API-only.
 
 ## About the user
 

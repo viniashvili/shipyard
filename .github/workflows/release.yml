@@ -15,49 +15,50 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-      - run: npm ci
-      - run: npx tauri build --bundles dmg
+      # runtime_shaders (default feature) keeps the build independent of the Xcode Metal toolchain.
+      - name: Bundle Shipyard.app
+        run: sh scripts/bundle-macos.sh
+      - name: Make the dmg
+        run: |
+          mkdir -p dist
+          hdiutil create -volname Shipyard -srcfolder target/release/bundle/Shipyard.app -ov -format UDZO "dist/Shipyard-${GITHUB_REF_NAME#v}.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: target/release/bundle/dmg/*.dmg
+          path: dist/*.dmg
 
   linux:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y build-essential cmake clang pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-      - run: npm ci
-      - run: npx tauri build
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-          NO_STRIP: "true"
+      - run: cargo build --release -p shipyard-ui -p shipyard-cli
+      - name: Package tarball
+        run: |
+          d="shipyard-${GITHUB_REF_NAME#v}-linux-x86_64"
+          mkdir -p "$d"
+          cp target/release/shipyard-app target/release/shipyard "$d"/
+          cp -r library "$d"/library
+          cp crates/shipyard-ui/packaging/512x512.png "$d"/shipyard-app.png
+          cp packaging/arch/shipyard.desktop LICENSE "$d"/
+          mkdir -p dist
+          tar czf "dist/$d.tar.gz" "$d"
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: |
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
+          path: dist/*.tar.gz
 
   arch:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rust nodejs npm webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg xdotool openssl pkgconf
+        run: pacman -Syu --noconfirm --needed base-devel git rust cmake clang pkgconf openssl fontconfig freetype2 libxkbcommon libxkbcommon-x11 wayland libxcb vulkan-icd-loader python
       - uses: actions/checkout@v4
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build package with makepkg

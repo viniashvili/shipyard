@@ -9,7 +9,7 @@ const ALL: &[&str] = &EFFORT_LEVELS;
 const NO_XHIGH: &[&str] = &["low", "medium", "high", "max"];
 const NONE: &[&str] = &[];
 
-/// Effort levels per model. Adding a model = one line here plus one entry in web/src/models.ts.
+/// Effort levels per model. Adding a model = one line here plus the matching entry in crates/shipyard-ui/src/models.rs.
 /// A key matches a model id when it equals it or the id continues with `-` (dated ids, minor versions);
 /// the first match wins, so keep more specific keys above their prefixes. Unknown ids accept every level.
 const EFFORT_SUPPORT: &[(&str, &[&str])] = &[
