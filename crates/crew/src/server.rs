@@ -32,6 +32,7 @@ pub async fn start(port: u16, desktop: Option<Arc<DesktopHooks>>) -> Result<Arc<
             eprintln!("[library] could not migrate {}: {e}", project.name);
         }
     }
+    crate::global_skills::ensure_migrated();
     let engine = Engine::new(store);
     {
         let engine = engine.clone();

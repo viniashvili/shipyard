@@ -55,18 +55,28 @@ pub struct FoundSkill {
 pub struct Preview {
     pub id: String,
     pub source: String,
+    /// What will be fetched, e.g. `https://github.com/a/b.git @ main, path skills/x` (a folder path for a local source).
+    pub resolved: String,
+    /// The commit that was fetched; None for a local folder.
+    pub sha: Option<String>,
     pub skills: Vec<FoundSkill>,
 }
 
 /// Kept on disk between preview and install.
 #[derive(Serialize, Deserialize)]
-struct PreviewMeta {
-    root: PathBuf,
-    source: String,
+pub(crate) struct PreviewMeta {
+    pub(crate) root: PathBuf,
+    pub(crate) source: String,
+    #[serde(default)]
+    pub(crate) url: Option<String>,
+    #[serde(default)]
+    pub(crate) reference: Option<String>,
+    #[serde(default)]
+    pub(crate) sha: Option<String>,
     /// (name, folder relative to `root`)
-    skills: Vec<(String, String)>,
+    pub(crate) skills: Vec<(String, String)>,
     /// The clone lives in the preview folder and is deleted with it.
-    cloned: bool,
+    pub(crate) cloned: bool,
 }
 
 /// Where a skill comes from, parsed from what the user typed.
@@ -80,6 +90,9 @@ pub fn parse_source(input: &str) -> Result<Source> {
     let s = input.trim().trim_end_matches('/');
     if s.is_empty() {
         bail!("enter a GitHub repository (owner/repo), a link, or a folder");
+    }
+    if s.starts_with('-') {
+        bail!("\"{s}\" isn't a valid source: it can't start with a dash");
     }
     if s.starts_with('/') || s.starts_with('~') {
         return Ok(Source::Local(expand_home(s)));
@@ -112,7 +125,7 @@ fn skills_dir(project: &Path) -> PathBuf {
 }
 
 /// A folder's SKILL.md name and description (name falls back to the folder name).
-fn read_skill(dir: &Path) -> Option<(String, String, String)> {
+pub(crate) fn read_skill(dir: &Path) -> Option<(String, String, String)> {
     let raw = fs::read_to_string(dir.join("SKILL.md")).ok()?;
     let (data, _) = frontmatter::parse(&raw);
     let get = |k: &str| data.get(serde_yaml::Value::String(k.into())).and_then(|v| v.as_str()).map(|s| s.trim().to_string());
@@ -134,7 +147,7 @@ fn is_script(path: &Path) -> bool {
 }
 
 /// Files of a skill folder (relative), and the ones that can run.
-fn files_of(dir: &Path) -> (Vec<String>, Vec<String>) {
+pub(crate) fn files_of(dir: &Path) -> (Vec<String>, Vec<String>) {
     let (mut files, mut scripts) = (vec![], vec![]);
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -263,7 +276,7 @@ pub async fn ensure_committed(project: &Path, name: &str, commit: bool) -> Resul
     Ok(())
 }
 
-fn previews_root() -> PathBuf {
+pub(crate) fn previews_root() -> PathBuf {
     std::env::temp_dir().join("shipyard-skills")
 }
 
@@ -283,7 +296,7 @@ async fn clone(url: &str, reference: Option<&str>, dest: &Path) -> Result<()> {
     if let Some(r) = reference {
         cmd.args(["--branch", r]);
     }
-    cmd.arg(url).arg(dest).env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true);
+    cmd.arg("--").arg(url).arg(dest).env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(180), cmd.output()).await.map_err(|_| anyhow!("downloading {url} took longer than 3 minutes"))??;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -294,33 +307,42 @@ async fn clone(url: &str, reference: Option<&str>, dest: &Path) -> Result<()> {
 
 /// Fetch a source and list the skills in it. Nothing is installed.
 pub async fn preview(project: &Path, input: &str) -> Result<Preview> {
+    preview_in(&skills_dir(project), input).await
+}
+
+/// `preview` against any skills folder: `exists` tells whether a skill of that name is already in `installed`.
+pub(crate) async fn preview_in(installed: &Path, input: &str) -> Result<Preview> {
     sweep_old_previews();
     let id = format!("{:016x}", rand::random::<u64>());
     let dir = previews_root().join(&id);
     fs::create_dir_all(&dir)?;
     let result = async {
-        let (root, cloned) = match parse_source(input)? {
+        let (mut url_ref, mut sha) = ((None, None), None);
+        let (root, cloned, resolved) = match parse_source(input)? {
             Source::Local(path) => {
                 if !path.is_dir() {
                     bail!("{} is not a folder", path.display());
                 }
-                (path, false)
+                let resolved = path.display().to_string();
+                (path, false, resolved)
             }
             Source::Git { url, reference, subpath } => {
                 let repo = dir.join("repo");
                 clone(&url, reference.as_deref(), &repo).await?;
+                sha = Some(git::git(&repo, &["rev-parse", "HEAD"], false).await?.stdout.trim().to_string());
+                let resolved = format!("{url} @ {}{}", reference.as_deref().unwrap_or("default branch"), subpath.as_deref().map(|p| format!(", path {p}")).unwrap_or_default());
+                url_ref = (Some(url), reference);
                 let root = subpath.map(|p| repo.join(p)).unwrap_or(repo);
                 if !root.is_dir() {
                     bail!("that folder doesn't exist in the repository");
                 }
-                (root, true)
+                (root, true, resolved)
             }
         };
         let found = find_skills(&root);
         if found.is_empty() {
             bail!("no skills found there (a skill is a folder with a SKILL.md)");
         }
-        let installed = skills_dir(project);
         let skills = found
             .iter()
             .filter_map(|(name, path)| {
@@ -334,10 +356,13 @@ pub async fn preview(project: &Path, input: &str) -> Result<Preview> {
             skills: found.iter().map(|(n, p)| (n.clone(), p.strip_prefix(&root).unwrap_or(p).display().to_string())).collect(),
             root,
             source: input.trim().to_string(),
+            url: url_ref.0,
+            reference: url_ref.1,
+            sha,
             cloned,
         };
         fs::write(dir.join("meta.json"), serde_json::to_vec(&meta)?)?;
-        Ok(Preview { id: id.clone(), source: meta.source, skills })
+        Ok(Preview { id: id.clone(), source: meta.source, resolved, sha: meta.sha, skills })
     }
     .await;
     if result.is_err() {
@@ -346,14 +371,19 @@ pub async fn preview(project: &Path, input: &str) -> Result<Preview> {
     result
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from)?.flatten() {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if src.file_name().is_some_and(|n| n == ".git") {
             continue;
         }
-        if src.is_dir() {
+        // Links are skipped: a skill from a source must not pull in files from elsewhere on this machine.
+        let Ok(meta) = fs::symlink_metadata(&src) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             copy_dir(&src, &dst)?;
         } else {
             fs::copy(&src, &dst)?;
@@ -460,6 +490,19 @@ pub async fn install_needed(project: &Path, needed: &[NeededSkill], names: &[Str
     Ok(Change { names: installed, committed })
 }
 
+/// A preview's folder and what it recorded; an unknown or expired id is NOT_FOUND (BAD_REQUEST when malformed).
+pub(crate) fn load_preview(preview_id: &str) -> Result<(PathBuf, PreviewMeta)> {
+    if preview_id.is_empty() || !preview_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(coded("BAD_REQUEST", "unknown preview"));
+    }
+    let dir = previews_root().join(preview_id);
+    let meta: PreviewMeta = fs::read(dir.join("meta.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| coded("NOT_FOUND", "this preview expired; look the skill up again"))?;
+    Ok((dir, meta))
+}
+
 /// Install the chosen skills of a preview into the project; `replace` overwrites ones already installed.
 pub async fn install(project: &Path, preview_id: &str, names: &[String], replace: bool, commit: bool) -> Result<Change> {
     if names.is_empty() {
@@ -468,11 +511,7 @@ pub async fn install(project: &Path, preview_id: &str, names: &[String], replace
     if !preview_id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(coded("BAD_REQUEST", "unknown preview"));
     }
-    let dir = previews_root().join(preview_id);
-    let meta: PreviewMeta = fs::read(dir.join("meta.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or_else(|| coded("NOT_FOUND", "this preview expired; look the skill up again"))?;
+    let (dir, meta) = load_preview(preview_id)?;
     let chosen: Vec<&(String, String)> = meta.skills.iter().filter(|(n, _)| names.contains(n)).collect();
     if chosen.len() != names.len() {
         return Err(coded("BAD_REQUEST", "some chosen skills aren't in this preview"));
@@ -499,13 +538,20 @@ pub async fn install(project: &Path, preview_id: &str, names: &[String], replace
     Ok(Change { names, committed })
 }
 
-/// Write a new skill by hand (`.claude/skills/<name>/SKILL.md`), committed so runs see it.
-pub async fn create(project: &Path, name: &str, description: &str, body: &str) -> Result<Change> {
+/// A skill name: 2 to 60 lowercase letters, digits and dashes, not starting with a dash. Returns it trimmed.
+pub(crate) fn validate_name(name: &str) -> Result<String> {
     let name = name.trim();
     let valid = (2..=60).contains(&name.len()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !name.starts_with('-');
     if !valid {
         return Err(coded("BAD_REQUEST", "use a short name of lowercase letters, digits and dashes, e.g. release-checklist"));
     }
+    Ok(name.to_string())
+}
+
+/// Write a new skill by hand (`.claude/skills/<name>/SKILL.md`), committed so runs see it.
+pub async fn create(project: &Path, name: &str, description: &str, body: &str) -> Result<Change> {
+    let name = validate_name(name)?;
+    let name = name.as_str();
     let (description, body) = (description.trim(), body.trim());
     if description.is_empty() || body.is_empty() {
         return Err(coded("BAD_REQUEST", "a skill needs a description (agents pick skills by it) and instructions"));
@@ -555,6 +601,21 @@ mod tests {
         assert!(matches!(parse_source("~/x").unwrap(), Source::Local(p) if p.ends_with("x") && p.is_absolute()));
         assert!(parse_source("").is_err());
         assert!(parse_source("justaword").is_err());
+        assert!(parse_source("--upload-pack=touch /tmp/x").is_err());
+        assert!(parse_source("-owner/repo").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_skips_links() {
+        let root = tmp("links");
+        skill(&root.join("src"), "s", "d");
+        fs::write(root.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(root.join("secret.txt"), root.join("src/leak.txt")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("src/loop")).unwrap();
+        copy_dir(&root.join("src"), &root.join("dst")).unwrap();
+        assert!(root.join("dst/SKILL.md").is_file());
+        assert!(!root.join("dst/leak.txt").exists() && !root.join("dst/leak.txt").is_symlink() && !root.join("dst/loop").exists());
     }
 
     fn tmp(tag: &str) -> PathBuf {

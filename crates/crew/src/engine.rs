@@ -26,6 +26,7 @@ use crate::settings::{self, Settings};
 use crate::store::{SharedRun, Store};
 use crate::system_agents::resolve_chat_model;
 use crate::briefs;
+use crate::global_skills;
 use crate::guides;
 use crate::lessons::{self, Lessons};
 use crate::types::*;
@@ -570,6 +571,21 @@ impl Engine {
         }
     }
 
+    /// Copy the global library skills the run's agents use into the worktree (a project skill of the same name wins).
+    fn put_library_skills_in(&self, ctx: &Ctx, agents: &IndexMap<String, AgentDef>, attached: &IndexMap<String, Vec<String>>) {
+        let mut names: Vec<String> = vec![];
+        let own = agents.values().flat_map(|a| a.skills.iter().map(|s| s.name.clone()));
+        for n in own.chain(attached.iter().filter(|(a, _)| agents.contains_key(*a)).flat_map(|(_, v)| v.iter().cloned())) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        ctx.placed.lock().extend(global_skills::place_into(&ctx.worktree, &names));
+        for n in names.iter().filter(|n| !ctx.worktree.join(".claude/skills").join(n).join("SKILL.md").is_file()) {
+            self.info(&ctx.run_id, format!("The skill \"{n}\" isn't in the project or the library, so its agents start without it."));
+        }
+    }
+
     /// Take the guides out again before committing, so they never go into a run's branch (merges write them).
     async fn take_guides_out(&self, ctx: &Ctx) {
         let placed = std::mem::take(&mut *ctx.placed.lock());
@@ -577,6 +593,9 @@ impl Engine {
             let restored = git::git(&ctx.worktree, &["checkout", "HEAD", "--", &rel], true).await.is_ok_and(|o| o.code == 0);
             if !restored {
                 let file = ctx.worktree.join(&rel);
+                if file.is_dir() {
+                    let _ = fs::remove_dir_all(&file);
+                }
                 let _ = fs::remove_file(&file);
                 if let Some(dir) = file.parent() {
                     let _ = fs::remove_dir(dir);
@@ -654,9 +673,10 @@ impl Engine {
         let learned = lessons::load(&ctx.project.id, Path::new(&ctx.project.path));
         let briefed = briefs::load(&ctx.project.id);
         self.put_guides_in(ctx);
+        let attached = ctx.config.agent_skills.clone().unwrap_or_default();
+        self.put_library_skills_in(ctx, &agents, &attached);
         let installed = installed_skills(&ctx.worktree);
         let context = self.agent_context(ctx, &artifacts, &learned);
-        let attached = ctx.config.agent_skills.clone().unwrap_or_default();
         fs::write(&agents_file, serde_json::to_string_pretty(&agents_json(&agents, &models, &context, &learned, &briefed, &installed, &attached))?)?;
         let model = model_override.clone().unwrap_or_else(|| resolve_chat_model(None, ctx.config.models.as_ref(), &ctx.settings));
         let tools = session_tools(&agents);

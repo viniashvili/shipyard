@@ -6,7 +6,7 @@ export type MenuEntry =
   | { kind: 'item'; label: string; icon?: React.ReactNode; onSelect: () => void; disabled?: boolean; danger?: boolean };
 
 /** A small popover menu under a trigger button. Esc / outside click close it; arrows move focus; focus returns to the trigger. */
-export function Menu({ label, trigger, entries }: { label: string; trigger: React.ReactNode; entries: MenuEntry[] }) {
+export function Menu({ label, trigger, entries, triggerClass = 'icon-btn' }: { label: string; trigger: React.ReactNode; entries: MenuEntry[]; triggerClass?: string }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
@@ -37,7 +37,7 @@ export function Menu({ label, trigger, entries }: { label: string; trigger: Reac
   return (
     // The wrapper swallows clicks and keys so a menu inside a clickable card does not open the card.
     <span ref={wrap} className="menu-wrap" onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
-      <button ref={btn} type="button" className="icon-btn menu-trigger" aria-label={label} aria-haspopup="menu" aria-expanded={open}
+      <button ref={btn} type="button" className={`${triggerClass} menu-trigger`} aria-label={label} aria-haspopup="menu" aria-expanded={open}
         onClick={() => setOpen(!open)}>{trigger}</button>
       {open && (
         <div className="menu" role="menu" aria-label={label}>

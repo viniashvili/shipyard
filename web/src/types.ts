@@ -8,7 +8,7 @@ export interface AgentDef {
   effort?: string;
   tools: string[];
   /** Skills it uses; `source` is where to install one from (owner/repo, git URL or folder). */
-  skills?: { name: string; source?: string }[];
+  skills?: { name: string; source?: string; missing?: boolean }[];
   /** The group it belongs to, e.g. "Engineering"; absent = ungrouped. */
   group?: string;
   prompt: string;
@@ -226,3 +226,10 @@ export interface LibraryGroup { id: string; name: string; agents: string[] }
 
 /** A run from the cross-project latest list. */
 export type LatestRun = Run & { title: string; projectName: string; projectPath: string };
+
+/** A skill in the global Library (`GET /library/skills`). */
+export interface SkillSummary { name: string; description: string; scripts: string[]; source: string | null; attachedTo: string[] }
+export interface SkillDetail extends SkillSummary { skillMd: string; files: string[] }
+export interface SkillDraft { name: string; description: string; body: string }
+export interface SkillPreviewItem { name: string; description: string; skillMd: string; files: string[]; scripts: string[]; exists: boolean }
+export interface SkillPreview { id: string; source: string; resolved: string; sha: string | null; skills: SkillPreviewItem[] }
