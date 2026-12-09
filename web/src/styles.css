@@ -455,6 +455,8 @@ details[open] > summary { margin-bottom: 8px; }
 .crew-node.center { width: 170px; padding: 14px 10px; z-index: 1; }
 @media (max-width: 640px) { .crew-node { width: 104px; padding: 6px; } .crew-node.center { width: 120px; } .crew-act { -webkit-line-clamp: 1; } }
 @media (prefers-reduced-motion: reduce) { .crew-line.working { animation: none; } .crew-node { transition: none; } }
+.call-quiet { color: var(--text-3); }
+.call-quiet.long { color: var(--amber-fg, var(--amber)); }
 .learned { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .def-group { display: flex; flex-direction: column; gap: 10px; }
 .def-group + .def-group { margin-top: 10px; }

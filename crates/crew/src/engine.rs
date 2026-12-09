@@ -608,6 +608,8 @@ impl Engine {
                 engine.store.log(&run_id, Some(&inv_id), if kind == ActivityKind::Tool { LogKind::Tool } else { LogKind::Text }, text.clone());
                 if kind == ActivityKind::Tool {
                     engine.note_activity(&run, &inv_id, "Orchestrator", &text);
+                } else {
+                    engine.note_alive(&run, &inv_id);
                 }
             })
         };
@@ -699,6 +701,8 @@ impl Engine {
                 self.store.log(run_id, Some(&inv_id), if kind == ActivityKind::Tool { LogKind::Tool } else { LogKind::Text }, text.clone());
                 if kind == ActivityKind::Tool {
                     self.note_activity(run, &inv_id, &agent, &text);
+                } else {
+                    self.note_alive(run, &inv_id);
                 }
             }
             SubagentEvent::Finished { id, ok, summary } => {
@@ -807,11 +811,19 @@ impl Engine {
 
     // ------------------------------------------------------------ activity
 
-    fn note_activity(&self, run: &SharedRun, inv_id: &str, name: &str, text: &str) {
+    /// The call said something (no tool call): it's alive. Saved with the next activity save.
+    fn note_alive(&self, run: &SharedRun, inv_id: &str) {
+        if let Some(inv) = run.lock().invocations.iter_mut().find(|i| i.id == inv_id) {
+            inv.activity_at = Some(now());
+        }
+    }
+
+        fn note_activity(&self, run: &SharedRun, inv_id: &str, name: &str, text: &str) {
         let mut guard = run.lock();
         guard.activity = Some(clip(&format!("{name} · {text}"), 120));
         if let Some(inv) = guard.invocations.iter_mut().find(|i| i.id == inv_id) {
             inv.activity = Some(clip(text, 120));
+            inv.activity_at = Some(now());
         }
         let mut last = self.last_activity_save.lock();
         let due = last.get(&guard.id).is_none_or(|t| t.elapsed() > Duration::from_secs(2));
@@ -849,6 +861,7 @@ fn new_invocation(id: &str, agent: &str, model: &str, effort: Option<String>, la
         error: None,
         pid: None,
         activity: None,
+        activity_at: None,
     }
 }
 

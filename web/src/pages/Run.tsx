@@ -163,6 +163,14 @@ function Timeline({ run, files, onOpen }: { run: Run; files: string[]; onOpen: (
   );
 }
 
+/** After a minute without a step, says how long: a long quiet stretch usually means it's writing something big,
+ *  and a very long one that it may be stuck. */
+function Quiet({ since }: { since: string }) {
+  const secs = (Date.now() - new Date(since).getTime()) / 1000;
+  if (!(secs >= 60)) return null;
+  return <span className={`call-quiet${secs > 600 ? ' long' : ''}`}> · no new step for {duration(since)}{secs > 600 ? ' (it may be stuck: Stop, then Resume)' : ''}</span>;
+}
+
 /** One call: who and what; while running, what it's doing; once done, what it said. */
 function Call({ inv, open, onToggle }: { inv: Inv; open: boolean; onToggle: () => void }) {
   const running = inv.status === 'running';
@@ -188,7 +196,10 @@ function Call({ inv, open, onToggle }: { inv: Inv; open: boolean; onToggle: () =
         {head}
       </button>
       {!open ? null : running ? (
-        <div className="call-activity">{inv.activity ? inv.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Thinking…'}</div>
+        <div className="call-activity">
+          {inv.activity ? inv.activity.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, '$1') : 'Thinking…'}
+          <Quiet since={inv.activityAt ?? inv.startedAt} />
+        </div>
       ) : error ? (
         <div className="call-out bad">{error.split('\n')[0]}</div>
       ) : inv.summary ? (

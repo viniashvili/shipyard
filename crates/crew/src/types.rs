@@ -130,6 +130,9 @@ pub struct Invocation {
     /// Latest tool call of this agent while it runs (e.g. "Edit: src/app.ts").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// When it last did something (a tool call or text), while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -96,6 +96,8 @@ export interface Invocation {
   pid?: number;
   /** Latest tool call while it runs, e.g. "Edit: src/app.ts". */
   activity?: string;
+  /** When it last did something, while it runs. */
+  activityAt?: string;
 }
 
 export interface FollowUp {

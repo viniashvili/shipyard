@@ -361,7 +361,8 @@ pub async fn run_agent(call: AgentCall) -> AgentResult {
 pub fn subagent_events(ev: &Value, cwd: &Path) -> Vec<SubagentEvent> {
     let s = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
     match (s(ev.get("type")).as_str(), s(ev.get("subtype")).as_str()) {
-        ("system", "task_started") if ev.get("tool_use_id").is_some() => vec![SubagentEvent::Started {
+        // Only subagents: background shell commands are tasks too (task_type "local_bash").
+        ("system", "task_started") if ev.get("tool_use_id").is_some() && ev.get("task_type").and_then(Value::as_str).is_none_or(|t| t == "local_agent") => vec![SubagentEvent::Started {
             id: s(ev.get("tool_use_id")),
             agent: s(ev.get("subagent_type")),
             label: s(ev.get("description")),
@@ -401,6 +402,15 @@ pub(crate) static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_shell_tasks_are_not_subagents() {
+        let cwd = Path::new("/w");
+        let bash = serde_json::json!({"type":"system","subtype":"task_started","tool_use_id":"t1","task_type":"local_bash","description":"sleep 5"});
+        assert!(subagent_events(&bash, cwd).is_empty());
+        let agent = serde_json::json!({"type":"system","subtype":"task_started","tool_use_id":"t2","task_type":"local_agent","subagent_type":"engineer","description":"Build"});
+        assert_eq!(subagent_events(&agent, cwd), [SubagentEvent::Started { id: "t2".into(), agent: "engineer".into(), label: "Build".into() }]);
+    }
 
     fn call(model: &str, effort: Option<&str>) -> AgentCall {
         AgentCall {
