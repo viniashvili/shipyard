@@ -33,3 +33,6 @@ Kept by Shipyard's orchestrator from real runs: each rule came from something th
 - In the shot harness click coordinates are logical (1280x800) while PNGs are 2x
 - gpui: an input's on_submit/subscribe_in callbacks run with the entity leased; reading it inside panics, so defer via window.defer (fixed in input.rs); gpui tests need `--features snapshot` and a Theme global
 - Dialog sizes come from DialogSize::{Sm,Md,Lg} in components/modal.rs; edit dialogs use Modal::editor(); composers use components/composer.rs; standards in docs/gpui-design-standards.md
+- Refactor safety net: `scripts/visual-baseline.sh render <dir>` then `compare <baseline> <dir>` (needs Python with Pillow, ~2 min, 92 PNGs); must show 0 diffs for pure refactors
+- With several -p packages use `--features shipyard-ui/snapshot`, not `--features snapshot`
+- Parallel refactors of one crate break each other's cargo builds: give each engineer disjoint files and have them verify in a scratch copy or poll cargo check until the tree compiles
