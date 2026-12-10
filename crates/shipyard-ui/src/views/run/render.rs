@@ -65,29 +65,31 @@ impl Render for RunView {
             self.render_actions(&t, &run, &env, &this),
         );
 
-        let mut scroll = div()
+        let scroll = div()
             .id("run-scroll")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
-        if let Some(e) = self.action_err.clone() {
-            scroll = scroll.child(
-                div()
-                    .max_w(px(920.0))
-                    .mx_auto()
-                    .px(px(24.0))
-                    .pt(px(14.0))
-                    .child(note(&t, NoteTone::Bad, e)),
-            );
-        }
-        scroll = scroll.child(self.render_timeline(&t, &run, &env, &this));
+            .overflow_y_scroll()
+            .child(self.render_timeline(&t, &run, &env, &this));
 
+        // A failed action (merge conflict, …) sits under the header, outside the scroll, so it's seen
+        // even when the timeline is scrolled down.
         let mut root = div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
             .child(bar)
+            .children(self.action_err.clone().map(|e| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .max_w(px(920.0))
+                    .mx_auto()
+                    .px(px(24.0))
+                    .pt(px(14.0))
+                    .child(note(&t, NoteTone::Bad, e))
+            }))
             .child(scroll);
 
         if let Some(file) = &self.open_file {
