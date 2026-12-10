@@ -27,5 +27,5 @@ budgetUsd: 20
 
 # Which Claude Code settings agents load: "project" keeps your personal plugins/hooks out.
 settingSources: project
-enabledAgents: ["architect", "designer", "frontend-engineer", "product-manager", "reviewer", "tester", "ux-writer", "ceo", "cfo", "cmo", "cto", "rust-engineer"]
+enabledAgents: ["architect", "designer", "product-manager", "reviewer", "tester", "ux-writer", "ceo", "cfo", "cmo", "cto", "rust-engineer", "gpui-ui-engineer"]
 agentSkills: {"designer":["impeccable"]}
