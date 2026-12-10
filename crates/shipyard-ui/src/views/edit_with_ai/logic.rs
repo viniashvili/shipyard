@@ -1,7 +1,7 @@
 //! Pure logic of the edit-with-AI dialog: field diffs, collapsed diff rows, request body.
 use super::{COLLAPSE_OVER, CONTEXT};
 use crate::diff::{DiffKind, DiffLine, diff_list};
-use crate::types::{AgentDef, GeneratedAgent, Layer};
+use crate::types::{AgentDef, AgentSkillRef, GeneratedAgent, Layer};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -16,6 +16,8 @@ pub struct FieldChanges {
     pub effort: bool,
     /// Tools differ.
     pub tools: bool,
+    /// Skills differ.
+    pub skills: bool,
     /// Prompt differs.
     pub prompt: bool,
 }
@@ -28,6 +30,7 @@ impl FieldChanges {
             self.model,
             self.effort,
             self.tools,
+            self.skills,
             self.prompt,
         ]
         .into_iter()
@@ -48,6 +51,7 @@ impl FieldChanges {
             (self.model, "Model"),
             (self.effort, "Effort"),
             (self.tools, "Tools"),
+            (self.skills, "Skills"),
             (self.prompt, "Prompt"),
         ]
         .into_iter()
@@ -60,13 +64,21 @@ impl FieldChanges {
 /// Compare the current definition with the AI's proposal.
 pub fn fields_changed(a: &AgentDef, b: &GeneratedAgent) -> FieldChanges {
     let (removed, added) = diff_list(&a.tools, &b.tools);
+    let (skills_removed, skills_added) =
+        diff_list(&skill_names(&a.skills), &skill_names(&b.skills));
     FieldChanges {
         description: a.description != b.description,
         model: a.model.as_deref().unwrap_or("") != b.model,
         effort: a.effort.as_deref().unwrap_or("") != b.effort.as_deref().unwrap_or(""),
         tools: !removed.is_empty() || !added.is_empty(),
+        skills: !skills_removed.is_empty() || !skills_added.is_empty(),
         prompt: a.prompt != b.prompt,
     }
+}
+
+/// The names of `skills`, in order.
+pub fn skill_names(skills: &[AgentSkillRef]) -> Vec<String> {
+    skills.iter().map(|s| s.name.clone()).collect()
 }
 
 /// Where Apply saves, in words.
@@ -156,7 +168,7 @@ pub fn show(v: Option<&str>, empty: &str) -> String {
 pub fn apply_body(current: &AgentDef, a: &GeneratedAgent, project_id: Option<&str>) -> Value {
     let mut agent = json!({
         "name": current.name, "description": a.description, "model": a.model, "tools": a.tools,
-        "skills": current.skills, "prompt": a.prompt,
+        "skills": a.skills, "prompt": a.prompt,
     });
     if let Some(e) = a.effort.as_ref().filter(|e| !e.is_empty()) {
         agent["effort"] = json!(e);

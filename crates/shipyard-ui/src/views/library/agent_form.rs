@@ -154,8 +154,10 @@ impl AgentForm {
             .or_else(|| gen_.map(|g| g.prompt.clone()))
             .unwrap_or_default();
         let skill_refs: Vec<(String, Option<String>)> = init
-            .map(|a| {
-                a.skills
+            .map(|a| &a.skills)
+            .or_else(|| gen_.map(|g| &g.skills))
+            .map(|skills| {
+                skills
                     .iter()
                     .map(|k| (k.name.clone(), k.source.clone()))
                     .collect()

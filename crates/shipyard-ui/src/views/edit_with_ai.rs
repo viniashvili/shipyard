@@ -484,6 +484,19 @@ impl EditWithAiView {
                 ),
             );
         }
+        if ch.skills {
+            let (b, a) = (skill_names(&before.skills), skill_names(&after.skills));
+            let (removed, added) = diff_list(&b, &a);
+            out = out.child(
+                section("Skills").child(
+                    div()
+                        .flex()
+                        .gap(px(12.0))
+                        .child(tool_column(t, "Current", &b, &removed, DiffKind::Del))
+                        .child(tool_column(t, "Proposed", &a, &added, DiffKind::Add)),
+                ),
+            );
+        }
         if ch.prompt {
             let lines = diff_lines(&before.prompt, &after.prompt);
             let rows = collapse_rows(&lines, &self.open_gaps);
@@ -636,6 +649,7 @@ mod tests {
             model: "sonnet".into(),
             effort: None,
             tools: vec!["Read".into(), "Edit".into()],
+            skills: vec![],
             prompt: "p".into(),
         }
     }
@@ -645,7 +659,7 @@ mod tests {
         let ch = fields_changed(&def(Layer::Global), &generated());
         assert_eq!(ch, FieldChanges::default());
         assert_eq!(ch.label(), "0 fields changed");
-        assert_eq!(ch.unchanged().len(), 5);
+        assert_eq!(ch.unchanged().len(), 6);
     }
 
     #[test]
@@ -658,7 +672,7 @@ mod tests {
         assert!(ch.description && ch.tools && ch.effort && !ch.model && !ch.prompt);
         assert_eq!(ch.count(), 3);
         assert_eq!(ch.label(), "3 fields changed");
-        assert_eq!(ch.unchanged(), ["Model", "Prompt"]);
+        assert_eq!(ch.unchanged(), ["Model", "Skills", "Prompt"]);
         g.model = String::new();
         g.description = "d".into();
         g.tools = vec!["Edit".into(), "Read".into()];
@@ -735,16 +749,21 @@ mod tests {
     }
 
     #[test]
-    fn apply_body_keeps_skills_and_picks_the_layer() {
-        let mut d = def(Layer::Global);
-        d.skills = vec![crate::types::AgentSkillRef {
+    fn apply_body_saves_proposed_skills_and_picks_the_layer() {
+        let d = def(Layer::Global);
+        let mut g = generated();
+        g.skills = vec![crate::types::AgentSkillRef {
             name: "s".into(),
-            source: None,
+            source: Some("owner/repo".into()),
             missing: None,
         }];
-        let b = apply_body(&d, &generated(), Some("p"));
+        let ch = fields_changed(&d, &g);
+        assert!(ch.skills && ch.count() == 1);
+        let b = apply_body(&d, &g, Some("p"));
         assert_eq!(b["layer"], "project");
         assert_eq!(b["agent"]["skills"][0]["name"], "s");
+        assert_eq!(b["agent"]["skills"][0]["source"], "owner/repo");
+        let d = def(Layer::Global);
         assert!(b["agent"].get("effort").is_none());
         assert_eq!(apply_body(&d, &generated(), None)["layer"], "global");
         assert_eq!(show(None, "x"), "x");

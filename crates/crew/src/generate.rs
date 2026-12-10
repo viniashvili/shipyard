@@ -15,8 +15,9 @@ use crate::error::coded;
 use crate::fsutil::asyncfs;
 use crate::library;
 use crate::models;
+use crate::skills;
 use crate::system_agents;
-use crate::types::{AgentDef, Project};
+use crate::types::{AgentDef, AgentSkill, Project};
 
 /// Model used for drafting when nothing else is set.
 pub const DEFAULT_MODEL: &str = "sonnet";
@@ -24,6 +25,8 @@ pub const DEFAULT_MODEL: &str = "sonnet";
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 /// Longest description or instruction accepted, in characters.
 pub const MAX_DESCRIPTION: usize = 4000;
+/// Longest skill description shown to the model, in characters.
+const SKILL_SUMMARY: usize = 200;
 
 const DEFAULT_TOOLS: [&str; 9] = [
     "Read",
@@ -66,6 +69,8 @@ pub struct GenContext {
     pub model: String,
     /// Agent names already taken.
     pub existing: Vec<String>,
+    /// Installed skills an agent may use, as (name, description).
+    pub skills: Vec<(String, String)>,
 }
 
 /// One model call: prompts, model alias and the JSON schema the reply must match.
@@ -87,6 +92,9 @@ pub struct GeneratedAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub tools: Vec<String>,
+    /// Installed skills it preloads; only ones the request asked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<AgentSkill>,
     pub prompt: String,
 }
 
@@ -147,17 +155,71 @@ pub fn context_for(project: Option<&Project>, model_override: Option<String>) ->
     GenContext {
         model: model_override.unwrap_or_else(|| system_agents::chat_model(project, None)),
         existing: agents.keys().cloned().collect(),
+        skills: vec![],
     }
 }
 
+/// `ctx` with the skills an agent could use: the global library's, the project's and your personal ones, once each.
+pub fn with_installed_skills(mut ctx: GenContext, project: Option<&Project>) -> GenContext {
+    let mut all: Vec<(String, String)> = skills::global::list()
+        .into_iter()
+        .map(|s| (s.name, s.description))
+        .collect();
+    let project_skills = project
+        .map(|p| skills::list(std::path::Path::new(&p.path)))
+        .unwrap_or_default();
+    for s in project_skills.into_iter().chain(skills::personal()) {
+        all.push((s.name, s.description));
+    }
+    for (name, description) in all {
+        if !ctx.skills.iter().any(|(n, _)| *n == name) {
+            ctx.skills.push((name, description));
+        }
+    }
+    ctx
+}
+
 const AGENT_RULES: &str = "\
-Write one agent definition with these fields:
-- name: lowercase letters, digits and dashes, starting with a letter or digit (e.g. security-reviewer).
-- description: one sentence saying what the agent does.
-- model: one of opus, sonnet, haiku. Prefer sonnet.
+Write one Claude Code subagent definition in the pattern of the official Claude Code docs: \
+brief frontmatter and a short, focused system prompt.
+
+Fields:
+- name: lowercase letters, digits and dashes, starting with a letter or digit (e.g. code-reviewer).
+- description: what the agent does and when to use it, in one or two short sentences, e.g. \
+\"Reviews code for quality, security and maintainability. Use after writing or modifying code.\"
+- model: opus for complex reasoning or multi-step design work, sonnet for most implementation and review work, \
+haiku for fast lightweight tasks such as search or summarising. Prefer sonnet.
 - effort: optional, one of low, medium, high, xhigh, max. Omit it for haiku.
-- tools: a list from Read, Glob, Grep, Write, Edit, Bash, Skill, WebSearch, WebFetch, NotebookEdit. Give every tool unless the request asks to restrict the agent (e.g. read-only reviewers get Read, Glob, Grep). Skill lets the agent use the project's Claude Code skills.
-- prompt: a markdown role prompt written in the second person (\"You are ...\"), covering responsibilities and how to report.";
+- tools: only the tools the role needs, from Read, Glob, Grep, Write, Edit, Bash, WebSearch, WebFetch, NotebookEdit. \
+Read-only roles (reviewers, auditors, researchers) get Read, Glob, Grep, plus Bash if they must run commands. \
+Roles that change files also get Write, Edit, Bash. Add WebSearch and WebFetch only when the role needs the web, \
+NotebookEdit only for Jupyter notebooks. If the request names tools, use those.
+- skills: installed skills the request asks this agent to use, each name copied exactly from the installed skills list. \
+Empty when the request names none; never add a skill on your own.
+- prompt: the system prompt in markdown, second person, shaped like this:
+
+  You are a senior code reviewer ensuring high standards of code quality and security.
+
+  When invoked:
+  1. Run git diff to see recent changes.
+  2. Focus on modified files.
+  3. Begin review immediately.
+
+  Review checklist:
+  - Code is clear and readable
+  - No exposed secrets or API keys
+  - Good test coverage
+
+  Provide feedback organized by priority: critical issues (must fix), warnings (should fix), suggestions.
+
+  An opening \"You are ...\" line, the steps the agent takes when invoked, a checklist or rules only where they add \
+something specific to the domain, and what it returns. About 8 to 25 lines, no title heading. Every line must be \
+specific to this role: leave out generic advice every agent already follows (explore the codebase first, match \
+existing conventions, keep changes scoped, ask when unclear, don't claim what you didn't verify), because Shipyard \
+already gives each agent its task, the spec and the project's conventions.
+  Skills in the skills field are preloaded into the agent's context, so never tell it to load them. Mention a skill \
+in the prompt only when the agent needs to know when or how to apply it, for example when it covers only part of \
+the work or must win over another approach; otherwise leave it out of the prompt.";
 
 fn name_list(names: &[String]) -> String {
     names.join(", ")
@@ -173,6 +235,7 @@ fn agent_schema() -> Value {
             "model": { "type": "string", "enum": ["opus", "sonnet", "haiku"] },
             "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
             "tools": { "type": "array", "items": { "type": "string" } },
+            "skills": { "type": "array", "items": { "type": "string" } },
             "prompt": { "type": "string" }
         },
         "additionalProperties": false
@@ -182,9 +245,25 @@ fn agent_schema() -> Value {
 const INTRO: &str = "You write agent definitions for Shipyard, where an orchestrator runs a team of Claude Code agents. \
 Reply with only one JSON object matching the schema, no prose, no code fences.\n\n";
 
+/// The installed skills, one per line, for the system prompt.
+fn skills_section(skills: &[(String, String)]) -> String {
+    if skills.is_empty() {
+        return "\n\nNo skills are installed: leave skills empty.".into();
+    }
+    let lines: Vec<String> = skills
+        .iter()
+        .map(|(name, d)| {
+            let d = d.split_whitespace().collect::<Vec<_>>().join(" ");
+            let d: String = d.chars().take(SKILL_SUMMARY).collect();
+            format!("- {name}: {d}")
+        })
+        .collect();
+    format!("\n\nInstalled skills:\n{}", lines.join("\n"))
+}
+
 /// The model call that drafts a new agent.
 pub fn build_request(description: &str, ctx: &GenContext) -> ModelRequest {
-    let mut system = format!("{INTRO}{AGENT_RULES}");
+    let mut system = format!("{INTRO}{AGENT_RULES}{}", skills_section(&ctx.skills));
     if !ctx.existing.is_empty() {
         system.push_str(&format!(
             "\n\nDo not reuse these names: {}.",
@@ -249,8 +328,8 @@ fn str_field(v: &Value, key: &str) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
-/// Check and normalise a model-produced agent definition.
-pub fn parse_agent_output(v: &Value) -> Result<GeneratedAgent> {
+/// Check and normalise a model-produced agent definition. Skills not in `skills` are dropped.
+pub fn parse_agent_output(v: &Value, skills: &[String]) -> Result<GeneratedAgent> {
     if !v.is_object() {
         bail!("generated agent is invalid: expected a JSON object");
     }
@@ -285,12 +364,29 @@ pub fn parse_agent_output(v: &Value) -> Result<GeneratedAgent> {
             tools.push(t);
         }
     }
+    let mut picked: Vec<AgentSkill> = Vec::new();
+    for s in v
+        .get("skills")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+    {
+        if skills.iter().any(|k| k == s) && !picked.iter().any(|p| p.name == s) {
+            picked.push(AgentSkill {
+                name: s.to_string(),
+                source: None,
+            });
+        }
+    }
     Ok(GeneratedAgent {
         name,
         description: str_field(v, "description").unwrap_or_default(),
         model,
         effort,
         tools,
+        skills: picked,
         prompt,
     })
 }
@@ -303,8 +399,9 @@ where
 {
     let description = validate_description(description)?;
     let res = run(build_request(&description, ctx)).await;
+    let names: Vec<String> = ctx.skills.iter().map(|(n, _)| n.clone()).collect();
     Ok(Generated {
-        agent: parse_agent_output(&extract_json(&res)?)?,
+        agent: parse_agent_output(&extract_json(&res)?, &names)?,
     })
 }
 
@@ -323,17 +420,24 @@ pub fn find_current(name: &str, project: Option<&Project>) -> Result<AgentDef> {
 /// The model call that revises `a` as `instruction` asks.
 pub fn build_revise_request(a: &AgentDef, instruction: &str, ctx: &GenContext) -> ModelRequest {
     let current = format!(
-        "Current agent definition:\nname: {}\ndescription: {}\nmodel: {}\neffort: {}\ntools: {}\nprompt:\n{}",
+        "Current agent definition:\nname: {}\ndescription: {}\nmodel: {}\neffort: {}\ntools: {}\nskills: {}\nprompt:\n{}",
         a.name,
         a.description,
         a.model.as_deref().unwrap_or("default"),
         a.effort.as_deref().unwrap_or("none"),
         a.tools.join(", "),
+        a.skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
         a.prompt
     );
     let system = format!(
-        "{INTRO}{AGENT_RULES}\n\nYou are revising an existing definition. Return the FULL replacement definition, not a patch. \
-Change only what the instruction asks for and keep everything else as it is. Keep the name exactly `{}`.",
+        "{INTRO}{AGENT_RULES}{}\n\nYou are revising an existing definition. Return the FULL replacement definition, not a patch. \
+Change only what the instruction asks for and keep everything else as it is, including its current skills. \
+Keep the name exactly `{}`.",
+        skills_section(&ctx.skills),
         a.name
     );
     ModelRequest {
@@ -357,8 +461,18 @@ where
 {
     let instruction = validate_instruction(instruction)?;
     let res = run(build_revise_request(current, &instruction, ctx)).await;
-    let mut agent = parse_agent_output(&extract_json(&res)?)?;
+    // Its current skills stay allowed (and keep their sources) even when not installed here.
+    let mut names: Vec<String> = ctx.skills.iter().map(|(n, _)| n.clone()).collect();
+    names.extend(current.skills.iter().map(|s| s.name.clone()));
+    let mut agent = parse_agent_output(&extract_json(&res)?, &names)?;
     agent.name = current.name.clone();
+    for s in &mut agent.skills {
+        s.source = current
+            .skills
+            .iter()
+            .find(|c| c.name == s.name)
+            .and_then(|c| c.source.clone());
+    }
     Ok(Generated { agent })
 }
 
@@ -407,6 +521,7 @@ mod tests {
         GenContext {
             model: "haiku".into(),
             existing: vec!["old".into()],
+            skills: vec![],
         }
     }
 
@@ -594,7 +709,7 @@ mod tests {
         let mut v = agent_json();
         v["name"] = json!("Security Reviewer");
         assert!(
-            parse_agent_output(&v)
+            parse_agent_output(&v, &[])
                 .unwrap_err()
                 .to_string()
                 .starts_with("generated agent is invalid")
@@ -602,14 +717,14 @@ mod tests {
         let mut v = agent_json();
         v["prompt"] = json!("  ");
         assert!(
-            parse_agent_output(&v)
+            parse_agent_output(&v, &[])
                 .unwrap_err()
                 .to_string()
                 .contains("prompt")
         );
         let mut v = agent_json();
         v.as_object_mut().unwrap().remove("prompt");
-        assert!(parse_agent_output(&v).is_err());
+        assert!(parse_agent_output(&v, &[]).is_err());
     }
 
     #[test]
@@ -618,7 +733,7 @@ mod tests {
             let mut v = agent_json();
             v["model"] = json!(model);
             v["effort"] = json!(effort);
-            parse_agent_output(&v).unwrap().effort
+            parse_agent_output(&v, &[]).unwrap().effort
         };
         assert_eq!(with("sonnet", "turbo"), None);
         assert_eq!(with("haiku", "high"), None);
@@ -629,18 +744,24 @@ mod tests {
     fn tools_are_cleaned_and_defaulted() {
         let mut v = agent_json();
         v["tools"] = json!(["Read", "", 3, " Read ", "Grep"]);
-        assert_eq!(parse_agent_output(&v).unwrap().tools, vec!["Read", "Grep"]);
+        assert_eq!(
+            parse_agent_output(&v, &[]).unwrap().tools,
+            vec!["Read", "Grep"]
+        );
         v["tools"] = json!("Read, Glob,,Read");
-        assert_eq!(parse_agent_output(&v).unwrap().tools, vec!["Read", "Glob"]);
+        assert_eq!(
+            parse_agent_output(&v, &[]).unwrap().tools,
+            vec!["Read", "Glob"]
+        );
         v.as_object_mut().unwrap().remove("tools");
-        let defaulted = parse_agent_output(&v).unwrap().tools;
+        let defaulted = parse_agent_output(&v, &[]).unwrap().tools;
         assert_eq!(defaulted, DEFAULT_TOOLS);
         assert!(
             !defaulted.iter().any(|t| t == "Skill"),
             "Skill is added at run time, not stored"
         );
         v["model"] = json!(" ");
-        let a = parse_agent_output(&v).unwrap();
+        let a = parse_agent_output(&v, &[]).unwrap();
         assert_eq!(a.model, "sonnet");
     }
 
@@ -654,9 +775,82 @@ mod tests {
     }
 
     #[test]
+    fn rules_follow_the_official_subagent_shape() {
+        let s = build_request("do it", &ctx()).system_prompt;
+        assert!(s.contains("When invoked:"));
+        assert!(s.contains("only the tools the role needs"));
+        assert!(s.contains("never tell it to load them"));
+        assert!(s.contains("No skills are installed"));
+    }
+
+    #[test]
+    fn installed_skills_are_listed_for_the_model() {
+        let mut c = ctx();
+        c.skills = vec![(
+            "vercel-react-best-practices".into(),
+            format!("React rules\n  for  {}", "x".repeat(300)),
+        )];
+        let s = build_request("a react dev using my vercel skill", &c).system_prompt;
+        let line = s
+            .lines()
+            .find(|l| l.starts_with("- vercel-react-best-practices: "))
+            .expect("skill line");
+        assert!(line.starts_with("- vercel-react-best-practices: React rules for x"));
+        assert_eq!(
+            line.chars().count(),
+            200 + "- vercel-react-best-practices: ".len()
+        );
+    }
+
+    #[test]
+    fn only_installed_skills_are_kept() {
+        let mut v = agent_json();
+        v["skills"] = json!(["a", " a ", "made-up", 3, "b"]);
+        let names: Vec<String> = parse_agent_output(&v, &["a".into(), "b".into()])
+            .unwrap()
+            .skills
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        assert!(parse_agent_output(&v, &[]).unwrap().skills.is_empty());
+        let a = serde_json::to_value(parse_agent_output(&agent_json(), &[]).unwrap()).unwrap();
+        assert!(a.get("skills").is_none(), "no skills, no key");
+    }
+
+    #[tokio::test]
+    async fn generated_skills_reach_the_saved_agent() {
+        let mut c = ctx();
+        c.skills = vec![("polish".into(), "d".into())];
+        let mut v = agent_json();
+        v["skills"] = json!(["polish", "other"]);
+        let res = structured(v);
+        let g = generate("x", &c, |_| async move { res }).await.unwrap();
+        let input: library::AgentInput =
+            serde_json::from_value(serde_json::to_value(&g.agent).unwrap()).unwrap();
+        assert_eq!(input.skills.len(), 1);
+        assert_eq!(input.skills[0].name, "polish");
+    }
+
+    #[tokio::test]
+    async fn revise_keeps_current_skills_and_their_sources() {
+        let mut cur = cur_agent();
+        cur.skills = vec![AgentSkill {
+            name: "e2e".into(),
+            source: Some("owner/repo".into()),
+        }];
+        let r = build_revise_request(&cur, "be stricter", &ctx());
+        assert!(r.prompt.contains("skills: e2e"));
+        let mut v = agent_json();
+        v["skills"] = json!(["e2e"]);
+        let g = rev(&cur, "be stricter", structured(v)).await.unwrap();
+        assert_eq!(g.agent.skills, cur.skills);
+    }
+
+    #[test]
     fn generated_serializes_with_contract_keys() {
         let a = serde_json::to_value(Generated {
-            agent: parse_agent_output(&agent_json()).unwrap(),
+            agent: parse_agent_output(&agent_json(), &[]).unwrap(),
         })
         .unwrap();
         assert_eq!(a["agent"]["name"], "security-reviewer");

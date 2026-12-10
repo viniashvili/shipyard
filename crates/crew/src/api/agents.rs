@@ -30,7 +30,10 @@ async fn generate_def(Json(b): Json<generate::GenerateRequest>) -> ApiResult {
         .as_deref()
         .map(projects::get_project)
         .transpose()?;
-    let ctx = generate::context_for(project.as_ref(), model);
+    let ctx = generate::with_installed_skills(
+        generate::context_for(project.as_ref(), model),
+        project.as_ref(),
+    );
     let (cancel, _stop) = cancel_on_drop();
     to_json(
         generate::generate(&description, &ctx, |req| {
@@ -49,7 +52,10 @@ async fn revise_def(Json(b): Json<generate::ReviseRequest>) -> ApiResult {
         .map(projects::get_project)
         .transpose()?;
     let current = generate::find_current(&b.name, project.as_ref())?;
-    let ctx = generate::context_for(project.as_ref(), model);
+    let ctx = generate::with_installed_skills(
+        generate::context_for(project.as_ref(), model),
+        project.as_ref(),
+    );
     let (cancel, _stop) = cancel_on_drop();
     to_json(
         generate::revise(&current, &instruction, &ctx, |req| {

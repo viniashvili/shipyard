@@ -376,6 +376,9 @@ pub struct GeneratedAgent {
     /// Tools.
     #[serde(default)]
     pub tools: Vec<String>,
+    /// Installed skills it preloads.
+    #[serde(default)]
+    pub skills: Vec<AgentSkillRef>,
     /// Prompt.
     pub prompt: String,
 }

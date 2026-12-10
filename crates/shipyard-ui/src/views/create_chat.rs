@@ -105,6 +105,9 @@ pub fn save_body(a: &GeneratedAgent, name: &str, layer: &str) -> Value {
     if let Some(e) = a.effort.as_ref().filter(|e| !e.is_empty()) {
         agent["effort"] = json!(e);
     }
+    if !a.skills.is_empty() {
+        agent["skills"] = json!(a.skills);
+    }
     json!({ "layer": layer, "agent": agent })
 }
 
@@ -578,6 +581,7 @@ mod tests {
             model: "sonnet".into(),
             effort: Some(String::new()),
             tools: vec!["Read".into()],
+            skills: vec![],
             prompt: "p".into(),
         }
     }

@@ -706,6 +706,7 @@ mod tests {
         let ctx = GenContext {
             model: "haiku".into(),
             existing: vec!["old".into()],
+            skills: vec![],
         };
         let ok = AgentResult {
             ok: true,
