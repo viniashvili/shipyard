@@ -4,7 +4,7 @@ Read this first after compacting. It says what Shipyard is now, how it works, ho
 
 ## The project
 
-**Shipyard** (`~/Desktop/agents-orchestrator`, GitHub `viniashvili/shipyard`): a native GPUI desktop app with a Rust server
+**Shipyard** (`~/Desktop/shipyard`, GitHub `viniashvili/shipyard`): a native GPUI desktop app with a Rust server
 (`crates/crew`, port 4317, data in `~/.agents-orchestrator`). You define agents (Markdown, same format as Claude Code
 subagents); you give a project a task; an orchestrator agent runs your agents on the task in the run's own git branch and
 worktree; Shipyard runs your tests; you accept and merge. UI: GPUI in `crates/shipyard-ui` (tokens in `src/theme.rs`). CLI: `crates/shipyard-cli`.
