@@ -1,0 +1,207 @@
+//! Dropdown select.
+
+use gpui::prelude::*;
+use gpui::{Context, EventEmitter, IntoElement, Render, SharedString, Window, deferred, div, px};
+
+use crate::components::icons::{IconName, icon};
+use crate::theme::Theme;
+
+/// One option of a [`Select`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SelectOption {
+    /// Stored value.
+    pub value: String,
+    /// Shown text.
+    pub label: String,
+    /// Not pickable.
+    pub disabled: bool,
+}
+
+impl SelectOption {
+    /// An enabled option.
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        SelectOption {
+            value: value.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+}
+
+/// Emitted when the user picks an option.
+#[derive(Clone, Debug)]
+pub(crate) enum SelectEvent {
+    /// The newly picked value.
+    Change(String),
+}
+
+/// A dropdown (`<select>`): a field box that opens a list under it.
+pub(crate) struct Select {
+    id: SharedString,
+    options: Vec<SelectOption>,
+    value: String,
+    open: bool,
+    enabled: bool,
+    width: Option<f32>,
+}
+
+impl EventEmitter<SelectEvent> for Select {}
+
+impl Select {
+    /// A closed select showing `value`.
+    pub fn new(id: impl Into<SharedString>, options: Vec<SelectOption>, value: &str) -> Self {
+        Select {
+            id: id.into(),
+            options,
+            value: value.to_string(),
+            open: false,
+            enabled: true,
+            width: None,
+        }
+    }
+
+    /// Fixed width in px (default: fill the row).
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
+
+    /// Current value.
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Set the value from outside (does not emit).
+    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.value = value.to_string();
+        cx.notify();
+    }
+
+    /// Replace the options (keeps the value).
+    pub fn set_options(&mut self, options: Vec<SelectOption>, cx: &mut Context<Self>) {
+        self.options = options;
+        cx.notify();
+    }
+
+    /// Enable or disable the select.
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.enabled = enabled;
+        if !enabled {
+            self.open = false;
+        }
+        cx.notify();
+    }
+
+    fn label(&self) -> String {
+        label_for(&self.options, &self.value)
+    }
+}
+
+/// Text shown for `value`: its option label, else the raw value.
+pub(crate) fn label_for(options: &[SelectOption], value: &str) -> String {
+    options
+        .iter()
+        .find(|o| o.value == value)
+        .map_or_else(|| value.to_string(), |o| o.label.clone())
+}
+
+impl Render for Select {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::get(cx).clone();
+        let open = self.open;
+        let enabled = self.enabled;
+        let id = self.id.clone();
+        let list = open.then(|| {
+            let rows = self.options.iter().enumerate().map(|(i, o)| {
+                let selected = o.value == self.value;
+                let value = o.value.clone();
+                let disabled = o.disabled;
+                div()
+                    .id(("opt", i))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .text_size(px(13.0))
+                    .text_color(if disabled { t.text_faint } else { t.text })
+                    .when(selected, |d| d.bg(t.accent_soft))
+                    .when(!disabled, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(t.tint_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.value = value.clone();
+                                this.open = false;
+                                cx.emit(SelectEvent::Change(value.clone()));
+                                cx.notify();
+                            }))
+                    })
+                    .child(o.label.clone())
+            });
+            deferred(
+                div()
+                    .id("list")
+                    .absolute()
+                    .top_full()
+                    .left_0()
+                    .mt(px(4.0))
+                    .min_w_full()
+                    .max_h(px(280.0))
+                    .overflow_y_scroll()
+                    .p(px(4.0))
+                    .rounded(t.radius)
+                    .border_1()
+                    .border_color(t.border2)
+                    .bg(t.surface)
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.open = false;
+                        cx.notify();
+                    }))
+                    .children(rows),
+            )
+            .with_priority(1)
+        });
+        div()
+            .relative()
+            .when_some(self.width, |d, w| d.w(px(w)))
+            .when(self.width.is_none(), |d| d.w_full())
+            .child(
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(11.0))
+                    .py(px(8.0))
+                    .rounded(t.radius)
+                    .border_1()
+                    .border_color(if open { t.accent } else { t.border2 })
+                    .bg(t.field)
+                    .text_size(t.font_size)
+                    .text_color(t.text)
+                    .when(enabled, |d| {
+                        d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                            this.open = !this.open;
+                            cx.notify();
+                        }))
+                    })
+                    .when(!enabled, |d| d.opacity(0.5))
+                    .child(div().truncate().child(self.label()))
+                    .child(icon(IconName::ChevronDown, 12.0).text_color(t.text_dim)),
+            )
+            .children(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_label_falls_back_to_the_raw_value() {
+        let opts = vec![SelectOption::new("a", "Alpha")];
+        assert_eq!(label_for(&opts, "a"), "Alpha");
+        assert_eq!(label_for(&opts, "zzz"), "zzz");
+    }
+}

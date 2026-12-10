@@ -8,9 +8,10 @@ use gpui::{
 };
 
 use super::dialogs::AddProjectDialog;
-use super::run_card::{BtnKind, Column, StatusKind, btn, run_state, shorten, status_el, topbar};
+use super::run_card::{Column, StatusKind, btn, run_state, shorten, status_el, topbar};
 use crate::components::drydock::DryDock;
 use crate::components::icons::{IconName, icon};
+use crate::components::ui::BtnKind;
 use crate::route::navigate;
 use crate::state::AppState;
 use crate::theme::{Theme, with_alpha};

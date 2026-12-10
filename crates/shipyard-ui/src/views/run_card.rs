@@ -12,6 +12,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::api::{ApiError, Client};
+use crate::components::ui::{BtnKind, NoteTone, note_palette};
 
 use crate::components::badge::{Badge, Tone};
 use crate::components::icons::{IconName, icon};
@@ -387,24 +388,9 @@ pub fn block_head(t: &Theme, kind: BlockKind, children: Vec<AnyElement>) -> Div 
     }
 }
 
-/// Tone of a [`note`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoteKind {
-    /// Red.
-    Bad,
-    /// Amber.
-    Warn,
-    /// Blue.
-    Info,
-}
-
 /// `.note`: a tinted one-box message.
-pub fn note(t: &Theme, kind: NoteKind, text: impl Into<SharedString>) -> Div {
-    let (base, fg, bg_a, border_a) = match kind {
-        NoteKind::Bad => (t.err, t.err_fg, 0.08, 0.30),
-        NoteKind::Warn => (t.warn, t.warn_fg, 0.08, 0.30),
-        NoteKind::Info => (t.info, t.info_fg, 0.08, 0.25),
-    };
+pub fn note(t: &Theme, kind: NoteTone, text: impl Into<SharedString>) -> Div {
+    let (base, fg, bg_a, border_a) = note_palette(t, kind);
     div()
         .px(px(12.0))
         .py(px(10.0))
@@ -419,14 +405,6 @@ pub fn note(t: &Theme, kind: NoteKind, text: impl Into<SharedString>) -> Div {
 
 fn text_of(text: impl Into<SharedString>) -> SharedString {
     text.into()
-}
-
-/// `.hint`: 12.5px faint text.
-pub fn hint(t: &Theme, text: impl Into<SharedString>) -> Div {
-    div()
-        .text_color(t.text_faint)
-        .text_size(px(12.5))
-        .child(text_of(text))
 }
 
 /// `.chip`: small pill button base (add `id` and `on_click` at the call site).
@@ -447,19 +425,6 @@ pub fn chip(t: &Theme) -> Div {
         .hover(|s| s.bg(t.tint_hover).text_color(t.text))
 }
 
-/// Look of a `.btn`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BtnKind {
-    /// Tinted, bordered.
-    Default,
-    /// Primary: accent fill (`.light`).
-    Light,
-    /// Transparent until hovered.
-    Ghost,
-    /// Red.
-    Danger,
-}
-
 /// `.btn` base: add an `id`, children and `on_click` at the call site.
 pub fn btn(t: &Theme, kind: BtnKind) -> Div {
     let base = div()
@@ -475,7 +440,7 @@ pub fn btn(t: &Theme, kind: BtnKind) -> Div {
         .text_size(t.font_size - px(1.0))
         .cursor_pointer();
     match kind {
-        BtnKind::Default => base
+        BtnKind::Plain => base
             .border_color(t.border2)
             .bg(t.tint)
             .hover(|s| s.bg(t.tint_hover)),
@@ -680,7 +645,7 @@ impl Render for RunCardView {
         }
         if let Some(e) = &m.error {
             body = body.child(
-                note(&t, NoteKind::Bad, e.clone())
+                note(&t, NoteTone::Bad, e.clone())
                     .text_ellipsis()
                     .line_clamp(2),
             );

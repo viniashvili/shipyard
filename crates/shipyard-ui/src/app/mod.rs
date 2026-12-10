@@ -1,19 +1,14 @@
 //! Root view, window setup and the entry point used by `shipyard-app`: sidebar, page host, dialogs, toasts,
 //! the Cmd/Ctrl+K palette, actions and key bindings, window title, "Open on" landing and status notices.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
 
-use anyhow::Result;
-use crew::api::DesktopHooks;
 use gpui::{
-    AnyView, App, AppContext, AssetSource, Bounds, Context, ElementId, Entity, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TaskExt, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, actions, div,
-    point, px, size,
+    AnyView, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TaskExt, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, actions, div, point, px, size,
 };
 use thiserror::Error;
 
@@ -23,7 +18,6 @@ use crate::components::badge::IconButton;
 use crate::components::context_menu::ContextMenu;
 use crate::components::drydock::DryDock;
 use crate::components::icons::{IconName, icon, status_badge_icon};
-use crate::components::logo::Logo;
 use crate::components::modal::{Overlay, layer};
 use crate::components::palette::PaletteView;
 use crate::components::toast::{self, ToastInput, ToastKind, toast};
@@ -65,98 +59,19 @@ pub enum ShellError {
     Fonts(String),
 }
 
-mod embedded {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/embedded.rs"));
-}
+mod assets;
+mod hooks;
+mod topbar;
 
-/// Serves the bundled fonts and icons (compiled into the binary).
-#[derive(Default)]
-pub struct Assets;
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(embedded::FILES
-            .iter()
-            .find(|(p, _)| *p == path)
-            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let prefix = format!("{}/", path.trim_end_matches('/'));
-        Ok(embedded::FILES
-            .iter()
-            .filter(|(p, _)| p.starts_with(&prefix))
-            .map(|(p, _)| SharedString::from(*p))
-            .collect())
-    }
-}
-
-fn register_fonts(cx: &mut App) -> Result<(), ShellError> {
-    let fonts: Vec<Cow<'static, [u8]>> = embedded::FILES
-        .iter()
-        .filter(|(p, _)| p.starts_with("fonts/"))
-        .map(|(_, b)| Cow::Borrowed(*b))
-        .collect();
-    cx.text_system()
-        .add_fonts(fonts)
-        .map_err(|e| ShellError::Fonts(e.to_string()))
-}
-
-type PickReply = std::sync::mpsc::Sender<Option<String>>;
-
-fn picker() -> &'static (
-    async_channel::Sender<PickReply>,
-    async_channel::Receiver<PickReply>,
-) {
-    static PICKER: OnceLock<(
-        async_channel::Sender<PickReply>,
-        async_channel::Receiver<PickReply>,
-    )> = OnceLock::new();
-    PICKER.get_or_init(async_channel::unbounded)
-}
-
-/// Native folder picker and link opener for the API's desktop hooks. The picker runs on the UI thread
-/// (macOS requires it); the server thread waits for the answer.
-pub fn desktop_hooks() -> Arc<DesktopHooks> {
-    Arc::new(DesktopHooks {
-        pick_folder: Box::new(|| {
-            let (reply, answer) = std::sync::mpsc::channel();
-            picker().0.send_blocking(reply).ok()?;
-            answer
-                .recv_timeout(std::time::Duration::from_secs(600))
-                .ok()
-                .flatten()
-        }),
-        open_url: Box::new(|url| {
-            if let Err(e) = open::that(url) {
-                eprintln!("[ui] could not open {url}: {e}");
-            }
-        }),
-    })
-}
-
-/// Serve folder-picker requests from the server thread on the UI thread.
-fn serve_pick_requests(cx: &mut App) {
-    let requests = picker().1.clone();
-    cx.spawn(async move |cx| {
-        while let Ok(reply) = requests.recv().await {
-            let asked = cx.update(|cx| {
-                cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: None,
-                })
-            });
-            let chosen = match asked.await {
-                Ok(Ok(Some(paths))) => paths.first().map(|p| p.display().to_string()),
-                _ => None,
-            };
-            reply.send(chosen).ok();
-        }
-    })
-    .detach();
-}
+pub use assets::Assets;
+#[cfg(test)]
+use assets::embedded;
+use assets::register_fonts;
+#[cfg(test)]
+use gpui::AssetSource as _;
+pub use hooks::desktop_hooks;
+use hooks::serve_pick_requests;
+pub use topbar::Topbar;
 
 /// Run statuses worth telling the user about, with the notice text.
 pub fn status_notice(status: RunStatus) -> Option<&'static str> {
@@ -804,145 +719,6 @@ impl NarrowClose for gpui::Stateful<gpui::Div> {
         } else {
             self
         }
-    }
-}
-
-/// Page header inside the window: optional icon, title, sub line, action buttons, and the logo at the far right.
-#[derive(gpui::IntoElement)]
-pub struct Topbar {
-    icon: Option<gpui::AnyElement>,
-    title: SharedString,
-    sub: Option<SharedString>,
-    actions: Vec<gpui::AnyElement>,
-}
-
-impl Topbar {
-    /// A header titled `title`.
-    pub fn new(title: impl Into<SharedString>) -> Self {
-        Topbar {
-            icon: None,
-            title: title.into(),
-            sub: None,
-            actions: Vec::new(),
-        }
-    }
-
-    /// Icon before the title.
-    pub fn icon(mut self, icon: impl IntoElement) -> Self {
-        self.icon = Some(icon.into_any_element());
-        self
-    }
-
-    /// Grey text after the title.
-    pub fn subtitle(mut self, sub: impl Into<SharedString>) -> Self {
-        self.sub = Some(sub.into());
-        self
-    }
-
-    /// Buttons on the right.
-    pub fn actions(mut self, actions: impl IntoIterator<Item = gpui::AnyElement>) -> Self {
-        self.actions.extend(actions);
-        self
-    }
-
-    /// One more button on the right.
-    pub fn action(mut self, action: impl IntoElement) -> Self {
-        self.actions.push(action.into_any_element());
-        self
-    }
-}
-
-impl gpui::RenderOnce for Topbar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = Theme::get(cx).clone();
-        let narrow = window.viewport_size().width < px(NARROW);
-        let state = AppState::global(cx);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(12.0))
-            .min_h(px(58.0))
-            .px(px(18.0))
-            .py(px(10.0))
-            .pl(px(if narrow && cfg!(target_os = "macos") {
-                78.0
-            } else {
-                18.0
-            }))
-            .border_b_1()
-            .border_color(t.border)
-            .window_control_area(WindowControlArea::Drag)
-            .when_narrow_menu(narrow, state)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(10.0))
-                    .children(self.icon.map(|i| div().flex_none().child(i)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
-                    )
-                    .children(self.sub.map(|s| {
-                        div()
-                            .min_w(px(40.0))
-                            .max_w(gpui::relative(0.4))
-                            .truncate()
-                            .text_color(t.text_faint)
-                            .child(s)
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(8.0))
-                    .children(self.actions),
-            )
-            .child(
-                div()
-                    .id("topbar-logo")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .ml(px(6.0))
-                    .cursor_pointer()
-                    .on_click(|_, _, cx| navigate("/", cx))
-                    .child(Logo::new(24.0)),
-            )
-    }
-}
-
-/// The hamburger button of narrow windows.
-trait NarrowMenu: Sized {
-    fn when_narrow_menu(self, narrow: bool, state: Entity<AppState>) -> Self;
-}
-
-impl NarrowMenu for gpui::Div {
-    fn when_narrow_menu(self, narrow: bool, state: Entity<AppState>) -> Self {
-        if !narrow {
-            return self;
-        }
-        self.child(
-            IconButton::new("topbar-menu", IconName::Menu, "Menu")
-                .size(17.0)
-                .on_click(move |_, cx| {
-                    state.update(cx, |s, cx| {
-                        s.nav_open = !s.nav_open;
-                        cx.notify();
-                    })
-                }),
-        )
     }
 }
 

@@ -10,12 +10,13 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use super::chat::{BtnKind, NoteTone, btn, card, hint, note, spinner};
+use super::chat::{btn, card, note, spinner};
 use crate::api;
 use crate::components::composer::{composer, composer_area};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::TextArea;
 use crate::components::tabs::RadioSeg;
+use crate::components::ui::{BtnKind, NoteTone, hint};
 use crate::models::model_label;
 use crate::theme::{Theme, with_alpha};
 use crate::types::{GenerateResult, GeneratedAgent};
@@ -506,7 +507,7 @@ impl Render for CreateChatView {
             .pt(px(20.0))
             .pb(px(12.0))
             .min_w_0();
-        for (ix, l) in self.lines.clone().iter().enumerate() {
+        for (ix, l) in self.lines.iter().enumerate() {
             col = col.child(match l {
                 Line::User(s) => div()
                     .max_w(gpui::relative(0.78))

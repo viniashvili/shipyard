@@ -14,11 +14,12 @@ use super::board::{dock_banner, kanban, new_chat_button};
 use super::chat::ChatView;
 use super::chat_compact::ChatCompactView;
 use super::project_defs::ProjectDefsView;
-use super::run_card::{NoteKind, action_error, call_on, hint, note, topbar};
+use super::run_card::{action_error, call_on, note, topbar};
 use crate::components::badge::{Action, ActionKind, ErrorNote};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::TextArea;
 use crate::components::tabs::Tabs;
+use crate::components::ui::{NoteTone, hint};
 use crate::route::navigate;
 use crate::state::AppState;
 use crate::theme::Theme;
@@ -577,7 +578,7 @@ impl Render for ProjectView {
         let missing = (!project.exists).then(|| {
             note(
                 &t,
-                NoteKind::Bad,
+                NoteTone::Bad,
                 format!("This folder no longer exists: {}", project.path),
             )
         });
