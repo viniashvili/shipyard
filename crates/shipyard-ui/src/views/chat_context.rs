@@ -9,11 +9,12 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use super::chat::{BtnKind, NoteTone, action_error, btn, hint, note, spinner};
+use super::chat::{action_error, btn, note, spinner};
 use crate::api::{self, ApiError};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::TextArea;
 use crate::components::modal::{DialogSize, Modal, Overlay};
+use crate::components::ui::{BtnKind, NoteTone, hint};
 use crate::theme::Theme;
 use crate::types::{ChatHandoff, ChatSummary};
 use crate::util::ago;

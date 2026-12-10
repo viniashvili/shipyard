@@ -14,15 +14,14 @@ use crate::components::input::TextInput;
 use crate::components::modal::{DialogSize, Modal, Overlay};
 use crate::components::tabs::Tabs;
 use crate::components::toast::{ToastInput, ToastKind, toast};
+use crate::components::ui::{BtnKind, NoteTone, hint};
 use crate::groups::by_group;
 use crate::models::model_label;
 use crate::state::AppState;
 use crate::theme::Theme;
 use crate::types::{CatalogItem, CatalogSource};
 
-use super::dialogs::{
-    BtnKind, NoteTone, btn_text, call_app, checkbox, hint, note, run_cb, value_cb,
-};
+use super::dialogs::{btn_text, call_app, checkbox, note, run_cb, value_cb};
 use super::library::agent_box;
 
 /// Which catalog entries the tabs show.

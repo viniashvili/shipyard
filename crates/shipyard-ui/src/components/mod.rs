@@ -14,3 +14,4 @@ pub mod modal;
 pub mod palette;
 pub mod tabs;
 pub mod toast;
+pub mod ui;

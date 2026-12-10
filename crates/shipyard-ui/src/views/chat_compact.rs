@@ -9,9 +9,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use super::chat::{action_error, field_box, hint, switch};
+use super::chat::{action_error, field_box, switch};
 use crate::api;
 use crate::components::input::TextInput;
+use crate::components::ui::hint;
 use crate::theme::Theme;
 
 /// Lowest threshold the server accepts.

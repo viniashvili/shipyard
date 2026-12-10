@@ -27,7 +27,10 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (engine, port) = rt.block_on(crew::server::start_on_free_port(None)).unwrap();
     let base = format!("http://127.0.0.1:{port}/api");
-    let repo = std::env::temp_dir().join(format!("shot-repo-{port}"));
+    // The project name comes from the directory name: keep it independent of the random port so renders are reproducible.
+    let root = std::env::temp_dir().join("shipyard-shot");
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("shot-repo");
     std::fs::create_dir_all(&repo).unwrap();
     for a in [
         vec!["init", "-q", "-b", "main"],
@@ -196,13 +199,24 @@ fn seed(engine: &crew::engine::Engine, base: &str, pid: &str, repo: &std::path::
     std::fs::write(dir.join("messages.jsonl"), body).unwrap();
 
     let mk = |id: &str, status: RunStatus, prompt: &str, summary: Option<&str>| {
+        // Distinct timestamps (a second apart) keep the order of runs stable between renders.
+        let at = {
+            let back = match id {
+                "run-working" => 1,
+                "run-needs" => 2,
+                "run-failed" => 3,
+                _ => 4,
+            };
+            (chrono::Utc::now() - chrono::Duration::seconds(back))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
         let run = Run {
             id: id.into(),
             project_id: pid.into(),
             prompt: prompt.into(),
             status,
-            created_at: now.clone(),
-            updated_at: now.clone(),
+            created_at: at.clone(),
+            updated_at: at,
             base_branch: "main".into(),
             base_commit: "0".repeat(40),
             base_dirty: false,

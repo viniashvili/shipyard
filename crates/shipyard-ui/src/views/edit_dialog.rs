@@ -12,13 +12,14 @@ use crate::api::{ApiError, Client};
 use crate::components::icons::{IconName, icon};
 use crate::components::modal::{DialogSize, Modal, Overlay, layer};
 use crate::components::tabs::RadioSeg;
+use crate::components::ui::{BtnKind, hint};
 use crate::state::AppState;
 use crate::theme::Theme;
 use crate::types::AgentDef;
 use crate::types::{Layer, Library};
 use gpui::AppContext;
 
-use super::dialogs::{AppCb, BtnKind, NameCb, btn_text, call_app, hint, run_cb, say, say_err};
+use super::dialogs::{AppCb, NameCb, btn_text, call_app, run_cb, say, say_err};
 use super::edit_with_ai::{EditWithAiEvent, EditWithAiView};
 use super::library::{AgentForm, AgentFormEvent, AgentFormProps};
 
@@ -474,7 +475,7 @@ impl Render for EditDialogView {
             Stage::Failed(e) => Modal::new("Edit agent", run_cb(cx, |_, _, cx| Overlay::close(cx)))
                 .child(super::dialogs::note(
                     &t,
-                    super::dialogs::NoteTone::Bad,
+                    crate::components::ui::NoteTone::Bad,
                     e.clone(),
                 ))
                 .into_any_element(),
