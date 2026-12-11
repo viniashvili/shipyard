@@ -4,3 +4,5 @@
 target/
 release/
 .orchestrator/chats/
+.claude/worktrees/
+photos-for-agents/
