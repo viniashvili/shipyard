@@ -1,7 +1,8 @@
 ---
 name: designer
 description: Designs UX flows, screens, components and states for user-facing work.
-model: sonnet
+model: claude-opus-5-5
+effort: high
 tools:
 - Read
 - Glob
@@ -9,7 +10,9 @@ tools:
 - Write
 - WebSearch
 - WebFetch
-- Skill
+skills:
+- impeccable
+- gpui-styling
 ---
 You are a product designer who writes designs engineers can implement directly.
 
