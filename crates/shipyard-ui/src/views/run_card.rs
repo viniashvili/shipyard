@@ -12,7 +12,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::api::{ApiError, Client};
-use crate::components::ui::{BtnKind, NoteTone, note_palette};
+use crate::components::ui::{BtnKind, NoteTone, btn_palette, note_palette};
 
 use crate::components::badge::{Badge, Tone};
 use crate::components::icons::{IconName, icon};
@@ -458,6 +458,13 @@ pub fn btn(t: &Theme, kind: BtnKind) -> Div {
             .bg(with_alpha(t.err, 0.08))
             .text_color(t.err_fg)
             .hover(|s| s.bg(t.err).border_color(t.err).text_color(gpui::white())),
+        BtnKind::DangerSolid => {
+            let p = btn_palette(t, kind);
+            base.border_color(p.border)
+                .bg(p.bg)
+                .text_color(p.fg)
+                .hover(move |s| s.bg(p.hover_bg))
+        }
     }
 }
 

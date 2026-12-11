@@ -40,6 +40,7 @@ actions!(
         Quit,
         Hide,
         CloseDialog,
+        ConfirmDefault,
         CloseMenu,
         FocusNext,
         FocusPrev
@@ -746,6 +747,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
         KeyBinding::new("escape", CloseDialog, Some("Modal")),
+        KeyBinding::new("enter", ConfirmDefault, Some("Confirm")),
         KeyBinding::new("escape", CloseMenu, Some("Menu")),
         KeyBinding::new("tab", CloseMenu, Some("Menu")),
         KeyBinding::new("escape", CloseMenu, Some("ContextMenu")),

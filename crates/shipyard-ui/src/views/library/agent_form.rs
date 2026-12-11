@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 
 use crate::api::call;
 use crate::components::badge::{Action, ActionKind};
+use crate::components::confirm::{ConfirmDialog, ConfirmTone};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
-use crate::components::modal::{DialogSize, Modal, Overlay, dialog_body_width};
+use crate::components::modal::{DialogSize, Overlay, dialog_body_width};
 use crate::components::ui::{BtnKind, NoteTone, hint};
 use crate::groups::GROUPS;
 use crate::models::{
@@ -765,51 +766,29 @@ impl Render for AgentForm {
         });
 
         let discard = self.discarding.then(|| {
-            Modal::new(
+            let cancel = run_cb(cx, |this: &mut Self, _, cx| {
+                this.discarding = false;
+                this.go_skills = false;
+                cx.notify();
+            });
+            ConfirmDialog::new(
                 "Discard changes?",
+                cancel,
                 run_cb(cx, |this: &mut Self, _, cx| {
                     this.discarding = false;
-                    this.go_skills = false;
+                    this.initial = this.snapshot(cx);
+                    cx.emit(AgentFormEvent::Cancel);
+                    if std::mem::take(&mut this.go_skills) {
+                        navigate("/library?tab=skills", cx);
+                    }
                     cx.notify();
                 }),
             )
-            .size(DialogSize::Sm)
-            .footer(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(btn_text(
-                        "keep",
-                        "Keep editing",
-                        BtnKind::Plain,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.discarding = false;
-                            this.go_skills = false;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(btn_text(
-                        "discard",
-                        "Discard",
-                        BtnKind::Danger,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.discarding = false;
-                            this.initial = this.snapshot(cx);
-                            cx.emit(AgentFormEvent::Cancel);
-                            if std::mem::take(&mut this.go_skills) {
-                                navigate("/library?tab=skills", cx);
-                            }
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child("Your unsaved changes will be lost.")
+            .message("Your unsaved edits will be lost.")
+            .cancel_label("Keep editing")
+            .confirm_label("Discard")
+            .tone(ConfirmTone::Danger)
+            .nested(true)
         });
 
         div()

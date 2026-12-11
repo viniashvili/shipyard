@@ -1,5 +1,7 @@
 //! Create or edit one skill, by hand or from an AI draft.
 
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, IntoElement, Render, Window, div, px};
 use serde_json::json;
@@ -7,6 +9,7 @@ use serde_json::json;
 use super::logic::{SkillErrors, host_of, skill_body, skill_errors, slug};
 use super::{OnOutcome, SkillOutcome, set_text};
 use crate::api::{ApiError, call, fetch};
+use crate::components::confirm::{ConfirmDialog, ConfirmTone};
 use crate::components::icons::IconName;
 use crate::components::input::{TextArea, TextInput};
 use crate::components::menu::{Menu, MenuItem};
@@ -324,41 +327,20 @@ impl Render for SkillDialog {
         }
 
         let discard = self.discard.then(|| {
-            Modal::new(
+            let cancel = run_cb(cx, |this: &mut Self, _, cx| {
+                this.discard = false;
+                cx.notify();
+            });
+            ConfirmDialog::new(
                 "Discard changes?",
-                run_cb(cx, |this, _, cx| {
-                    this.discard = false;
-                    cx.notify();
-                }),
+                cancel,
+                Rc::new(|_, cx| Overlay::close(cx)),
             )
-            .size(DialogSize::Sm)
-            .footer(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(btn_text(
-                        "keep",
-                        "Keep editing",
-                        BtnKind::Plain,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.discard = false;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(btn_text(
-                        "discard",
-                        "Discard",
-                        BtnKind::Danger,
-                        false,
-                        true,
-                        &t,
-                        |_, _, cx| Overlay::close(cx),
-                    )),
-            )
-            .child("Your unsaved changes to this skill will be lost.")
+            .message("Your unsaved edits to this skill will be lost.")
+            .cancel_label("Keep editing")
+            .confirm_label("Discard")
+            .tone(ConfirmTone::Danger)
+            .nested(true)
         });
         let delete = self.deleting.then(|| {
             let agents = match &self.detail {
@@ -376,50 +358,27 @@ impl Render for SkillDialog {
                     agents.join(", ")
                 )
             };
-            Modal::new(
+            let cancel = run_cb(cx, |this: &mut Self, _, cx| {
+                this.deleting = false;
+                cx.notify();
+            });
+            ConfirmDialog::new(
                 "Delete skill?",
-                run_cb(cx, |this, _, cx| {
-                    this.deleting = false;
-                    cx.notify();
-                }),
+                cancel,
+                run_cb(cx, |this: &mut Self, _, cx| this.delete(cx)),
             )
-.size(DialogSize::Sm)
-            .footer(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(btn_text(
-                        "cancel-del",
-                        "Cancel",
-                        BtnKind::Plain,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.deleting = false;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(btn_text(
-                        "do-del",
-                        if self.delete_busy {
-                            "Deleting…"
-                        } else {
-                            "Delete skill"
-                        },
-                        BtnKind::Danger,
-                        false,
-                        !self.delete_busy,
-                        &t,
-                        cx.listener(|this, _, _, cx| this.delete(cx)),
-                    )),
-            )
-            .child(text)
-            .children(
-                self.delete_error
-                    .clone()
-                    .map(|e| note(&t, NoteTone::Bad, e)),
-            )
+            .message(text)
+            .confirm_label(if self.delete_busy {
+                "Deleting…"
+            } else {
+                "Delete skill"
+            })
+            .confirm_enabled(!self.delete_busy)
+            .tone(ConfirmTone::Danger)
+            .nested(true)
+            .when_some(self.delete_error.clone(), |d, e| {
+                d.body(note(&t, NoteTone::Bad, e))
+            })
         });
         div()
             .size_full()

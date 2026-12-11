@@ -1,6 +1,7 @@
 //! Small builders and the confirm dialog shared by the chat views.
+use crate::components::confirm::{ConfirmDialog, ConfirmTone};
 use crate::components::icons::{IconName, icon};
-use crate::components::modal::{DialogSize, Modal, Overlay};
+use crate::components::modal::{OnClose, Overlay};
 use crate::components::ui::{BtnKind, BtnPalette, NoteTone, btn_palette, hint, note_palette};
 use crate::theme::{Theme, with_alpha};
 use gpui::prelude::*;
@@ -239,37 +240,42 @@ impl ConfirmView {
 impl Render for ConfirmView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx).clone();
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(div().flex_1())
-            .child(
-                btn("dialog-cancel", &t, BtnKind::Ghost, false, false)
-                    .child("Cancel")
-                    .on_click(|_, _, cx| Overlay::close(cx)),
-            );
-        for (i, b) in self.buttons.iter().enumerate() {
-            let run = b.run.clone();
-            footer = footer.child(
+        let close = |run: Option<DialogRun>| -> OnClose {
+            Rc::new(move |window, cx| {
+                Overlay::close(cx);
+                if let Some(run) = &run {
+                    run(window, cx);
+                }
+            })
+        };
+        // The last button is the confirm button; the others sit between Cancel and it.
+        let (last, rest) = match self.buttons.split_last() {
+            Some((last, rest)) => (Some(last), rest),
+            None => (None, &[][..]),
+        };
+        let (label, tone) = match last {
+            Some(b) if b.kind == BtnKind::Danger => (b.label.clone(), ConfirmTone::Danger),
+            Some(b) => (b.label.clone(), ConfirmTone::Safe),
+            None => ("OK".into(), ConfirmTone::Safe),
+        };
+        let mut dialog = ConfirmDialog::new(
+            self.title.clone(),
+            close(None),
+            close(last.map(|b| b.run.clone())),
+        )
+        .confirm_label(label)
+        .tone(tone);
+        for (i, b) in rest.iter().enumerate() {
+            let run = close(Some(b.run.clone()));
+            dialog = dialog.extra_button(
                 btn(("dialog-btn", i), &t, b.kind, false, false)
                     .child(b.label.clone())
-                    .on_click(move |_, window, cx| {
-                        Overlay::close(cx);
-                        run(window, cx);
-                    }),
+                    .on_click(move |_, window, cx| run(window, cx)),
             );
         }
-        let mut modal = Modal::new("", Rc::new(|_, cx| Overlay::close(cx)))
-            .size(DialogSize::Sm)
-            .footer(footer);
-        modal.title = self.title.clone();
         for l in &self.lines {
-            modal = modal.child(match l {
-                DialogLine::Text(s) => div()
-                    .text_size(t.font_size + px(0.5))
-                    .text_color(t.text)
-                    .child(s.clone()),
+            dialog = dialog.body(match l {
+                DialogLine::Text(s) => div().text_color(t.text).child(s.clone()),
                 DialogLine::Pre(s) => div()
                     .p(px(12.0))
                     .bg(t.sunken2)
@@ -283,7 +289,7 @@ impl Render for ConfirmView {
                 DialogLine::Hint(s) => hint(&t, s.clone()),
             });
         }
-        modal
+        dialog
     }
 }
 

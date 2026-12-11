@@ -7,8 +7,9 @@ use gpui::{App, Context, Entity, IntoElement, Render, Window, div, px};
 use serde_json::{Value, json};
 
 use crate::api::{ApiError, call};
+use crate::components::confirm::{ConfirmDialog, ConfirmTone};
 use crate::components::input::TextInput;
-use crate::components::modal::{DialogSize, Modal, Overlay};
+use crate::components::modal::{Modal, Overlay};
 use crate::components::ui::{BtnKind, NoteTone};
 use crate::theme::Theme;
 use crate::types::LibraryGroup;
@@ -224,52 +225,37 @@ impl Render for DeleteGroupDialog {
         };
         let id = self.group.id.clone();
         let busy = self.busy;
-        Modal::new("Delete group?", run_cb(cx, |_, _, cx| Overlay::close(cx)))
-            .size(DialogSize::Sm)
-            .footer(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(btn_text(
-                        "cancel",
-                        "Cancel",
-                        BtnKind::Plain,
-                        false,
-                        true,
-                        &t,
-                        |_, _, cx| Overlay::close(cx),
-                    ))
-                    .child(btn_text(
-                        "delete",
-                        if busy { "Deleting…" } else { "Delete group" },
-                        BtnKind::Danger,
-                        false,
-                        !busy,
-                        &t,
-                        cx.listener(move |this, _, _, cx| {
-                            this.busy = true;
-                            call::<Value, _, _>(
-                                cx,
-                                "DELETE",
-                                format!("/library/groups/{id}"),
-                                None,
-                                |this, res, cx| match res {
-                                    Ok(_) => {
-                                        Overlay::close(cx);
-                                        (this.on_done)(cx);
-                                    }
-                                    Err(e) => {
-                                        this.error = Some(e.message);
-                                        this.busy = false;
-                                        cx.notify();
-                                    }
-                                },
-                            );
+        ConfirmDialog::new(
+            "Delete group?",
+            run_cb(cx, |_, _, cx| Overlay::close(cx)),
+            run_cb(cx, move |this: &mut Self, _, cx| {
+                this.busy = true;
+                call::<Value, _, _>(
+                    cx,
+                    "DELETE",
+                    format!("/library/groups/{id}"),
+                    None,
+                    |this, res, cx| match res {
+                        Ok(_) => {
+                            Overlay::close(cx);
+                            (this.on_done)(cx);
+                        }
+                        Err(e) => {
+                            this.error = Some(e.message);
+                            this.busy = false;
                             cx.notify();
-                        }),
-                    )),
-            )
-            .child(text)
-            .children(self.error.clone().map(|e| note(&t, NoteTone::Bad, e)))
+                        }
+                    },
+                );
+                cx.notify();
+            }),
+        )
+        .message(text)
+        .confirm_label(if busy { "Deleting…" } else { "Delete group" })
+        .confirm_enabled(!busy)
+        .tone(ConfirmTone::Danger)
+        .when_some(self.error.clone(), |d, e| {
+            d.body(note(&t, NoteTone::Bad, e))
+        })
     }
 }

@@ -2,6 +2,7 @@
 
 pub mod badge;
 pub mod composer;
+pub mod confirm;
 pub mod context_menu;
 pub mod drydock;
 pub mod icons;
