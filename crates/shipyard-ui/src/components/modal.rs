@@ -56,6 +56,12 @@ pub struct Modal {
     pub children: Vec<AnyElement>,
     /// Called on Esc, the scrim and the close button.
     pub on_close: OnClose,
+    /// Quiet label after the title (header of a flush dialog).
+    pub tag: Option<SharedString>,
+    /// Header buttons; they replace the stock close button, so include one.
+    pub actions: Option<AnyElement>,
+    /// Ruled header and footer and a body without padding or scrolling: the caller lays out the body.
+    pub flush: bool,
 }
 
 impl Modal {
@@ -68,7 +74,28 @@ impl Modal {
             footer: None,
             children: Vec::new(),
             on_close,
+            tag: None,
+            actions: None,
+            flush: false,
         }
+    }
+
+    /// A quiet label after the title.
+    pub fn tag(mut self, tag: impl Into<SharedString>) -> Self {
+        self.tag = Some(tag.into());
+        self
+    }
+
+    /// Header buttons, shown instead of the stock close button.
+    pub fn actions(mut self, actions: impl IntoElement) -> Self {
+        self.actions = Some(actions.into_any_element());
+        self
+    }
+
+    /// Ruled header and footer and a body that lays itself out (no padding, no scroll).
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
+        self
     }
 
     /// The one builder for edit dialogs (agent, skill, prompt editors): large and tall, so they
@@ -178,6 +205,13 @@ pub fn dialog_max_height(window: &Window) -> Pixels {
     (window.viewport_size().height * 0.86).min(px(860.0))
 }
 
+/// Width of a dialog's card at the current window size: its class width, capped by the window less the
+/// scrim padding (the card has `max_w_full`).
+pub fn dialog_body_width(window: &Window, size: DialogSize) -> Pixels {
+    size.width()
+        .min(window.viewport_size().width - px(2.0 * SCRIM_PAD_X))
+}
+
 impl RenderOnce for Modal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = Theme::get(cx).clone();
@@ -197,6 +231,7 @@ impl RenderOnce for Modal {
         let on_x = self.on_close.clone();
         let max_h = dialog_max_height(window);
         let tall = self.tall;
+        let flush = self.flush;
         div()
             .id("overlay")
             .size_full()
@@ -221,29 +256,51 @@ impl RenderOnce for Modal {
                             .items_center()
                             .gap(px(10.0))
                             .px(px(DIALOG_PAD_X))
-                            .pt(px(18.0))
-                            .pb(px(6.0))
+                            .when(!flush, |d| d.pt(px(18.0)).pb(px(6.0)))
+                            .when(flush, |d| {
+                                d.py(px(14.0)).border_b_1().border_color(t.border)
+                            })
                             .text_size(px(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(div().flex_1().child(self.title))
                             .child(
-                                IconButton::new("modal-close", IconName::X, "Close")
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(flush, |d| d.text_color(t.text))
+                                    .child(self.title),
+                            )
+                            .children(self.tag.map(|tag| {
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(t.text_dim)
+                                    .child(tag)
+                            }))
+                            .child(match self.actions {
+                                Some(a) => a,
+                                None => IconButton::new("modal-close", IconName::X, "Close")
                                     .size(16.0)
-                                    .on_click(move |window, cx| on_x(window, cx)),
-                            ),
+                                    .on_click(move |window, cx| on_x(window, cx))
+                                    .into_any_element(),
+                            }),
                     )
                     .child(
                         div()
                             .id("dialog-body")
                             .flex()
-                            .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .gap(px(DIALOG_PAD_X))
-                            .px(px(DIALOG_PAD_X))
-                            .pt(px(12.0))
-                            .pb(px(20.0))
-                            .overflow_y_scroll()
+                            .when(!flush, |d| {
+                                d.flex_col()
+                                    .gap(px(DIALOG_PAD_X))
+                                    .px(px(DIALOG_PAD_X))
+                                    .pt(px(12.0))
+                                    .pb(px(20.0))
+                                    .overflow_y_scroll()
+                            })
+                            .when(flush, |d| d.flex_col().overflow_hidden())
                             .children(self.children),
                     )
                     .children(self.footer.map(|f| {
@@ -253,8 +310,10 @@ impl RenderOnce for Modal {
                             .items_center()
                             .gap(px(10.0))
                             .px(px(DIALOG_PAD_X))
-                            .pt(px(14.0))
-                            .pb(px(18.0))
+                            .when(!flush, |d| d.pt(px(14.0)).pb(px(18.0)))
+                            .when(flush, |d| {
+                                d.py(px(12.0)).border_t_1().border_color(t.border)
+                            })
                             .bg(t.surface)
                             .child(div().flex_1().min_w_0().child(f))
                     })),

@@ -4,14 +4,13 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{
-    App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, px,
-};
+use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px};
 
 use crate::api::{ApiError, Client};
+use crate::components::badge::IconButton;
 use crate::components::icons::{IconName, icon};
-use crate::components::modal::{DialogSize, Modal, Overlay, layer};
-use crate::components::tabs::RadioSeg;
+use crate::components::menu::{Menu, MenuItem};
+use crate::components::modal::{DialogSize, Modal, Overlay, dialog_body_width, layer};
 use crate::components::ui::{BtnKind, hint};
 use crate::state::AppState;
 use crate::theme::Theme;
@@ -19,7 +18,7 @@ use crate::types::AgentDef;
 use crate::types::{Layer, Library};
 use gpui::AppContext;
 
-use super::dialogs::{AppCb, NameCb, btn_text, call_app, run_cb, say, say_err};
+use super::dialogs::{AppCb, NameCb, btn, btn_text, call_app, run_cb, say, say_err};
 use super::edit_with_ai::{EditWithAiEvent, EditWithAiView};
 use super::library::{AgentForm, AgentFormEvent, AgentFormProps};
 
@@ -32,25 +31,43 @@ pub enum How {
     Ai,
 }
 
-/// Title of the dialog.
-pub(crate) fn dialog_title(current: Option<&AgentDef>, customize: bool) -> String {
+/// Title of the dialog: the agent's name; a new agent shows the name as typed.
+pub(crate) fn dialog_title(current: Option<&AgentDef>, typed: &str) -> String {
     match current {
-        Some(a) => format!(
-            "{} {}",
-            if customize { "Customize" } else { "Edit" },
-            a.name
-        ),
-        None => "New agent".to_string(),
+        Some(a) => a.name.clone(),
+        None if typed.trim().is_empty() => "New agent".to_string(),
+        None => typed.trim().to_string(),
     }
 }
 
-/// Hint under the Manual / With AI switch.
-pub(crate) fn how_hint(how: How) -> &'static str {
-    match how {
-        How::Manual => "Change the fields yourself.",
-        How::Ai => "Describe the change. You review it before anything is saved.",
+/// Quiet label after the title.
+pub(crate) fn dialog_tag(current: Option<&AgentDef>, customize: bool) -> &'static str {
+    match current {
+        Some(_) if customize => "Built-in agent",
+        Some(a) if a.source == Layer::Project => "Project agent",
+        _ => "Agent",
     }
 }
+
+/// Label of the header button that switches between the form and the AI.
+pub(crate) fn how_toggle_label(how: How) -> &'static str {
+    match how {
+        How::Manual => "Edit with AI",
+        How::Ai => "Edit manually",
+    }
+}
+
+/// Label of the "..." menu entry that removes the agent.
+pub(crate) fn remove_label(hide: bool) -> &'static str {
+    if hide {
+        "Hide agent…"
+    } else {
+        "Delete agent…"
+    }
+}
+
+/// Below this dialog width the "Edit with AI" button shows only its icon.
+const ICON_ONLY_BELOW: f32 = 520.0;
 
 /// What the dialog edits and how it reports back.
 pub struct EditDialogProps {
@@ -68,12 +85,14 @@ pub struct EditDialogProps {
     pub on_ai_applied: NameCb,
     /// Deletes the agent (your own version in the Library). The caller closes the overlay.
     pub on_delete: Option<AppCb>,
+    /// `on_delete` hides the agent instead of deleting it (menu says "Hide agent…").
+    pub hide: bool,
 }
 
 /// The one way to edit (or customise) an agent.
 pub struct EditDialogBody {
     how: How,
-    title: String,
+    tag: &'static str,
     current: Option<AgentDef>,
     project_id: Option<String>,
     form: Entity<AgentForm>,
@@ -81,6 +100,7 @@ pub struct EditDialogBody {
     switch_to: Option<How>,
     confirm_delete: bool,
     on_delete: Option<AppCb>,
+    hide: bool,
     on_saved: NameCb,
     on_ai_applied: NameCb,
     _subs: Vec<Subscription>,
@@ -97,8 +117,9 @@ impl EditDialogBody {
             on_saved,
             on_ai_applied,
             on_delete,
+            hide,
         } = props;
-        let title = dialog_title(current.as_ref(), customize);
+        let tag = dialog_tag(current.as_ref(), customize);
         let form_props = AgentFormProps {
             agent: current.clone().filter(|_| !customize),
             prefill: current.clone().filter(|_| customize),
@@ -107,9 +128,12 @@ impl EditDialogBody {
             existing_names,
             customize,
             bare: true,
-            with_delete: on_delete.is_some(),
+            with_delete: false,
         };
         let form = cx.new(|cx| AgentForm::new(form_props, window, cx));
+        if current.is_none() {
+            form.update(cx, |f, cx| f.focus_name(window, cx));
+        }
         let sub = cx.subscribe(&form, |this, _, ev: &AgentFormEvent, cx| match ev {
             AgentFormEvent::Saved(n) => (this.on_saved)(n.clone(), cx),
             AgentFormEvent::Cancel | AgentFormEvent::Deleted => Overlay::close(cx),
@@ -120,7 +144,7 @@ impl EditDialogBody {
         });
         EditDialogBody {
             how: How::Manual,
-            title,
+            tag,
             current,
             project_id,
             form,
@@ -128,6 +152,7 @@ impl EditDialogBody {
             switch_to: None,
             confirm_delete: false,
             on_delete,
+            hide,
             on_saved,
             on_ai_applied,
             _subs: vec![sub],
@@ -182,6 +207,9 @@ impl Render for EditDialogBody {
         let t = Theme::get(cx).clone();
         let form = self.form.clone();
         let close = run_cb(cx, |this: &mut Self, _, cx| {
+            if this.form.read(cx).is_busy() {
+                return;
+            }
             if this.dirty(cx) {
                 this.switch_to = None;
                 this.confirm_delete = false;
@@ -190,34 +218,65 @@ impl Render for EditDialogBody {
                 Overlay::close(cx);
             }
         });
-        let mut modal = Modal::editor(self.title.clone(), close);
+        let title = dialog_title(self.current.as_ref(), &self.form.read(cx).name(cx));
+        let busy = self.form.read(cx).is_busy();
+        let icon_only = dialog_body_width(window, DialogSize::Lg) < px(ICON_ONLY_BELOW);
+        let mut actions = div().flex().flex_none().items_center().gap(px(6.0));
         if self.current.is_some() {
-            let how = self.how;
-            modal = modal.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(RadioSeg::new(
-                        vec![
-                            (How::Manual, SharedString::from("Manual")),
-                            (How::Ai, SharedString::from("With AI")),
-                        ],
-                        how,
-                        {
-                            let this = cx.weak_entity();
-                            Rc::new(move |v: &How, w: &mut Window, app: &mut App| {
-                                let v = *v;
-                                this.update(app, |d, cx| d.request(v, w, cx)).ok();
-                            })
-                        },
-                    ))
-                    .child(icon(IconName::Sparkles, 13.0).text_color(t.text_faint))
-                    .child(hint(&t, how_hint(how))),
+            let to = match self.how {
+                How::Manual => How::Ai,
+                How::Ai => How::Manual,
+            };
+            let label = how_toggle_label(self.how);
+            actions = actions.child(
+                btn("how-toggle", BtnKind::Plain, true, true, &t)
+                    .h(px(28.0))
+                    .on_click(cx.listener(move |this, _, w, cx| this.request(to, w, cx)))
+                    .when(self.how == How::Manual, |b| {
+                        b.child(icon(IconName::Sparkles, 13.0))
+                    })
+                    .when(!(icon_only && self.how == How::Manual), |b| b.child(label)),
             );
         }
+        if self.on_delete.is_some() {
+            actions = actions.child(
+                Menu::new(vec![
+                    MenuItem::new(
+                        remove_label(self.hide),
+                        run_cb(cx, |this: &mut Self, _, cx| {
+                            this.confirm_delete = true;
+                            cx.notify();
+                        }),
+                    )
+                    .icon(IconName::Trash)
+                    .danger(true),
+                ])
+                .id("agent-more")
+                .label("More actions"),
+            );
+        }
+        actions = actions.child({
+            let on_x = close.clone();
+            let b = IconButton::new("modal-close", IconName::X, "Close").size(16.0);
+            if busy {
+                b
+            } else {
+                b.on_click(move |w, cx| on_x(w, cx))
+            }
+        });
+        let mut modal = Modal::editor(title, close)
+            .flush(true)
+            .tag(self.tag)
+            .actions(actions);
         modal = match (self.how, &self.ai) {
-            (How::Ai, Some(ai)) => modal.child(ai.clone()),
+            (How::Ai, Some(ai)) => modal.child(
+                div()
+                    .id("ai-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p(px(20.0))
+                    .child(ai.clone()),
+            ),
             _ => {
                 let foot = form.update(cx, |f, cx| f.foot(cx));
                 modal.child(form).footer(foot)
@@ -421,6 +480,7 @@ impl EditDialogView {
                 reload(cx);
                 say(cx, format!("Updated with AI: {n}"));
             }),
+            hide: current.as_ref().is_some_and(|a| a.source != Layer::Project),
             on_delete: current.clone().zip(project_id.clone()).map(|(a, pid)| {
                 let del: AppCb = Rc::new(move |cx: &mut App| {
                     let name = a.name.clone();
@@ -505,16 +565,24 @@ mod tests {
     }
 
     #[test]
-    fn titles() {
-        let a = agent("pm");
-        assert_eq!(dialog_title(Some(&a), false), "Edit pm");
-        assert_eq!(dialog_title(Some(&a), true), "Customize pm");
-        assert_eq!(dialog_title(None, false), "New agent");
+    fn titles_and_tags() {
+        let mut a = agent("pm");
+        assert_eq!(dialog_title(Some(&a), "ignored"), "pm");
+        assert_eq!(dialog_title(None, ""), "New agent");
+        assert_eq!(dialog_title(None, "  "), "New agent");
+        assert_eq!(dialog_title(None, " data-eng "), "data-eng");
+        assert_eq!(dialog_tag(Some(&a), true), "Built-in agent");
+        assert_eq!(dialog_tag(Some(&a), false), "Agent");
+        assert_eq!(dialog_tag(None, false), "Agent");
+        a.source = Layer::Project;
+        assert_eq!(dialog_tag(Some(&a), false), "Project agent");
     }
 
     #[test]
-    fn hints_differ_per_mode() {
-        assert_ne!(how_hint(How::Manual), how_hint(How::Ai));
-        assert!(how_hint(How::Ai).contains("review"));
+    fn header_labels() {
+        assert_eq!(how_toggle_label(How::Manual), "Edit with AI");
+        assert_eq!(how_toggle_label(How::Ai), "Edit manually");
+        assert_eq!(remove_label(false), "Delete agent…");
+        assert_eq!(remove_label(true), "Hide agent…");
     }
 }

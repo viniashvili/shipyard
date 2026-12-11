@@ -1,7 +1,9 @@
 //! Skill picker used by the agent form.
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, FontWeight, IntoElement, Render, Window, div, px};
+use gpui::{
+    Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, Render, Window, div, px,
+};
 
 use super::SkillList;
 use super::logic::{apply_picked, matches_query, picker_order, source_tag, toggle_in};
@@ -13,13 +15,16 @@ use crate::components::ui::{BtnKind, NoteTone, hint};
 use crate::route::navigate;
 use crate::theme::Theme;
 use crate::types::SkillSummary;
-use crate::views::dialogs::{btn, btn_text, checkbox, note, run_cb, soft_group};
+use crate::views::dialogs::{btn, btn_text, checkbox, note, run_cb, settings_row, soft_group};
+use crate::views::library::skills_value;
 
 /// Events of the [`SkillPicker`].
 #[derive(Clone, Debug)]
 pub(crate) enum SkillPickerEvent {
     /// The attached list changed.
     Changed,
+    /// The compact row's "Create a skill" was pressed: the host decides whether it may leave.
+    CreateRequested,
 }
 
 /// The agent form's Skills group: attached rows plus an "Add skills" picker.
@@ -27,6 +32,8 @@ pub struct SkillPicker {
     value: Vec<String>,
     skills: Option<Result<Vec<SkillSummary>, ApiError>>,
     open: Option<SkillPickerModal>,
+    compact: bool,
+    focus: FocusHandle,
 }
 
 struct SkillPickerModal {
@@ -44,9 +51,17 @@ impl SkillPicker {
             value,
             skills: None,
             open: None,
+            compact: false,
+            focus: cx.focus_handle().tab_stop(true),
         };
         p.reload(cx);
         p
+    }
+
+    /// Render as one settings row ("Skills  review, tdd +2") instead of the full group.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     /// Attached skill names.
@@ -68,7 +83,8 @@ impl SkillPicker {
         cx.notify();
     }
 
-    fn open_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the picker dialog (when the library has loaded).
+    pub fn open_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Ok(skills)) = &self.skills else {
             return;
         };
@@ -83,8 +99,70 @@ impl SkillPicker {
     }
 }
 
+impl SkillPicker {
+    /// The compact settings row and, when open, the picker dialog.
+    fn render_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let t = Theme::get(cx).clone();
+        let list: &[SkillSummary] = match &self.skills {
+            Some(Ok(l)) => l,
+            _ => &[],
+        };
+        let loaded = matches!(self.skills, Some(Ok(_)));
+        let missing = loaded
+            && self
+                .value
+                .iter()
+                .any(|n| !list.iter().any(|s| &s.name == n));
+        let (value, color) = match &self.skills {
+            None => ("Loading…".to_string(), t.text_faint),
+            Some(Err(_)) => ("Couldn't load · Retry".to_string(), t.warn_fg),
+            Some(Ok(l)) if l.is_empty() && self.value.is_empty() => {
+                ("Create a skill".to_string(), t.text_dim)
+            }
+            Some(Ok(_)) if self.value.is_empty() => ("Add".to_string(), t.text_dim),
+            Some(Ok(_)) => (skills_value(&self.value), t.text),
+        };
+        let state = (
+            self.skills.is_none(),
+            matches!(self.skills, Some(Err(_))),
+            loaded && list.is_empty() && self.value.is_empty(),
+        );
+        let activate = run_cb(cx, move |this: &mut Self, w, cx| match state {
+            (true, _, _) => {}
+            (_, true, _) => this.reload(cx),
+            (_, _, true) => cx.emit(SkillPickerEvent::CreateRequested),
+            _ => this.open_modal(w, cx),
+        });
+        let row = settings_row(
+            "skills-row",
+            &self.focus,
+            "Skills",
+            value,
+            color,
+            missing.then(|| {
+                icon(IconName::AlertTriangle, 13.0)
+                    .text_color(t.warn_fg)
+                    .into_any_element()
+            }),
+            IconName::ChevronRight,
+            activate,
+            &t,
+        );
+        let modal = self
+            .open
+            .as_ref()
+            .map(|m| self.picker_modal(m, &t, window, cx));
+        div()
+            .child(row)
+            .children(modal.map(|m| layer(window, 130, m)))
+    }
+}
+
 impl Render for SkillPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.compact {
+            return self.render_row(window, cx);
+        }
         let t = Theme::get(cx).clone();
         let loaded = matches!(self.skills, Some(Ok(_)));
         let list: &[SkillSummary] = match &self.skills {

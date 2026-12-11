@@ -1,8 +1,12 @@
 //! Dropdown select.
 
 use gpui::prelude::*;
-use gpui::{Context, EventEmitter, IntoElement, Render, SharedString, Window, deferred, div, px};
+use gpui::{
+    Context, EventEmitter, FocusHandle, IntoElement, Render, SharedString, Window, deferred, div,
+    px,
+};
 
+use super::form::settings_row;
 use crate::components::icons::{IconName, icon};
 use crate::components::modal::POPUP_LAYER;
 use crate::theme::Theme;
@@ -16,6 +20,8 @@ pub(crate) struct SelectOption {
     pub label: String,
     /// Not pickable.
     pub disabled: bool,
+    /// Shorter text for the closed select (the list keeps `label`).
+    pub short: Option<String>,
 }
 
 impl SelectOption {
@@ -25,7 +31,14 @@ impl SelectOption {
             value: value.into(),
             label: label.into(),
             disabled: false,
+            short: None,
         }
+    }
+
+    /// Text to show when the select is closed.
+    pub fn short(mut self, short: impl Into<String>) -> Self {
+        self.short = Some(short.into());
+        self
     }
 }
 
@@ -44,6 +57,8 @@ pub(crate) struct Select {
     open: bool,
     enabled: bool,
     width: Option<f32>,
+    /// Row mode: a settings row with this label instead of a field box.
+    row: Option<(SharedString, FocusHandle)>,
 }
 
 impl EventEmitter<SelectEvent> for Select {}
@@ -58,7 +73,14 @@ impl Select {
             open: false,
             enabled: true,
             width: None,
+            row: None,
         }
+    }
+
+    /// Show as a settings row (label left, value and chevron right) that opens the list under it.
+    pub fn row(mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        self.row = Some((label.into(), cx.focus_handle().tab_stop(true)));
+        self
     }
 
     /// Fixed width in px (default: fill the row).
@@ -94,11 +116,12 @@ impl Select {
     }
 
     fn label(&self) -> String {
-        label_for(&self.options, &self.value)
+        short_label_for(&self.options, &self.value)
     }
 }
 
-/// Text shown for `value`: its option label, else the raw value.
+/// Text shown for `value` in the list: its option label, else the raw value.
+#[cfg(test)]
 pub(crate) fn label_for(options: &[SelectOption], value: &str) -> String {
     options
         .iter()
@@ -106,8 +129,17 @@ pub(crate) fn label_for(options: &[SelectOption], value: &str) -> String {
         .map_or_else(|| value.to_string(), |o| o.label.clone())
 }
 
+/// Text shown in the closed select: the option's short text, else its label, else the raw value.
+pub(crate) fn short_label_for(options: &[SelectOption], value: &str) -> String {
+    options.iter().find(|o| o.value == value).map_or_else(
+        || value.to_string(),
+        |o| o.short.clone().unwrap_or_else(|| o.label.clone()),
+    )
+}
+
+#[allow(refining_impl_trait)]
 impl Render for Select {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = Theme::get(cx).clone();
         let open = self.open;
         let enabled = self.enabled;
@@ -161,6 +193,32 @@ impl Render for Select {
             )
             .with_priority(POPUP_LAYER)
         });
+        if let Some((label, focus)) = self.row.clone() {
+            let toggle = |this: &mut Select, cx: &mut Context<Select>| {
+                this.open = !this.open;
+                cx.notify();
+            };
+            return div()
+                .relative()
+                .w_full()
+                .child(settings_row(
+                    id,
+                    &focus,
+                    label,
+                    self.label(),
+                    t.text,
+                    None,
+                    if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    super::form::run_cb(cx, move |this: &mut Select, _, cx| toggle(this, cx)),
+                    &t,
+                ))
+                .children(list)
+                .into_any_element();
+        }
         div()
             .relative()
             .when_some(self.width, |d, w| d.w(px(w)))
@@ -192,6 +250,7 @@ impl Render for Select {
                     .child(icon(IconName::ChevronDown, 12.0).text_color(t.text_dim)),
             )
             .children(list)
+            .into_any_element()
     }
 }
 
@@ -204,5 +263,8 @@ mod tests {
         let opts = vec![SelectOption::new("a", "Alpha")];
         assert_eq!(label_for(&opts, "a"), "Alpha");
         assert_eq!(label_for(&opts, "zzz"), "zzz");
+        let opts = vec![SelectOption::new("a", "Alpha: long hint").short("Alpha")];
+        assert_eq!(short_label_for(&opts, "a"), "Alpha");
+        assert_eq!(label_for(&opts, "a"), "Alpha: long hint");
     }
 }

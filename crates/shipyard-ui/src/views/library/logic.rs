@@ -100,6 +100,103 @@ pub(crate) fn effort_after_model(model: &str, custom: bool, effort: &str) -> (St
     }
 }
 
+/// Words in `text`, split on whitespace.
+pub(crate) fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// `1284` as `1,284`.
+pub(crate) fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// "0 words", "1 word", "1,284 words".
+pub(crate) fn words_label(n: usize) -> String {
+    format!("{} {}", thousands(n), if n == 1 { "word" } else { "words" })
+}
+
+/// Value of the Tools settings row: "All", "5 of 9" or "None".
+pub(crate) fn tools_value(tools: &[String]) -> String {
+    if tools.is_empty() {
+        "None".into()
+    } else if TOOLS.iter().all(|x| tools.iter().any(|y| y == x)) {
+        "All".into()
+    } else {
+        format!("{} of {}", tools.len(), TOOLS.len())
+    }
+}
+
+/// Value of the Skills settings row: "review, tdd +2", or "Add" when none are attached.
+pub(crate) fn skills_value(names: &[String]) -> String {
+    const SHOWN: usize = 2;
+    if names.is_empty() {
+        return "Add".into();
+    }
+    let mut out = names
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > SHOWN {
+        out.push_str(&format!(" +{}", names.len() - SHOWN));
+    }
+    out
+}
+
+/// "Fix 2 fields to save" / "Fix 1 field to save".
+pub(crate) fn fix_text(count: usize) -> String {
+    format!(
+        "Fix {count} {} to save",
+        if count == 1 { "field" } else { "fields" }
+    )
+}
+
+/// What the footer's left slot says. The first match wins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FootHint {
+    /// The server refused the save.
+    ServerError(String),
+    /// Fields fail validation after a save attempt.
+    Fix(usize),
+    /// Edits not saved yet.
+    Unsaved,
+    /// Customising a built-in agent.
+    Customize,
+    /// Nothing to say.
+    Empty,
+}
+
+/// Pick the footer's left slot: server error, then field errors, then unsaved changes, then the
+/// customize hint.
+pub(crate) fn footer_hint(
+    server_error: Option<&str>,
+    submitted: bool,
+    error_count: usize,
+    dirty: bool,
+    customize: bool,
+) -> FootHint {
+    if let Some(e) = server_error {
+        FootHint::ServerError(e.to_string())
+    } else if submitted && error_count > 0 {
+        FootHint::Fix(error_count)
+    } else if dirty {
+        FootHint::Unsaved
+    } else if customize {
+        FootHint::Customize
+    } else {
+        FootHint::Empty
+    }
+}
+
 /// Why a group name can't be used, if it can't.
 pub(crate) fn group_name_clash(name: &str, taken: &[String]) -> Option<String> {
     let t = name.trim();
@@ -146,6 +243,53 @@ mod tests {
             name: name.into(),
             agents: vec![],
         }
+    }
+
+    #[test]
+    fn word_counts_and_labels() {
+        assert_eq!(word_count("  a  b\nc\t"), 3);
+        assert_eq!(words_label(0), "0 words");
+        assert_eq!(words_label(1), "1 word");
+        assert_eq!(words_label(2), "2 words");
+        assert_eq!(words_label(999), "999 words");
+        assert_eq!(words_label(1284), "1,284 words");
+        assert_eq!(words_label(1_000_000), "1,000,000 words");
+    }
+
+    #[test]
+    fn row_values() {
+        let all: Vec<String> = TOOLS.iter().map(|s| s.to_string()).collect();
+        assert_eq!(tools_value(&all), "All");
+        assert_eq!(tools_value(&[]), "None");
+        assert_eq!(tools_value(&all[..5]), format!("5 of {}", TOOLS.len()));
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(skills_value(&[]), "Add");
+        assert_eq!(skills_value(&n(&["review"])), "review");
+        assert_eq!(skills_value(&n(&["review", "tdd"])), "review, tdd");
+        assert_eq!(
+            skills_value(&n(&["review", "tdd", "a", "b"])),
+            "review, tdd +2"
+        );
+    }
+
+    #[test]
+    fn footer_hint_priority() {
+        use FootHint::*;
+        assert_eq!(
+            footer_hint(Some("boom"), true, 2, true, true),
+            ServerError("boom".into())
+        );
+        assert_eq!(footer_hint(None, true, 2, true, true), Fix(2));
+        assert_eq!(
+            footer_hint(None, false, 2, true, true),
+            Unsaved,
+            "errors show only after a save attempt"
+        );
+        assert_eq!(footer_hint(None, true, 0, true, true), Unsaved);
+        assert_eq!(footer_hint(None, false, 0, false, true), Customize);
+        assert_eq!(footer_hint(None, false, 0, false, false), Empty);
+        assert_eq!(fix_text(1), "Fix 1 field to save");
+        assert_eq!(fix_text(2), "Fix 2 fields to save");
     }
 
     #[test]

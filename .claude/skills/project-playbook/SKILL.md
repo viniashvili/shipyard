@@ -6,7 +6,6 @@ description: Lessons learned in this project from earlier work: commands, conven
 
 Kept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.
 
-- Check the throwaway-server port is free before `serve` (`lsof -i :4399`); if it's taken, use another port, or curl silently hits the other process's data
 - Never use window.prompt/confirm/alert in web/src: they silently do nothing in the Tauri webview; use Modal (create/rename/confirm flows)
 - Call the designer (spec first, short) before any new user-facing UI, then the frontend-engineer builds from it
 - The Library tab URL is `/library?tab=skills`; `/library/skills` is not a route (it falls back to Agents)
@@ -36,3 +35,4 @@ Kept by Shipyard's orchestrator from real runs: each rule came from something th
 - Refactor safety net: `scripts/visual-baseline.sh render <dir>` then `compare <baseline> <dir>` (needs Python with Pillow, ~2 min, 92 PNGs); must show 0 diffs for pure refactors
 - With several -p packages use `--features shipyard-ui/snapshot`, not `--features snapshot`
 - Parallel refactors of one crate break each other's cargo builds: give each engineer disjoint files and have them verify in a scratch copy or poll cargo check until the tree compiles
+- The agent edit dialog's header, mode toggle and delete live in views/edit_dialog.rs (EditDialogBody); library/agent_form.rs with bare:true is only its body

@@ -13,8 +13,8 @@ mod select;
 
 pub use add_project::AddProjectDialog;
 pub(crate) use form::{
-    AppCb, NameCb, btn, btn_text, checkbox, field, field_error, note, run_cb, soft_group, switch,
-    value_cb,
+    AppCb, NameCb, btn, btn_text, checkbox, field, field_error, note, run_cb, settings_row,
+    soft_group, switch, value_cb,
 };
 pub(crate) use select::{Select, SelectEvent, SelectOption};
 
