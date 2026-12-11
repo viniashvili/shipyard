@@ -143,7 +143,9 @@ pub fn bind_keys(cx: &mut App) {
 mod layout;
 mod text;
 
-use layout::{Layout, Row, index_for, point_for, shape};
+use layout::{
+    Layout, Metrics, Row, area_height, index_for, point_for, scroll_y, shape, wrap_width,
+};
 pub use text::*;
 
 // ---------------------------------------------------------------- the editor entity
@@ -631,8 +633,11 @@ struct Prepaint {
     line_height: Pixels,
 }
 
+/// The width layout last measured a multiline editor at (see [`wrap_width`]).
+type MeasuredWidth = Rc<std::cell::Cell<Option<Pixels>>>;
+
 impl gpui::Element for EditorElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = MeasuredWidth;
     type PrepaintState = Prepaint;
 
     fn id(&self) -> Option<ElementId> {
@@ -661,29 +666,39 @@ impl gpui::Element for EditorElement {
                 e.fill,
             )
         };
-        let lh = window.line_height();
+        let measured = MeasuredWidth::default();
+        let metrics = Metrics::current(window);
+        let lh = metrics.line_height;
         if multiline && fill {
             style.flex_grow = 1.0;
             style.min_size.height = px(0.0).into();
-            return (window.request_layout(style, [], cx), ());
+            return (window.request_layout(style, [], cx), measured);
         }
         if !multiline {
             style.size.height = lh.into();
-            return (window.request_layout(style, [], cx), ());
+            return (window.request_layout(style, [], cx), measured);
         }
         let editor = self.editor.clone();
+        let seen = measured.clone();
+        // Runs during layout, outside this element's text style: shape with the captured metrics.
         let id = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known.width.unwrap_or(match available.width {
                 gpui::AvailableSpace::Definite(w) => w,
                 _ => px(300.0),
             });
-            let e = editor.read(cx);
-            let (_, total) = shape(e.doc.text(), None, Some(width), window);
-            let lh = window.line_height();
-            let h = total.clamp(lh * rows as f32, lh * max_rows as f32);
-            size(width, h)
+            if known.width.is_some() {
+                seen.set(Some(width));
+            }
+            let (_, total) = shape(
+                editor.read(cx).doc.text(),
+                None,
+                Some(width),
+                &metrics,
+                window,
+            );
+            size(width, area_height(total, lh, rows, max_rows))
         });
-        (id, ())
+        (id, measured)
     }
 
     fn prepaint(
@@ -691,7 +706,7 @@ impl gpui::Element for EditorElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        measured: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -708,20 +723,13 @@ impl gpui::Element for EditorElement {
                 e.reveal,
             )
         };
-        let lh = window.line_height();
-        let wrap = multiline.then_some(bounds.size.width);
-        let (rows, total) = shape(&text, marked.as_ref(), wrap, window);
+        let metrics = Metrics::current(window);
+        let lh = metrics.line_height;
+        let wrap = multiline.then(|| wrap_width(measured.get(), bounds.size.width));
+        let (rows, total) = shape(&text, marked.as_ref(), wrap, &metrics, window);
         let cur = point_for(&rows, cursor_idx, lh);
         if multiline {
-            let max = (total - bounds.size.height).max(Pixels::ZERO);
-            if reveal {
-                if cur.y < scroll.y {
-                    scroll.y = cur.y;
-                } else if cur.y + lh > scroll.y + bounds.size.height {
-                    scroll.y = cur.y + lh - bounds.size.height;
-                }
-            }
-            scroll.y = scroll.y.clamp(Pixels::ZERO, max);
+            scroll.y = scroll_y(scroll.y, cur.y, lh, bounds.size.height, total, reveal);
             scroll.x = Pixels::ZERO;
         } else {
             let width = rows

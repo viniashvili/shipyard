@@ -70,6 +70,7 @@ impl Render for RunView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(self.render_timeline(&t, &run, &env, &this));
 
         // A failed action (merge conflict, …) sits under the header, outside the scroll, so it's seen

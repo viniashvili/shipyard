@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, anchored, deferred, div, point, px,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
 use super::badge::OnRun as OnClickFn;
@@ -218,9 +218,63 @@ pub fn popup(cx: &App) -> gpui::Div {
         }])
 }
 
+/// Open state of a popup opened from a trigger, so that clicking the trigger again closes it.
+///
+/// The popup closes itself on any mouse down outside it, which includes a press on the trigger; the
+/// trigger's click (on mouse up) would then reopen it. So the outside press is remembered and a trigger
+/// click that began at that same press keeps the popup closed. Wire it as: popup `on_mouse_down_out` →
+/// [`dismiss_outside`](Self::dismiss_outside), trigger left `on_mouse_down` → [`press`](Self::press),
+/// trigger `on_click` → [`click`](Self::click).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PopupToggle {
+    open: bool,
+    /// Where the press that last closed the popup from outside happened.
+    dismissed_at: Option<Point<Pixels>>,
+    /// Where the trigger was last pressed (cleared by the click that follows).
+    pressed_at: Option<Point<Pixels>>,
+}
+
+impl PopupToggle {
+    /// Whether the popup is shown.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Close it (an entry was picked, Esc, ...).
+    pub fn close(&mut self) {
+        self.open = false;
+        self.dismissed_at = None;
+    }
+
+    /// A mouse down outside the popup at `at`.
+    pub fn dismiss_outside(&mut self, at: Point<Pixels>) {
+        if self.open {
+            self.open = false;
+            self.dismissed_at = Some(at);
+        }
+    }
+
+    /// The trigger was pressed at `at`.
+    pub fn press(&mut self, at: Point<Pixels>) {
+        self.pressed_at = Some(at);
+    }
+
+    /// The trigger was clicked (or activated from the keyboard); returns whether the popup is now open.
+    pub fn click(&mut self) -> bool {
+        let pressed = self.pressed_at.take();
+        let dismissed = self.dismissed_at.take();
+        self.open = if pressed.is_some() && pressed == dismissed {
+            false
+        } else {
+            !self.open
+        };
+        self.open
+    }
+}
+
 /// Open state and keyboard selection of one [`Menu`].
 struct MenuState {
-    open: bool,
+    toggle: PopupToggle,
     selected: Option<usize>,
     focus: FocusHandle,
 }
@@ -269,17 +323,18 @@ impl Menu {
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| MenuState {
-            open: false,
+            toggle: PopupToggle::default(),
             selected: None,
             focus: cx.focus_handle(),
         });
         let (open, selected, focus) = {
             let s = state.read(cx);
-            (s.open, s.selected, s.focus.clone())
+            (s.toggle.is_open(), s.selected, s.focus.clone())
         };
         let t = Theme::get(cx);
         let (hover_bg, hover_fg) = (t.tint_hover, t.text);
         let toggle = state.clone();
+        let press = state.clone();
         let trigger = div()
             .id(ElementId::NamedChild(
                 std::sync::Arc::new(self.id.clone()),
@@ -295,12 +350,14 @@ impl RenderOnce for Menu {
             .when_open(open, hover_bg)
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+            .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                press.update(cx, |s, _| s.toggle.press(ev.position));
+            })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 toggle.update(cx, |s, cx| {
-                    s.open = !s.open;
                     s.selected = None;
-                    if s.open {
+                    if s.toggle.click() {
                         window.focus(&s.focus, cx);
                     }
                     cx.notify();
@@ -314,7 +371,7 @@ impl RenderOnce for Menu {
             let pick_state = state.clone();
             let pick: OnPick = Rc::new(move |f, window, cx| {
                 pick_state.update(cx, |s, cx| {
-                    s.open = false;
+                    s.toggle.close();
                     cx.notify();
                 });
                 f(window, cx);
@@ -342,14 +399,14 @@ impl RenderOnce for Menu {
                                         let state = state.clone();
                                         move |_: &crate::app::CloseMenu, _, cx| {
                                             state.update(cx, |s, cx| {
-                                                s.open = false;
+                                                s.toggle.close();
                                                 cx.notify();
                                             });
                                         }
                                     })
-                                    .on_mouse_down_out(move |_, _, cx| {
+                                    .on_mouse_down_out(move |ev, _, cx| {
                                         close_state.update(cx, |s, cx| {
-                                            s.open = false;
+                                            s.toggle.dismiss_outside(ev.position);
                                             cx.notify();
                                         });
                                     })
@@ -361,7 +418,7 @@ impl RenderOnce for Menu {
                                         let key = ev.keystroke.key.as_str();
                                         key_state.update(cx, |s, cx| {
                                             match key {
-                                                "escape" | "tab" => s.open = false,
+                                                "escape" | "tab" => s.toggle.close(),
                                                 "down" => {
                                                     s.selected = step(&key_items, s.selected, 1)
                                                 }
@@ -374,7 +431,7 @@ impl RenderOnce for Menu {
                                                     if let Some(it) =
                                                         s.selected.and_then(|i| key_items.get(i))
                                                     {
-                                                        s.open = false;
+                                                        s.toggle.close();
                                                         let f = it.on_click.clone();
                                                         window.defer(cx, move |window, cx| {
                                                             f(window, cx)
@@ -431,6 +488,48 @@ mod tests {
         assert_eq!(step(&it, Some(4), 1), Some(1));
         assert_eq!(step(&it, Some(1), -1), Some(4));
         assert_eq!(step(&it, None, -1), Some(4));
+    }
+
+    #[test]
+    fn clicking_the_trigger_again_closes_the_popup() {
+        let at = point(px(10.0), px(10.0));
+        let mut t = PopupToggle::default();
+        t.press(at);
+        assert!(t.click());
+        // second press on the trigger: the popup's outside handler closes it on mouse down ...
+        t.dismiss_outside(at);
+        t.press(at);
+        // ... and the trigger's click that follows must not reopen it
+        assert!(!t.click());
+        assert!(!t.is_open());
+        // a third click opens it again
+        t.press(at);
+        assert!(t.click());
+    }
+
+    #[test]
+    fn an_outside_press_elsewhere_does_not_swallow_the_next_trigger_click() {
+        let mut t = PopupToggle::default();
+        t.press(point(px(10.0), px(10.0)));
+        assert!(t.click());
+        t.dismiss_outside(point(px(300.0), px(200.0)));
+        assert!(!t.is_open());
+        t.press(point(px(10.0), px(10.0)));
+        assert!(t.click());
+    }
+
+    #[test]
+    fn keyboard_activation_toggles_and_close_resets() {
+        let mut t = PopupToggle::default();
+        assert!(t.click());
+        assert!(!t.click());
+        assert!(t.click());
+        t.close();
+        assert!(!t.is_open());
+        // dismissing a closed popup remembers nothing
+        t.dismiss_outside(point(px(1.0), px(1.0)));
+        t.press(point(px(1.0), px(1.0)));
+        assert!(t.click());
     }
 
     #[test]

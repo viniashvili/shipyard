@@ -2,6 +2,7 @@
 use crate::types::{Invocation, InvocationStatus, Run, RunStatus};
 use crate::util::duration_at;
 use chrono::{DateTime, Utc};
+use gpui::{Pixels, px};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -203,4 +204,10 @@ pub fn artifact_display(raw: &str) -> String {
         Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| raw.to_string()),
         Err(_) => raw.to_string(),
     }
+}
+
+/// Whether a scroll view is at (or within a few px of) its bottom. `offset_y` is GPUI's scroll offset
+/// (0 at the top, negative further down) and `max_y` the largest scroll distance.
+pub fn at_bottom(offset_y: Pixels, max_y: Pixels) -> bool {
+    -offset_y >= max_y - px(4.0)
 }

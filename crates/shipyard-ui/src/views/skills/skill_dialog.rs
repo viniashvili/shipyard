@@ -30,7 +30,7 @@ pub struct SkillDialog {
     mode: SkillMode,
     draft: bool,
     name_in: Entity<TextInput>,
-    desc_in: Entity<TextInput>,
+    desc_in: Entity<TextArea>,
     body_in: Entity<TextArea>,
     gen_in: Entity<TextArea>,
     initial: String,
@@ -62,13 +62,17 @@ impl SkillDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let name_in = cx.new(|cx| TextInput::new(window, cx).placeholder("release-checklist"));
+        // Same growing box as the agent form's Description.
         let desc_in = cx.new(|cx| {
-            TextInput::new(window, cx)
+            TextArea::new(window, cx)
+                .rows(3)
+                .max_rows(6)
                 .placeholder("How we release: version, changelog, tag. Use for any release.")
         });
+        // Fills the right column, like the agent form's Prompt.
         let body_in = cx.new(|cx| {
             TextArea::new(window, cx)
-                .rows(crate::theme::EDITOR_ROWS)
+                .fill()
                 .placeholder("Steps, conventions, how to check, common mistakes.")
         });
         let gen_in = cx.new(|cx| {
@@ -111,7 +115,8 @@ impl SkillDialog {
         fetch::<SkillDetail, _, _>(cx, format!("/library/skills/{name}"), |this, res, cx| {
             if let Ok(d) = &res {
                 set_text(&this.name_in, &d.summary.name, cx);
-                set_text(&this.desc_in, &d.summary.description, cx);
+                let desc = d.summary.description.clone();
+                this.desc_in.update(cx, |i, cx| i.set_value(desc, cx));
                 let body = skill_body(&d.skill_md);
                 this.body_in.update(cx, |b, cx| b.set_value(body, cx));
                 this.initial = this.snapshot(cx);
@@ -166,7 +171,14 @@ impl SkillDialog {
         }
         self.busy = true;
         let name = self.name_in.read(cx).value().trim().to_string();
-        let description = self.desc_in.read(cx).value().trim().to_string();
+        // The description is one frontmatter line: fold any typed line breaks into spaces.
+        let description = self
+            .desc_in
+            .read(cx)
+            .value()
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .to_string();
         let body = self.body_in.read(cx).value().to_string();
         let (method, route, payload) = match &self.name {
             Some(n) => (
@@ -214,7 +226,8 @@ impl SkillDialog {
                 match res {
                     Ok(d) => {
                         set_text(&this.name_in, &d.name, cx);
-                        set_text(&this.desc_in, &d.description, cx);
+                        let desc = d.description.clone();
+                        this.desc_in.update(cx, |i, cx| i.set_value(desc, cx));
                         this.body_in.update(cx, |b, cx| b.set_value(d.body, cx));
                         this.draft = true;
                         this.mode = SkillMode::Write;

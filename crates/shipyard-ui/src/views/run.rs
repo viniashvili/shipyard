@@ -8,8 +8,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, IntoElement, SharedString,
-    Transformation, WeakEntity, Window, div, percentage, px,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, IntoElement, ScrollHandle,
+    SharedString, Transformation, WeakEntity, Window, div, percentage, px,
 };
 use serde_json::{Value, json};
 
@@ -73,6 +73,8 @@ pub struct RunView {
     learned_open: bool,
     open_file: Option<OpenFile>,
     follow: Entity<TextArea>,
+    /// The timeline scroll; the follow-up box sits at its end.
+    scroll: ScrollHandle,
     busy: bool,
     stopping: bool,
     follow_err: Option<String>,
@@ -97,9 +99,18 @@ impl RunView {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
         let this = cx.entity().downgrade();
+        let scroll = ScrollHandle::new();
+        let pin = scroll.clone();
         let follow = cx.new(|cx| {
             composer_area(window, cx)
                 .placeholder("Ask for a change or something more…")
+                // The box is the last thing in the timeline: when it grows a line while the page sits at
+                // the bottom, follow it so the new line (and the caret) doesn't drop out of view.
+                .on_change(move |_, _, _| {
+                    if at_bottom(pin.offset().y, pin.max_offset().y) {
+                        pin.scroll_to_bottom();
+                    }
+                })
                 .on_submit({
                     let this = this.clone();
                     move |_, _, cx| {
@@ -123,6 +134,7 @@ impl RunView {
             learned_open: false,
             open_file: None,
             follow,
+            scroll,
             busy: false,
             stopping: false,
             follow_err: None,
@@ -1154,6 +1166,15 @@ impl RunView {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn at_bottom_allows_a_few_px_and_short_pages() {
+        assert!(at_bottom(px(0.0), px(0.0)));
+        assert!(at_bottom(px(-300.0), px(300.0)));
+        assert!(at_bottom(px(-297.0), px(300.0)));
+        assert!(!at_bottom(px(-200.0), px(300.0)));
+        assert!(!at_bottom(px(0.0), px(300.0)));
+    }
 
     fn inv(id: &str, agent: &str, label: &str, status: &str) -> Invocation {
         serde_json::from_value(json!({
