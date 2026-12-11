@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
@@ -201,6 +202,10 @@ pub struct Editor {
     pub mono: bool,
     /// Font size override.
     pub text_size: Option<Pixels>,
+    /// Fill the parent's height instead of sizing to the text (multiline).
+    pub fill: bool,
+    /// Draw the border in the error colour.
+    pub invalid: bool,
     layout: Option<Layout>,
     scroll: Point<Pixels>,
     reveal: bool,
@@ -229,6 +234,8 @@ impl Editor {
             bare: false,
             mono: false,
             text_size: None,
+            fill: false,
+            invalid: false,
             layout: None,
             scroll: Point::default(),
             reveal: false,
@@ -645,11 +652,21 @@ impl gpui::Element for EditorElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
-        let (multiline, rows, max_rows) = {
+        let (multiline, rows, max_rows, fill) = {
             let e = self.editor.read(cx);
-            (e.multiline, e.rows.max(1), e.max_rows.max(e.rows).max(1))
+            (
+                e.multiline,
+                e.rows.max(1),
+                e.max_rows.max(e.rows).max(1),
+                e.fill,
+            )
         };
         let lh = window.line_height();
+        if multiline && fill {
+            style.flex_grow = 1.0;
+            style.min_size.height = px(0.0).into();
+            return (window.request_layout(style, [], cx), ());
+        }
         if !multiline {
             style.size.height = lh.into();
             return (window.request_layout(style, [], cx), ());
@@ -826,6 +843,7 @@ impl Render for Editor {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .min_w_0()
+            .when(self.fill, |d| d.flex().flex_col().flex_1().min_h_0())
             .text_size(self.text_size.unwrap_or(t.font_size))
             .line_height(relative(1.5))
             .text_color(t.text);
@@ -846,7 +864,7 @@ impl Render for Editor {
                 .py(px(8.0))
                 .bg(t.field)
                 .border_1()
-                .border_color(t.border2)
+                .border_color(if self.invalid { t.err } else { t.border2 })
                 .rounded(t.radius)
                 .focus(move |s| s.border_color(accent).shadow(vec![ring]));
         }
@@ -939,6 +957,7 @@ impl Render for Editor {
             div()
                 .relative()
                 .w_full()
+                .when(self.fill, |d| d.flex().flex_col().flex_1().min_h_0())
                 .when_placeholder(empty, self.placeholder.clone(), t.text_faint)
                 .child(EditorElement {
                     editor: cx.entity(),
@@ -1147,6 +1166,8 @@ pub struct TextArea {
     pub submit_on_mod_enter: bool,
     bare: bool,
     mono: bool,
+    fill: bool,
+    invalid: bool,
     text_size: Option<Pixels>,
     _sub: Subscription,
 }
@@ -1184,9 +1205,22 @@ impl TextArea {
             submit_on_mod_enter: false,
             bare: false,
             mono: false,
+            fill: false,
+            invalid: false,
             text_size: None,
             _sub: sub,
         }
+    }
+
+    /// Fill the parent's height (which must be definite) instead of sizing to the text; scrolls inside.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
+    /// Draw the border in the error colour.
+    pub fn set_invalid(&mut self, invalid: bool) {
+        self.invalid = invalid;
     }
 
     /// Current text.
@@ -1273,13 +1307,15 @@ impl Render for TextArea {
             (true, false) => SubmitMode::Enter,
             (true, true) => SubmitMode::ModEnter,
         };
-        let (ph, rows, max_rows, bare, mono, size) = (
+        let (ph, rows, max_rows, bare, mono, size, fill_h, invalid) = (
             self.placeholder.clone(),
             self.rows,
             self.max_rows,
             self.bare,
             self.mono,
             self.text_size,
+            self.fill,
+            self.invalid,
         );
         self.editor.update(cx, |e, _| {
             e.placeholder = ph;
@@ -1289,6 +1325,8 @@ impl Render for TextArea {
             e.bare = bare;
             e.mono = mono;
             e.text_size = size;
+            e.fill = fill_h;
+            e.invalid = invalid;
         });
         self.editor.clone()
     }

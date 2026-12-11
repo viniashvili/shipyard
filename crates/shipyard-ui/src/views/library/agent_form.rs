@@ -2,31 +2,35 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FontWeight, IntoElement, Render, SharedString,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, Render,
     Subscription, Window, div, px,
 };
 use serde_json::{Value, json};
 
 use crate::api::call;
-use crate::components::badge::{Action, ActionKind, ErrorNote};
+use crate::components::badge::{Action, ActionKind};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
-use crate::components::modal::{DialogSize, Modal};
+use crate::components::modal::{DialogSize, Modal, Overlay, dialog_body_width};
 use crate::components::ui::{BtnKind, NoteTone, field_label, hint};
 use crate::groups::GROUPS;
 use crate::models::{
     CUSTOM, EFFORT_LEVELS, MODELS, default_effort_label, effort_levels, model_info, resolve_model,
 };
+use crate::route::navigate;
 use crate::theme::Theme;
 use crate::types::{AgentDef, GeneratedAgent, Layer};
 
 use super::cards::layer_tag;
-use super::logic::{AgentErrors, TOOLS, agent_errors, effort_after_model, slugify};
-use crate::views::dialogs::{
-    Select, SelectEvent, SelectOption, btn, btn_text, field, field_error, note, run_cb, say_err,
-    soft_group,
+use super::logic::{
+    AgentErrors, FootHint, TOOLS, agent_errors, effort_after_model, fix_text, footer_hint, slugify,
+    tools_value, word_count, words_label,
 };
-use crate::views::skills::SkillPicker;
+use crate::views::dialogs::{
+    Select, SelectEvent, SelectOption, btn_text, field, field_error, note, run_cb, say_err,
+    settings_row,
+};
+use crate::views::skills::{SkillPicker, SkillPickerEvent};
 
 /// What the agent form starts from.
 #[derive(Default)]
@@ -68,13 +72,15 @@ impl EventEmitter<AgentFormEvent> for AgentForm {}
 pub struct AgentForm {
     props: AgentFormProps,
     name_in: Entity<TextInput>,
-    desc_in: Entity<TextInput>,
+    desc_in: Entity<TextArea>,
     custom_in: Entity<TextInput>,
     prompt_in: Entity<TextArea>,
     group_sel: Entity<Select>,
     model_sel: Entity<Select>,
     effort_sel: Entity<Select>,
     skills: Entity<SkillPicker>,
+    tools_focus: FocusHandle,
+    go_skills: bool,
     model: String,
     custom: bool,
     effort: String,
@@ -94,7 +100,9 @@ pub struct AgentForm {
 fn model_options() -> Vec<SelectOption> {
     MODELS
         .iter()
-        .map(|m| SelectOption::new(m.id, format!("{} — {} — {}", m.label, m.id, m.hint)))
+        .map(|m| {
+            SelectOption::new(m.id, format!("{} — {} — {}", m.label, m.id, m.hint)).short(m.label)
+        })
         .chain(std::iter::once(SelectOption::new(CUSTOM, "Custom…")))
         .collect()
 }
@@ -112,7 +120,7 @@ fn effort_options(model: &str, custom: bool, effort: &str) -> Vec<SelectOption> 
 }
 
 fn group_options(current: &str) -> Vec<SelectOption> {
-    std::iter::once(SelectOption::new("", "No group"))
+    std::iter::once(SelectOption::new("", "No group").short("None"))
         .chain(GROUPS.iter().map(|g| SelectOption::new(*g, *g)))
         .chain(
             (!current.is_empty() && !GROUPS.contains(&current))
@@ -164,11 +172,13 @@ impl AgentForm {
         let had_skills = init.is_some();
 
         let name_in = cx.new(|cx| TextInput::new(window, cx).placeholder("data-engineer"));
-        let desc_in = cx.new(|cx| TextInput::new(window, cx));
+        let desc_in = cx.new(|cx| TextArea::new(window, cx).rows(3).max_rows(6));
         let custom_in = cx.new(|cx| TextInput::new(window, cx).placeholder("claude-opus-4-1"));
         let prompt_in = cx.new(|cx| {
             TextArea::new(window, cx)
-                .rows(crate::theme::EDITOR_ROWS)
+                .fill()
+                .mono()
+                .text_size(px(13.0))
                 .placeholder("You are a careful backend engineer…")
         });
         name_in.update(cx, |i, cx| i.set_value(name, cx));
@@ -177,7 +187,8 @@ impl AgentForm {
         if custom {
             custom_in.update(cx, |i, cx| i.set_value(model.clone(), cx));
         }
-        let group_sel = cx.new(|_| Select::new("group", group_options(&group), &group));
+        let group_sel =
+            cx.new(|cx| Select::new("group", group_options(&group), &group).row("Group", cx));
         let model_value = if custom {
             CUSTOM.to_string()
         } else {
@@ -186,12 +197,19 @@ impl AgentForm {
         let model_sel = cx.new(|_| Select::new("model", model_options(), &model_value));
         let effort_sel =
             cx.new(|_| Select::new("effort", effort_options(&model, custom, &effort), &effort));
+        effort_sel.update(cx, |s, cx| {
+            s.set_enabled(
+                !effort_levels(if custom { "" } else { &model }).is_empty(),
+                cx,
+            )
+        });
         let skills = cx.new(|cx| {
             SkillPicker::new(
                 skill_refs.iter().map(|(n, _)| n.clone()).collect(),
                 window,
                 cx,
             )
+            .compact()
         });
 
         let mut subs = Vec::new();
@@ -214,6 +232,12 @@ impl AgentForm {
                 cx.notify();
             }),
         );
+        subs.push(cx.subscribe(&skills, |this, _, ev: &SkillPickerEvent, cx| {
+            if matches!(ev, SkillPickerEvent::CreateRequested) {
+                this.create_skill(cx);
+            }
+            cx.notify();
+        }));
         subs.push(cx.observe(&skills, |_, _, cx| cx.notify()));
 
         let mut form = AgentForm {
@@ -226,6 +250,8 @@ impl AgentForm {
             model_sel,
             effort_sel,
             skills,
+            tools_focus: cx.focus_handle().tab_stop(true),
+            go_skills: false,
             model,
             custom,
             effort,
@@ -314,7 +340,37 @@ impl AgentForm {
         )
     }
 
+    /// Name as typed (live).
+    pub fn name(&self, cx: &App) -> String {
+        self.name_in.read(cx).value().trim().to_string()
+    }
+
+    /// A save request is in flight.
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Put the cursor in the Name field.
+    pub fn focus_name(&self, window: &mut Window, cx: &mut App) {
+        self.name_in.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    /// Open the Library's Skills tab, after the discard prompt when there are unsaved changes.
+    fn create_skill(&mut self, cx: &mut Context<Self>) {
+        if self.is_dirty(cx) {
+            self.go_skills = true;
+            self.discarding = true;
+            cx.notify();
+        } else {
+            Overlay::close(cx);
+            navigate("/library?tab=skills", cx);
+        }
+    }
+
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         if self.is_dirty(cx) {
             self.discarding = true;
             cx.notify();
@@ -355,7 +411,7 @@ impl AgentForm {
         let effort = (!self.effort.is_empty()).then(|| self.effort.clone());
         let agent = json!({
             "name": name,
-            "description": self.desc_in.read(cx).value(),
+            "description": self.desc_in.read(cx).value().replace(['\r', '\n'], " "),
             "group": (!group.is_empty()).then_some(group),
             "model": self.effective_model(cx).trim(),
             "effort": effort,
@@ -402,12 +458,39 @@ impl AgentForm {
 }
 
 impl AgentForm {
-    /// The Delete / Cancel / Save row. A dialog (`bare`) hosts it itself, pinned under the scrolling body.
+    /// The footer: a one-line status on the left (server error, field errors, unsaved changes or the
+    /// customize hint, first match wins) and Cancel / Save on the right. A dialog (`bare`) hosts it
+    /// itself, pinned under the body.
     pub fn foot(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let t = Theme::get(cx).clone();
-        let errors = self.errors(cx);
-        let submitted = self.submitted;
-        let count = errors.count();
+        let count = self.errors(cx).count();
+        let dirty = self.is_dirty(cx);
+        let hint_slot = match footer_hint(
+            self.server_error.as_deref(),
+            self.submitted,
+            count,
+            dirty,
+            self.props.customize,
+        ) {
+            FootHint::ServerError(e) => div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.5))
+                .text_color(t.err_fg)
+                .child(icon(IconName::AlertTriangle, 13.0).flex_none())
+                .child(div().min_w_0().line_clamp(2).text_ellipsis().child(e)),
+            FootHint::Fix(n) => div().child(field_error(&t, fix_text(n))),
+            FootHint::Unsaved => div()
+                .text_size(px(12.5))
+                .text_color(t.text_dim)
+                .child("Unsaved changes"),
+            FootHint::Customize => div()
+                .text_size(px(12.5))
+                .text_color(t.text_dim)
+                .child("Saving creates your own version"),
+            FootHint::Empty => div(),
+        };
         let delete_global =
             self.props
                 .agent
@@ -443,29 +526,14 @@ impl AgentForm {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .children(self.props.with_delete.then(|| {
-                btn("form-delete", BtnKind::Danger, false, true, &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AgentFormEvent::DeleteRequested)))
-                    .child(icon(IconName::Trash, 14.0))
-                    .child("Delete")
-            }))
-            .children((submitted && count > 0).then(|| {
-                field_error(
-                    &t,
-                    format!(
-                        "Fix {count} {} to save",
-                        if count == 1 { "field" } else { "fields" }
-                    ),
-                )
-            }))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0().child(hint_slot))
             .children(delete_global)
             .child(btn_text(
                 "cancel",
                 "Cancel",
                 BtnKind::Plain,
                 false,
-                true,
+                !self.busy,
                 &t,
                 cx.listener(|this, _, _, cx| this.cancel(cx)),
             ))
@@ -474,10 +542,101 @@ impl AgentForm {
                 if self.busy { "Saving…" } else { "Save" },
                 BtnKind::Light,
                 false,
-                !self.busy,
+                !self.busy && (dirty || !self.props.bare),
                 &t,
                 cx.listener(|this, _, _, cx| this.save(cx)),
             ))
+    }
+
+    /// The Tools settings row, with the chip grid and the "No tools" note under it.
+    fn tools_block(&self, cx: &mut Context<Self>, t: &Theme) -> gpui::Div {
+        let extra: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|x| !TOOLS.contains(&x.as_str()))
+            .cloned()
+            .collect();
+        let none = self.tools.is_empty();
+        let row = settings_row(
+            "tools-row",
+            &self.tools_focus,
+            "Tools",
+            tools_value(&self.tools),
+            if none { t.warn_fg } else { t.text },
+            None,
+            if self.pick_tools {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            },
+            run_cb(cx, |this: &mut Self, _, cx| {
+                this.pick_tools = !this.pick_tools;
+                cx.notify();
+            }),
+            t,
+        );
+        let chips = self.pick_tools.then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .pb(px(8.0))
+                .children(TOOLS.iter().enumerate().map(|(i, tool)| {
+                    let on = self.tools.iter().any(|x| x == tool);
+                    let tool = tool.to_string();
+                    div()
+                        .id(("tool", i))
+                        .px(px(9.0))
+                        .py(px(3.0))
+                        .rounded(t.radius)
+                        .border_1()
+                        .border_color(if on { t.text_faint } else { t.border2 })
+                        .bg(if on { t.tint_hover } else { t.tint_sm })
+                        .text_size(px(12.0))
+                        .text_color(if on { t.text } else { t.text_dim })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(&tool, cx)))
+                        .child(tool_label(i))
+                }))
+                .children(extra.iter().enumerate().map(|(i, tool)| {
+                    let tool2 = tool.clone();
+                    div()
+                        .id(("xtool", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(9.0))
+                        .py(px(3.0))
+                        .rounded(t.radius)
+                        .border_1()
+                        .border_color(t.text_faint)
+                        .bg(t.tint_hover)
+                        .font_family(t.font_mono.clone())
+                        .text_size(px(12.0))
+                        .child(tool.clone())
+                        .child(
+                            div()
+                                .id(("xtool-x", i))
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.toggle_tool(&tool2, cx)),
+                                )
+                                .child(icon(IconName::X, 12.0)),
+                        )
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(chips)
+            .children((self.pick_tools && none).then(|| {
+                note(
+                    t,
+                    NoteTone::Warn,
+                    "No tools selected: this agent can only reply with text.",
+                )
+            }))
     }
 }
 
@@ -492,6 +651,8 @@ impl Render for AgentForm {
         let suggestion = slugify(&name_v);
         let custom = self.custom;
         let bare = self.props.bare;
+        // Two columns in a wide dialog; one scrolling column in a narrow one and on the inline page.
+        let stacked = !bare || dialog_body_width(window, DialogSize::Lg) < px(680.0);
 
         let name_control: AnyElement = if locked {
             div()
@@ -502,182 +663,120 @@ impl Render for AgentForm {
                 .border_color(t.border2)
                 .bg(t.field)
                 .text_color(t.text_dim)
+                .truncate()
                 .child(name_v.clone())
                 .into_any_element()
         } else {
             self.name_in.clone().into_any_element()
         };
-        let basics = soft_group(&t, Some("Basics"))
-            .child(field(
-                &t,
-                "Name",
-                name_control,
-                show_name.then(|| errors.name.clone()).flatten(),
-            ))
-            .children(
-                (show_name && !locked && !suggestion.is_empty() && suggestion != name_v.trim())
-                    .then(|| {
-                        let s = suggestion.clone();
-                        btn_text(
-                            "suggest",
-                            format!("Use “{suggestion}”"),
-                            BtnKind::Plain,
-                            true,
-                            true,
-                            &t,
-                            cx.listener(move |this, _, _, cx| {
-                                let s = s.clone();
-                                this.name_in.update(cx, |i, cx| i.set_value(s, cx));
-                                cx.notify();
-                            }),
-                        )
-                    }),
-            )
-            .child(field(&t, "Description", self.desc_in.clone(), None))
-            .child(field(&t, "Group", self.group_sel.clone(), None));
+        let name_field = field(
+            &t,
+            "Name",
+            name_control,
+            show_name.then(|| errors.name.clone()).flatten(),
+        )
+        .children(
+            (show_name && !locked && !suggestion.is_empty() && suggestion != name_v.trim()).then(
+                || {
+                    let s = suggestion.clone();
+                    div().flex().child(btn_text(
+                        "suggest",
+                        format!("Use “{suggestion}”"),
+                        BtnKind::Plain,
+                        true,
+                        true,
+                        &t,
+                        cx.listener(move |this, _, _, cx| {
+                            let s = s.clone();
+                            this.name_in.update(cx, |i, cx| i.set_value(s, cx));
+                            cx.notify();
+                        }),
+                    ))
+                },
+            ),
+        );
 
-        let model_field = div()
-            .flex_1()
+        let model_effort = div()
+            .flex()
+            .gap(px(10.0))
+            .child(
+                field(&t, "Model", self.model_sel.clone(), None)
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .child(
+                field(&t, "Effort", self.effort_sel.clone(), None)
+                    .flex_1()
+                    .min_w_0(),
+            );
+        let model_block = div()
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .child(field_label(&t, "Model"))
-            .child(self.model_sel.clone())
+            .child(model_effort)
             .children(custom.then(|| self.custom_in.clone()))
             .children(
                 (custom && submitted)
                     .then(|| errors.model.clone())
                     .flatten()
                     .map(|e| field_error(&t, e)),
-            );
-        let effort_field = div()
-            .flex_1()
+            )
+            .children((!self.effort_note.is_empty()).then(|| hint(&t, self.effort_note.clone())));
+
+        let settings = div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .child(field_label(&t, "Effort"))
-            .child(self.effort_sel.clone())
-            .children((!self.effort_note.is_empty()).then(|| hint(&t, self.effort_note.clone())));
-        let model_group = soft_group(&t, None).child(
-            div()
-                .flex()
-                .gap(px(14.0))
-                .child(model_field)
-                .child(effort_field),
-        );
+            .child(self.group_sel.clone())
+            .child(self.tools_block(cx, &t))
+            .child(self.skills.clone());
 
-        let all_tools = TOOLS.iter().all(|x| self.tools.iter().any(|y| y == x));
-        let extra: Vec<String> = self
-            .tools
-            .iter()
-            .filter(|x| !TOOLS.contains(&x.as_str()))
-            .cloned()
-            .collect();
-        let tools_group = soft_group(&t, None)
-            .child(
-                btn("tools-disc", BtnKind::Ghost, true, true, &t)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pick_tools = !this.pick_tools;
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        if self.pick_tools {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        12.0,
-                    ))
-                    .child("Tools")
-                    .child(div().text_color(t.text_faint).child(format!(
-                        "· {}",
-                        if all_tools {
-                            "all".to_string()
-                        } else {
-                            format!("{} of {}", self.tools.len(), TOOLS.len())
-                        }
-                    ))),
-            )
-            .children(self.pick_tools.then(|| {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .children(TOOLS.iter().enumerate().map(|(i, tool)| {
-                        let on = self.tools.iter().any(|x| x == tool);
-                        let tool = tool.to_string();
-                        div()
-                            .id(("tool", i))
-                            .px(px(9.0))
-                            .py(px(3.0))
-                            .rounded(t.radius)
-                            .border_1()
-                            .border_color(if on { t.text_faint } else { t.border2 })
-                            .bg(if on { t.tint_hover } else { t.tint_sm })
-                            .text_size(px(12.0))
-                            .text_color(if on { t.text } else { t.text_dim })
-                            .cursor_pointer()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.toggle_tool(&tool, cx)),
-                            )
-                            .child(tool_label(i))
-                    }))
-                    .children(extra.iter().enumerate().map(|(i, tool)| {
-                        let tool2 = tool.clone();
-                        div()
-                            .id(("xtool", i))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(9.0))
-                            .py(px(3.0))
-                            .rounded(t.radius)
-                            .border_1()
-                            .border_color(t.text_faint)
-                            .bg(t.tint_hover)
-                            .font_family(t.font_mono.clone())
-                            .text_size(px(12.0))
-                            .child(tool.clone())
-                            .child(
-                                div()
-                                    .id(("xtool-x", i))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_tool(&tool2, cx)
-                                    }))
-                                    .child(icon(IconName::X, 12.0)),
-                            )
-                    }))
-            }))
-            .children(self.tools.is_empty().then(|| {
-                note(
-                    &t,
-                    NoteTone::Warn,
-                    "No tools selected: this agent can only reply with text.",
-                )
-            }));
+        let left_content = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(16.0))
+            .px(px(20.0))
+            .py(px(16.0))
+            .child(name_field)
+            .child(field(&t, "Description", self.desc_in.clone(), None))
+            .child(model_block)
+            .child(settings);
 
-        let chars = self.prompt_in.read(cx).value().chars().count();
-        let prompt_group = soft_group(&t, None)
-            .child(field_label(&t, "Prompt"))
-            .child(self.prompt_in.clone())
+        let prompt_error = submitted.then(|| errors.prompt.clone()).flatten();
+        self.prompt_in
+            .update(cx, |p, _| p.set_invalid(prompt_error.is_some()));
+        let words = words_label(word_count(self.prompt_in.read(cx).value()));
+        let editor_box = div()
+            .flex()
+            .flex_col()
+            .when(stacked, |d| d.flex_none().h(px(320.0)))
+            .when(!stacked, |d| d.flex_1().min_h(px(160.0)))
+            .child(self.prompt_in.clone());
+        let right = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(20.0))
+            .py(px(16.0))
+            .when(stacked, |d| d.flex_none().w_full())
+            .when(!stacked, |d| d.flex_1().min_w_0().h_full())
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
+                    .child(div().flex_1().child(field_label(&t, "Prompt")))
                     .child(
-                        div().children(
-                            submitted
-                                .then(|| errors.prompt.clone())
-                                .flatten()
-                                .map(|e| field_error(&t, e)),
-                        ),
-                    )
-                    .child(div().flex_1())
-                    .child(hint(&t, format!("{chars} chars"))),
-            );
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(t.text_dim)
+                            .child(words),
+                    ),
+            )
+            .child(editor_box)
+            .children(prompt_error.map(|e| field_error(&t, e)));
 
-        let header = (!self.props.bare).then(|| {
+        let header = (!bare).then(|| {
             let title = if self.props.customize {
                 format!(
                     "Customize {}",
@@ -716,6 +815,7 @@ impl Render for AgentForm {
                 "Discard changes?",
                 run_cb(cx, |this: &mut Self, _, cx| {
                     this.discarding = false;
+                    this.go_skills = false;
                     cx.notify();
                 }),
             )
@@ -733,6 +833,7 @@ impl Render for AgentForm {
                         &t,
                         cx.listener(|this, _, _, cx| {
                             this.discarding = false;
+                            this.go_skills = false;
                             cx.notify();
                         }),
                     ))
@@ -747,6 +848,9 @@ impl Render for AgentForm {
                             this.discarding = false;
                             this.initial = this.snapshot(cx);
                             cx.emit(AgentFormEvent::Cancel);
+                            if std::mem::take(&mut this.go_skills) {
+                                navigate("/library?tab=skills", cx);
+                            }
                             cx.notify();
                         }),
                     )),
@@ -754,26 +858,49 @@ impl Render for AgentForm {
             .child("Your unsaved changes will be lost.")
         });
 
+        let body = if stacked {
+            div()
+                .id("agent-form-body")
+                .flex()
+                .flex_col()
+                .w_full()
+                .when(bare, |d| d.size_full().overflow_y_scroll())
+                .child(left_content)
+                .child(div().flex_none().h(px(1.0)).w_full().bg(t.border))
+                .child(right)
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .size_full()
+                .child(
+                    div()
+                        .id("agent-form-left")
+                        .flex_none()
+                        .w(px(300.0))
+                        .h_full()
+                        .overflow_y_scroll()
+                        .child(left_content),
+                )
+                .child(div().flex_none().w(px(1.0)).h_full().bg(t.border))
+                .child(right)
+                .into_any_element()
+        };
+
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .when(bare, |d| d.size_full())
+            .when(!bare, |d| d.gap(px(12.0)))
             .children(header)
-            .children((self.props.customize).then(|| {
+            .children((self.props.customize && !bare).then(|| {
                 note(
                     &t,
                     NoteTone::Info,
                     "Saving creates your own version; the built-in one stays as it is.",
                 )
             }))
-            .child(basics)
-            .child(model_group)
-            .child(tools_group)
-            .child(self.skills.clone())
-            .child(prompt_group)
-            .child(ErrorNote::new(
-                self.server_error.clone().map(SharedString::from),
-            ))
+            .child(body)
             .children((!bare).then(|| self.foot(cx)))
             .children(discard.map(|m| crate::components::modal::layer(window, 120, m)))
     }

@@ -22,6 +22,7 @@ pub use agent_form::{AgentForm, AgentFormEvent, AgentFormProps};
 pub(crate) use cards::{agent_box, content_width, def_grid, group_section};
 pub use editor::LibraryEditor;
 pub use group_dialogs::GroupNameDialog;
+pub(crate) use logic::skills_value;
 
 /// The Library page: Agents and Skills tabs.
 pub struct LibraryView {
