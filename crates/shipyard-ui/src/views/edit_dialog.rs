@@ -7,8 +7,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px};
 
 use crate::api::{ApiError, Client};
-use crate::components::badge::IconButton;
-use crate::components::icons::{IconName, icon};
+use crate::components::icons::IconName;
 use crate::components::menu::{Menu, MenuItem};
 use crate::components::modal::{DialogSize, Modal, Overlay, dialog_body_width, layer};
 use crate::components::ui::{BtnKind, hint};
@@ -18,7 +17,10 @@ use crate::types::AgentDef;
 use crate::types::{Layer, Library};
 use gpui::AppContext;
 
-use super::dialogs::{AppCb, NameCb, btn, btn_text, call_app, run_cb, say, say_err};
+use super::dialogs::{
+    AppCb, NameCb, btn_text, call_app, close_button, header_actions, header_button, icon_only,
+    run_cb, say, say_err,
+};
 use super::edit_with_ai::{EditWithAiEvent, EditWithAiView};
 use super::library::{AgentForm, AgentFormEvent, AgentFormProps};
 
@@ -65,9 +67,6 @@ pub(crate) fn remove_label(hide: bool) -> &'static str {
         "Delete agent…"
     }
 }
-
-/// Below this dialog width the "Edit with AI" button shows only its icon.
-const ICON_ONLY_BELOW: f32 = 520.0;
 
 /// What the dialog edits and how it reports back.
 pub struct EditDialogProps {
@@ -220,23 +219,21 @@ impl Render for EditDialogBody {
         });
         let title = dialog_title(self.current.as_ref(), &self.form.read(cx).name(cx));
         let busy = self.form.read(cx).is_busy();
-        let icon_only = dialog_body_width(window, DialogSize::Lg) < px(ICON_ONLY_BELOW);
-        let mut actions = div().flex().flex_none().items_center().gap(px(6.0));
+        let narrow = icon_only(dialog_body_width(window, DialogSize::Lg));
+        let mut actions = header_actions();
         if self.current.is_some() {
             let to = match self.how {
                 How::Manual => How::Ai,
                 How::Ai => How::Manual,
             };
-            let label = how_toggle_label(self.how);
-            actions = actions.child(
-                btn("how-toggle", BtnKind::Plain, true, true, &t)
-                    .h(px(28.0))
-                    .on_click(cx.listener(move |this, _, w, cx| this.request(to, w, cx)))
-                    .when(self.how == How::Manual, |b| {
-                        b.child(icon(IconName::Sparkles, 13.0))
-                    })
-                    .when(!(icon_only && self.how == How::Manual), |b| b.child(label)),
-            );
+            actions = actions.child(header_button(
+                "how-toggle",
+                how_toggle_label(self.how),
+                (self.how == How::Manual).then_some(IconName::Sparkles),
+                narrow,
+                &t,
+                cx.listener(move |this, _, w, cx| this.request(to, w, cx)),
+            ));
         }
         if self.on_delete.is_some() {
             actions = actions.child(
@@ -255,15 +252,7 @@ impl Render for EditDialogBody {
                 .label("More actions"),
             );
         }
-        actions = actions.child({
-            let on_x = close.clone();
-            let b = IconButton::new("modal-close", IconName::X, "Close").size(16.0);
-            if busy {
-                b
-            } else {
-                b.on_click(move |w, cx| on_x(w, cx))
-            }
-        });
+        actions = actions.child(close_button(busy, close.clone()));
         let mut modal = Modal::editor(title, close)
             .flush(true)
             .tag(self.tag)

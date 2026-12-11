@@ -1,22 +1,22 @@
 //! Create or edit one skill, by hand or from an AI draft.
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Window, div, px};
+use gpui::{App, Context, Entity, IntoElement, Render, Window, div, px};
 use serde_json::json;
 
 use super::logic::{SkillErrors, host_of, skill_body, skill_errors, slug};
 use super::{OnOutcome, SkillOutcome, set_text};
 use crate::api::{ApiError, call, fetch};
-use crate::components::badge::ErrorNote;
-use crate::components::icons::{IconName, icon};
+use crate::components::icons::IconName;
 use crate::components::input::{TextArea, TextInput};
-use crate::components::modal::{DialogSize, Modal, Overlay, layer};
-use crate::components::tabs::Tabs;
+use crate::components::menu::{Menu, MenuItem};
+use crate::components::modal::{DialogSize, Modal, Overlay, dialog_body_width, layer};
 use crate::components::ui::{BtnKind, NoteTone, hint};
 use crate::theme::Theme;
 use crate::types::{SkillDetail, SkillDraft};
 use crate::views::dialogs::{
-    btn, btn_text, field, field_error, note, run_cb, soft_group, value_cb,
+    EditorBody, EditorFooter, btn_text, close_button, editor_columns, field, foot_hint,
+    footer_hint, header_actions, header_button, icon_only, note, run_cb, stacked,
 };
 
 /// Create or edit one skill. Writing it by hand or generating a draft with AI.
@@ -253,29 +253,73 @@ impl SkillDialog {
 impl Render for SkillDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx).clone();
-        let title = self.name.clone().unwrap_or_else(|| "New skill".into());
-        let close = run_cb(cx, |this, _, cx| this.close(cx));
-        let mut modal = Modal::editor(title, close);
+        let title = skill_title(self.name.as_deref(), self.name_in.read(cx).value());
+        let close = run_cb(cx, |this, _, cx| {
+            if !this.busy {
+                this.close(cx);
+            }
+        });
+        let narrow = icon_only(dialog_body_width(window, DialogSize::Lg));
+        let cols_stacked = stacked(dialog_body_width(window, DialogSize::Lg));
+        let new = self.name.is_none();
+        let mut actions = header_actions();
+        if new {
+            let (label, lead) = mode_toggle(self.mode);
+            actions = actions.child(header_button(
+                "mode-toggle",
+                label,
+                lead,
+                narrow,
+                &t,
+                cx.listener(|this, _, _, cx| {
+                    this.mode = match this.mode {
+                        SkillMode::Write => SkillMode::Generate,
+                        SkillMode::Generate => SkillMode::Write,
+                    };
+                    cx.notify();
+                }),
+            ));
+        } else {
+            actions = actions.child(
+                Menu::new(vec![
+                    MenuItem::new(
+                        "Delete skill…",
+                        run_cb(cx, |this: &mut Self, _, cx| {
+                            this.deleting = true;
+                            cx.notify();
+                        }),
+                    )
+                    .icon(IconName::Trash)
+                    .danger(true),
+                ])
+                .id("skill-more")
+                .label("More actions"),
+            );
+        }
+        actions = actions.child(close_button(self.busy, close.clone()));
+        let mut modal = Modal::editor(title, close)
+            .flush(true)
+            .tag("Skill")
+            .actions(actions);
 
         match (&self.name, &self.detail) {
             (Some(_), Some(Err(e))) => {
-                modal = modal.child(note(&t, NoteTone::Bad, e.message.clone()).child(btn_text(
-                    "retry",
-                    "Retry",
-                    BtnKind::Plain,
-                    true,
-                    true,
-                    &t,
-                    cx.listener(|this, _, _, cx| this.load(cx)),
-                )));
+                modal = modal.child(div().p(px(20.0)).child(
+                    note(&t, NoteTone::Bad, e.message.clone()).child(btn_text(
+                        "retry",
+                        "Retry",
+                        BtnKind::Plain,
+                        true,
+                        true,
+                        &t,
+                        cx.listener(|this, _, _, cx| this.load(cx)),
+                    )),
+                ));
             }
-            (Some(_), None) => modal = modal.child(hint(&t, "Loading…")),
+            (Some(_), None) => modal = modal.child(div().p(px(20.0)).child(hint(&t, "Loading…"))),
             _ => {
-                let (form, foot) = self.body(&t, cx);
-                modal = modal.child(form);
-                if let Some(foot) = foot {
-                    modal = modal.footer(foot);
-                }
+                let (form, foot) = self.body(&t, cols_stacked, cx);
+                modal = modal.child(form).footer(foot);
             }
         }
 
@@ -386,31 +430,29 @@ impl Render for SkillDialog {
 }
 
 impl SkillDialog {
-    /// The form, and its Cancel / Save row (kept out of the scrolling body so the dialog can pin it).
-    fn body(&self, t: &Theme, cx: &mut Context<Self>) -> (gpui::AnyElement, Option<gpui::Div>) {
+    /// The body (two columns, or the AI prompt) and its footer (kept out of the body so the dialog pins it).
+    fn body(
+        &self,
+        t: &Theme,
+        cols_stacked: bool,
+        cx: &mut Context<Self>,
+    ) -> (gpui::AnyElement, gpui::Div) {
         let new = self.name.is_none();
         let errors = self.errors(cx);
         let submitted = self.submitted;
         let name_v = self.name_in.read(cx).value().to_string();
         let show_name = submitted || (!name_v.is_empty() && !self.saved());
         let suggestion = slug(&name_v);
-        let mut col = div().flex().flex_col().gap(px(12.0));
-        if new {
-            col = col.child(Tabs::new(
-                vec![
-                    (SkillMode::Write, "Write it".into()),
-                    (SkillMode::Generate, "Generate with AI".into()),
-                ],
-                self.mode,
-                value_cb(cx, |this: &mut Self, m, _, cx| {
-                    this.mode = m;
-                    cx.notify();
-                }),
-            ));
-        }
         if self.mode == SkillMode::Generate && new {
             let can = !self.gen_busy && !self.gen_in.read(cx).value().trim().is_empty();
-            return (col
+            let form = div()
+                .id("skill-generate")
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_y_scroll()
+                .gap(px(12.0))
+                .p(px(20.0))
                 .child(field(
                     t,
                     "Describe what the skill should teach",
@@ -425,37 +467,24 @@ impl SkillDialog {
                     ),
                 ))
                 .children(self.gen_error.clone().map(|e| note(t, NoteTone::Bad, e)))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(10.0))
-                        .justify_end()
-                        .child(btn_text(
-                            "gen-cancel",
-                            "Cancel",
-                            BtnKind::Plain,
-                            false,
-                            true,
-                            t,
-                            cx.listener(|this, _, _, cx| this.close(cx)),
-                        ))
-                        .child(btn_text(
-                            "gen-go",
-                            if self.gen_busy {
-                                "Writing…"
-                            } else if self.gen_error.is_some() {
-                                "Retry"
-                            } else {
-                                "Generate"
-                            },
-                            BtnKind::Light,
-                            false,
-                            can,
-                            t,
-                            cx.listener(|this, _, _, cx| this.generate(cx)),
-                        )),
-                )
-                .into_any_element(), None);
+                .into_any_element();
+            let foot = EditorFooter {
+                hint: div(),
+                extra: Vec::new(),
+                cancel_enabled: true,
+                save_label: if self.gen_busy {
+                    "Writing…"
+                } else if self.gen_error.is_some() {
+                    "Retry"
+                } else {
+                    "Generate"
+                },
+                save_enabled: can,
+                on_cancel: cx.listener(|this, _, _, cx| this.close(cx)),
+                on_save: cx.listener(|this, _, _, cx| this.generate(cx)),
+            }
+            .render(t);
+            return (form, foot);
         }
 
         let used_by = match &self.detail {
@@ -488,7 +517,10 @@ impl SkillDialog {
             _ => "Created by you".into(),
         };
         let count = errors.count();
-        let basics = soft_group(t, Some("Basics"))
+        let left = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
             .child(field(
                 t,
                 "Name",
@@ -502,7 +534,7 @@ impl SkillDialog {
                     && !self.saved())
                 .then(|| {
                     let s = suggestion.clone();
-                    btn_text(
+                    div().flex().child(btn_text(
                         "suggest",
                         format!("Use “{suggestion}”"),
                         BtnKind::Plain,
@@ -514,7 +546,7 @@ impl SkillDialog {
                             this.name_in.update(cx, |i, cx| i.set_value(s, cx));
                             cx.notify();
                         }),
-                    )
+                    ))
                 }),
             )
             .child(field(
@@ -525,73 +557,76 @@ impl SkillDialog {
             ))
             .child(used_by)
             .child(hint(t, origin));
-        let chars = self.body_in.read(cx).value().chars().count();
-        let instructions = soft_group(t, None)
-            .child(crate::components::ui::field_label(t, "Instructions"))
-            .child(self.body_in.clone())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div().children(
-                            submitted
-                                .then(|| errors.body.clone())
-                                .flatten()
-                                .map(|e| field_error(t, e)),
-                        ),
-                    )
-                    .child(div().flex_1())
-                    .child(hint(t, format!("{chars} chars"))),
-            );
-        let foot = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .children(self.name.is_some().then(|| {
-                btn("delete", BtnKind::Danger, false, true, t)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.deleting = true;
-                        cx.notify();
-                    }))
-                    .child(icon(IconName::Trash, 14.0))
-                    .child("Delete skill")
-            }))
-            .children((submitted && count > 0).then(|| {
-                field_error(
-                    t,
-                    format!(
-                        "Fix {count} {} to save",
-                        if count == 1 { "field" } else { "fields" }
-                    ),
-                )
-            }))
-            .child(div().flex_1())
-            .child(btn_text(
-                "cancel",
-                "Cancel",
-                BtnKind::Plain,
-                false,
-                true,
+        let chars = chars_label(self.body_in.read(cx).value().chars().count());
+        let form = editor_columns(
+            t,
+            "skill-form-body",
+            left,
+            EditorBody {
+                label: "Instructions",
+                meta: chars,
+                editor: self.body_in.clone().into_any_element(),
+                error: submitted.then(|| errors.body.clone()).flatten(),
+                stacked: cols_stacked,
+                fill: true,
+            },
+        );
+        let foot = EditorFooter {
+            hint: foot_hint(
                 t,
-                cx.listener(|this, _, _, cx| this.close(cx)),
-            ))
-            .child(btn_text(
-                "save",
-                if self.busy { "Saving…" } else { "Save" },
-                BtnKind::Light,
-                false,
-                !self.busy,
-                t,
-                cx.listener(|this, _, _, cx| this.save(cx)),
-            ));
-        let form = col
-            .child(basics)
-            .child(instructions)
-            .child(ErrorNote::new(
-                self.server_error.clone().map(SharedString::from),
-            ))
-            .into_any_element();
-        (form, Some(foot))
+                footer_hint(
+                    self.server_error.as_deref(),
+                    submitted,
+                    count,
+                    self.dirty(cx),
+                    false,
+                ),
+            ),
+            extra: Vec::new(),
+            cancel_enabled: !self.busy,
+            save_label: if self.busy { "Saving…" } else { "Save" },
+            save_enabled: !self.busy,
+            on_cancel: cx.listener(|this, _, _, cx| this.close(cx)),
+            on_save: cx.listener(|this, _, _, cx| this.save(cx)),
+        }
+        .render(t);
+        (form, foot)
+    }
+}
+
+/// Dialog title: the skill's name; a new skill shows the name as typed.
+fn skill_title(name: Option<&str>, typed: &str) -> String {
+    match name {
+        Some(n) => n.to_string(),
+        None if typed.trim().is_empty() => "New skill".to_string(),
+        None => typed.trim().to_string(),
+    }
+}
+
+/// Header button that flips a new skill between writing and AI drafting.
+fn mode_toggle(mode: SkillMode) -> (&'static str, Option<IconName>) {
+    match mode {
+        SkillMode::Write => ("Generate with AI", Some(IconName::Sparkles)),
+        SkillMode::Generate => ("Write it", None),
+    }
+}
+
+/// Live count next to the editor caption.
+fn chars_label(n: usize) -> String {
+    format!("{n} chars")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_and_toggle() {
+        assert_eq!(skill_title(Some("deploy"), "x"), "deploy");
+        assert_eq!(skill_title(None, "  "), "New skill");
+        assert_eq!(skill_title(None, " my-skill "), "my-skill");
+        assert_eq!(mode_toggle(SkillMode::Write).0, "Generate with AI");
+        assert_eq!(mode_toggle(SkillMode::Generate), ("Write it", None));
+        assert_eq!(chars_label(12), "12 chars");
     }
 }
