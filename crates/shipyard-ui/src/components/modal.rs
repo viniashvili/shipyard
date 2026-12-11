@@ -108,6 +108,14 @@ struct ModalFocus {
     claimed: bool,
 }
 
+/// Paint order of the overlay layers. GPUI paints every `deferred` element in one pass sorted by priority, nested
+/// ones included, so a popup inside a dialog must sit above the dialog's layer or the scrim hides and blocks it.
+pub const DIALOG_LAYER: usize = 100;
+/// Dropdown lists and menus: above dialogs, since they open inside them.
+pub const POPUP_LAYER: usize = 105;
+/// The right-click menu: above everything.
+pub const CONTEXT_MENU_LAYER: usize = 110;
+
 /// Paint `child` in a top-priority layer pinned to the window's top-left and sized to the viewport, so it
 /// covers everything and does not depend on where its parent sits in the layout.
 pub fn layer(window: &Window, priority: usize, child: impl IntoElement) -> impl IntoElement {
@@ -365,6 +373,12 @@ pub fn confirm_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popups_paint_above_dialogs_and_below_the_context_menu() {
+        // A dropdown inside a dialog is hidden under the dialog's scrim unless its layer is higher.
+        const { assert!(DIALOG_LAYER < POPUP_LAYER && POPUP_LAYER < CONTEXT_MENU_LAYER) };
+    }
 
     #[test]
     fn dialog_sizes_are_fixed_widths() {

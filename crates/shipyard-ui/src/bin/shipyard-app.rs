@@ -23,7 +23,12 @@ fn main() -> Result<()> {
 fn adopt_login_shell_path() {
     let current = std::env::var("PATH").unwrap_or_default();
     let shell = std::env::var("SHELL").unwrap_or_else(|_| {
-        if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into()
+        if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        }
+        .into()
     });
     let from_shell = std::process::Command::new(shell)
         .args(["-ilc", "printf '__PATH__%s' \"$PATH\""])

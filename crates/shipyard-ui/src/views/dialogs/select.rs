@@ -4,6 +4,7 @@ use gpui::prelude::*;
 use gpui::{Context, EventEmitter, IntoElement, Render, SharedString, Window, deferred, div, px};
 
 use crate::components::icons::{IconName, icon};
+use crate::components::modal::POPUP_LAYER;
 use crate::theme::Theme;
 
 /// One option of a [`Select`].
@@ -158,7 +159,7 @@ impl Render for Select {
                     }))
                     .children(rows),
             )
-            .with_priority(1)
+            .with_priority(POPUP_LAYER)
         });
         div()
             .relative()

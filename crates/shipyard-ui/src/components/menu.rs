@@ -389,7 +389,7 @@ impl RenderOnce for Menu {
                                     .children(rows),
                             ),
                     )
-                    .priority(2),
+                    .priority(super::modal::POPUP_LAYER),
                 ),
             );
         }
