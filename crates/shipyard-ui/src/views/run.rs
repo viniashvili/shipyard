@@ -993,6 +993,7 @@ impl RunView {
                 }))
                 .id("run-merge")
                 .kind(ActionKind::Primary)
+                .confirm_label("Merge")
                 .confirm(format!(
                     "Merge {} into {} in {}?",
                     run.branch, run.base_branch, project_path
@@ -1029,6 +1030,7 @@ impl RunView {
                 }))
                 .id("run-delete")
                 .kind(ActionKind::Ghost)
+                .confirm_label("Delete")
                 .confirm("Delete this run with its worktree, branch and artifacts?")
                 .destructive(true)
                 .child(icon(IconName::Trash, 14.0))

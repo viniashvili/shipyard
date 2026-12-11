@@ -7,10 +7,11 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, px};
 
 use crate::api::{ApiError, Client};
+use crate::components::confirm::{ConfirmDialog, ConfirmTone};
 use crate::components::icons::IconName;
 use crate::components::menu::{Menu, MenuItem};
 use crate::components::modal::{DialogSize, Modal, Overlay, dialog_body_width, layer};
-use crate::components::ui::{BtnKind, hint};
+use crate::components::ui::hint;
 use crate::state::AppState;
 use crate::theme::Theme;
 use crate::types::AgentDef;
@@ -18,8 +19,8 @@ use crate::types::{Layer, Library};
 use gpui::AppContext;
 
 use super::dialogs::{
-    AppCb, NameCb, btn_text, call_app, close_button, header_actions, header_button, icon_only,
-    run_cb, say, say_err,
+    AppCb, NameCb, call_app, close_button, header_actions, header_button, icon_only, run_cb, say,
+    say_err,
 };
 use super::edit_with_ai::{EditWithAiEvent, EditWithAiView};
 use super::library::{AgentForm, AgentFormEvent, AgentFormProps};
@@ -272,41 +273,20 @@ impl Render for EditDialogBody {
             }
         };
         let leave = self.switch_to.map(|to| {
-            Modal::new(
+            let cancel = run_cb(cx, |this: &mut Self, _, cx| {
+                this.switch_to = None;
+                cx.notify();
+            });
+            ConfirmDialog::new(
                 "Discard changes?",
-                run_cb(cx, |this: &mut Self, _, cx| {
-                    this.switch_to = None;
-                    cx.notify();
-                }),
+                cancel,
+                run_cb(cx, move |this: &mut Self, w, cx| this.set_how(to, w, cx)),
             )
-            .size(DialogSize::Sm)
-            .footer(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(btn_text(
-                        "keep",
-                        "Keep editing",
-                        BtnKind::Plain,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.switch_to = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(btn_text(
-                        "discard",
-                        "Discard",
-                        BtnKind::Danger,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(move |this, _, w, cx| this.set_how(to, w, cx)),
-                    )),
-            )
-            .child("Discard your unsaved changes?")
+            .message("Your unsaved edits will be lost.")
+            .cancel_label("Keep editing")
+            .confirm_label("Discard")
+            .tone(ConfirmTone::Danger)
+            .nested(true)
         });
         let delete = self.confirm_delete.then(|| {
             let name = self
@@ -314,47 +294,25 @@ impl Render for EditDialogBody {
                 .as_ref()
                 .map(|a| a.name.clone())
                 .unwrap_or_default();
-            Modal::new(
+            let cancel = run_cb(cx, |this: &mut Self, _, cx| {
+                this.confirm_delete = false;
+                cx.notify();
+            });
+            ConfirmDialog::new(
                 format!("Delete {name}?"),
+                cancel,
                 run_cb(cx, |this: &mut Self, _, cx| {
                     this.confirm_delete = false;
+                    if let Some(f) = &this.on_delete {
+                        f(cx);
+                    }
                     cx.notify();
                 }),
             )
-            .size(DialogSize::Sm)
-            .footer(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(btn_text(
-                        "cancel-del",
-                        "Cancel",
-                        BtnKind::Plain,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.confirm_delete = false;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(btn_text(
-                        "do-del",
-                        "Delete",
-                        BtnKind::Danger,
-                        false,
-                        true,
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.confirm_delete = false;
-                            if let Some(f) = &this.on_delete {
-                                f(cx);
-                            }
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(format!("Delete {name}?"))
+            .message("This can't be undone.")
+            .confirm_label("Delete")
+            .tone(ConfirmTone::Danger)
+            .nested(true)
         });
         div()
             .size_full()

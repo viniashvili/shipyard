@@ -16,11 +16,19 @@ Replace `wide: bool` + `tall: bool` with `Modal::size(DialogSize)` and `Modal::t
 - Dialogs that are not tall size to their content, up to the max.
 - Card: radius `radius+3` (10), 1px `border`, shadow 0 24 64 -20. Scrim: px 16, py 24.
 - Head: px 20, pt 18, pb 6, title 15px/600, close icon button on the right. Body: px 20, pt 12, pb 20, gap 20, scrolls. Foot: px 20, pt 14, pb 18, gap 10, pinned and never inside the scroll area.
-- Nested confirms (discard, delete) are `Sm` and render inline via `layer()`.
+- Nested confirms (discard, delete) are `Sm` and render inline via `layer()`; see Confirm dialog below.
 - Footer button order, left to right: [Delete (danger, left-aligned, only on edit)] [field error] spacer [secondary actions] Cancel, then the primary (`Light`) last. Cancel is `Plain`. The primary shows a busy label ("Saving…") and is disabled while busy.
 
+## Confirm dialog
+Every confirm uses `ConfirmDialog` (`components/confirm.rs`); never hand-build one from `Modal`. `confirm_dialog()` wraps it for `Action::confirm`.
+- Sm, no close X and no rules. Head px 20 pt 18, title 14px/600. Body px 20 pt 6, message 13px `text_dim` (omitted when empty). Foot px 20 pt 20 pb 16, gap 10, **right-aligned**: Cancel (`Plain`), any extra buttons, then the confirm button last.
+- Safe confirm is `Light`; destructive confirm is `DangerSolid` (solid `err`, text picked by `readable_on` for 4.5:1 in both themes: white on light, dark on dark). The tinted `Danger` is for in-page buttons only.
+- Copy: "Discard changes?" / "Your unsaved edits will be lost." / "Keep editing" + "Discard"; "Delete {name}?" / "This can't be undone." / Cancel + "Delete".
+- Nested in an editor: `.nested(true)` (half scrim) drawn through `layer(window, 120, ..)`. Esc and a scrim click cancel without closing the editor.
+- Keys: Esc cancels. Enter confirms only for `ConfirmTone::Safe` (key context `Confirm`, action `ConfirmDefault`); Danger never binds Enter. Both buttons are tab stops.
+
 ## Editor dialog pattern
-Used by the agent editor (`views/edit_dialog.rs` + `library/agent_form.rs`) and the skill editor (`views/skills/skill_dialog.rs`). Small prompts (group name, confirms, handoff's single textarea) stay plain `Modal`s. Helpers live in `views/dialogs/editor_layout.rs`; do not copy them.
+Used by the agent editor (`views/edit_dialog.rs` + `library/agent_form.rs`) and the skill editor (`views/skills/skill_dialog.rs`). Small prompts (group name, handoff's single textarea) stay plain `Modal`s. Helpers live in `views/dialogs/editor_layout.rs`; do not copy them.
 
 - **Shell**: `Modal::editor(title, close).flush(true).tag("Skill").actions(..)`. Lg, tall, ruled header and footer, body lays itself out.
 - **Header**: name (typed name for a new item, else "New skill/agent"), muted tag, then `header_actions()` holding, in order: outlined `header_button` (Edit with AI / Generate with AI / Edit manually; icon only below 520px body width, `icon_only`), a `Menu` "..." with the secondary actions (delete/hide, danger; omit the menu when there are none), and `close_button(busy, ..)` (inert while saving).

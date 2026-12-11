@@ -9,8 +9,8 @@ use gpui::{
 
 use gpui::prelude::FluentBuilder;
 
+use super::confirm::confirm_dialog;
 use super::icons::{IconName, icon};
-use super::modal::confirm_dialog;
 use crate::state::AppState;
 use crate::theme::{Theme, with_alpha};
 
@@ -394,6 +394,8 @@ pub struct Action {
     pub disabled: bool,
     /// Compact size.
     pub small: bool,
+    /// Label of the confirm button in the question dialog (default "Confirm").
+    pub confirm_label: Option<SharedString>,
     /// Runs on click (after confirmation).
     pub on_run: OnRun,
     id: ElementId,
@@ -410,6 +412,7 @@ impl Action {
             destructive: false,
             disabled: false,
             small: false,
+            confirm_label: None,
             on_run,
             id: ElementId::CodeLocation(*std::panic::Location::caller()),
         }
@@ -430,6 +433,12 @@ impl Action {
     /// Ask `question` before running.
     pub fn confirm(mut self, question: impl Into<SharedString>) -> Self {
         self.confirm = Some(question.into());
+        self
+    }
+
+    /// Label of the confirm button in the question dialog.
+    pub fn confirm_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.confirm_label = Some(label.into());
         self
     }
 
@@ -477,7 +486,8 @@ impl RenderOnce for Action {
         let ask = needs_confirm(&self.confirm, self.destructive, setting);
         let question = self.confirm.clone().unwrap_or_default();
         let on_run = self.on_run.clone();
-        let danger = self.kind == ActionKind::Danger;
+        let danger = self.kind == ActionKind::Danger || self.destructive;
+        let label = self.confirm_label.clone();
         Button::new(self.id)
             .kind(self.kind)
             .small(self.small)
@@ -485,9 +495,13 @@ impl RenderOnce for Action {
             .on_click(move |window, cx| {
                 if ask {
                     let run = on_run.clone();
-                    confirm_dialog(cx, question.clone(), danger, move |window, cx| {
-                        run(window, cx)
-                    });
+                    confirm_dialog(
+                        cx,
+                        question.clone(),
+                        label.clone(),
+                        danger,
+                        move |window, cx| run(window, cx),
+                    );
                 } else {
                     on_run(window, cx);
                 }

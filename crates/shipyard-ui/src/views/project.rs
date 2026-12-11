@@ -475,6 +475,7 @@ impl ProjectView {
                     Action::new(remove)
                         .id("project-remove")
                         .kind(ActionKind::Danger)
+                        .confirm_label("Remove")
                         .confirm(format!("Remove {} from Shipyard?", project.name))
                         .child("Remove project"),
                 ),

@@ -4,12 +4,12 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, FocusHandle, FontWeight, Global,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
+    AnyElement, AnyView, App, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use super::badge::{ActionKind, Button, IconButton};
+use super::badge::IconButton;
 use super::icons::IconName;
 use super::menu::MenuItem;
 use crate::app::CloseDialog;
@@ -365,60 +365,6 @@ impl Overlay {
         cx.default_global::<Overlay>().context = None;
         cx.refresh_windows();
     }
-}
-
-/// The question dialog behind [`confirm_dialog`].
-struct ConfirmView {
-    question: SharedString,
-    danger: bool,
-    on_confirm: OnClose,
-}
-
-impl Render for ConfirmView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let on_confirm = self.on_confirm.clone();
-        let close: OnClose = Rc::new(|_, cx| Overlay::close(cx));
-        let cancel = close.clone();
-        Modal::new("Are you sure?", close)
-            .size(DialogSize::Sm)
-            .footer(
-                div()
-                    .flex()
-                    .gap(px(10.0))
-                    .child(
-                        Button::label("confirm-yes", "Confirm")
-                            .kind(if self.danger {
-                                ActionKind::Danger
-                            } else {
-                                ActionKind::Primary
-                            })
-                            .on_click(move |window, cx| {
-                                Overlay::close(cx);
-                                on_confirm(window, cx);
-                            }),
-                    )
-                    .child(
-                        Button::label("confirm-no", "Cancel")
-                            .on_click(move |window, cx| cancel(window, cx)),
-                    ),
-            )
-            .child(div().text_size(px(13.5)).child(self.question.clone()))
-    }
-}
-
-/// Ask `question` in a dialog and run `on_confirm` if the user agrees.
-pub fn confirm_dialog(
-    cx: &mut App,
-    question: impl Into<SharedString>,
-    danger: bool,
-    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
-) {
-    let view = cx.new(|_| ConfirmView {
-        question: question.into(),
-        danger,
-        on_confirm: Rc::new(on_confirm),
-    });
-    Overlay::open_modal(cx, view.into());
 }
 
 #[cfg(test)]

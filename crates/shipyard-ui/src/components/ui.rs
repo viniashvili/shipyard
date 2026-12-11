@@ -16,6 +16,9 @@ pub enum BtnKind {
     Ghost,
     /// `.btn.danger`: red.
     Danger,
+    /// Solid red for the confirm button of a destructive dialog (the tinted `Danger` reads as disabled
+    /// next to `Plain` there).
+    DangerSolid,
 }
 
 /// Colours of a button: normal and hover state.
@@ -57,6 +60,10 @@ pub fn btn_palette(t: &Theme, kind: BtnKind) -> BtnPalette {
             gpui::white(),
             t.err,
         ),
+        BtnKind::DangerSolid => {
+            let fg = readable_on(t.err, &[gpui::white(), t.accent_fg]);
+            (t.err, fg, t.err, with_alpha(t.err, 0.88), fg, t.err)
+        }
     };
     BtnPalette {
         bg,
@@ -66,6 +73,34 @@ pub fn btn_palette(t: &Theme, kind: BtnKind) -> BtnPalette {
         hover_fg,
         hover_border,
     }
+}
+
+/// WCAG relative luminance of an opaque colour.
+fn luminance(c: Hsla) -> f32 {
+    let c = c.to_rgb();
+    let lin = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG contrast ratio between two colours (1 to 21).
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The candidate text colour with the best contrast on `bg`.
+pub fn readable_on(bg: Hsla, candidates: &[Hsla]) -> Hsla {
+    candidates
+        .iter()
+        .copied()
+        .max_by(|a, b| contrast_ratio(*a, bg).total_cmp(&contrast_ratio(*b, bg)))
+        .unwrap_or_else(gpui::white)
 }
 
 /// Tone of a `.note`.
@@ -103,4 +138,38 @@ pub fn field_label(t: &Theme, text: impl Into<SharedString>) -> Div {
         .font_weight(FontWeight(550.0))
         .text_color(t.text_dim)
         .child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{Accent, Appearance, Density, FontSize, ThemeMode};
+
+    fn theme(mode: ThemeMode) -> Theme {
+        Theme::build(
+            &Appearance {
+                theme: mode,
+                accent: Accent::Silver,
+                density: Density::Comfortable,
+                font_size: FontSize::Medium,
+                reduced_motion: false,
+            },
+            true,
+        )
+    }
+
+    #[test]
+    fn solid_danger_text_is_readable_in_both_themes() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let t = theme(mode);
+            let p = btn_palette(&t, BtnKind::DangerSolid);
+            assert!(contrast_ratio(p.fg, p.bg) >= 4.5, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn contrast_ratio_extremes() {
+        let r = contrast_ratio(gpui::white(), gpui::black());
+        assert!((r - 21.0).abs() < 0.1);
+    }
 }
