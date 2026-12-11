@@ -6,8 +6,6 @@ description: Lessons learned in this project from earlier work: commands, conven
 
 Kept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.
 
-- The Library tab URL is `/library?tab=skills`; `/library/skills` is not a route (it falls back to Agents)
-- Global skills are stored at `$ORCH_HOME/library/skills/<name>/`; files placed in a run worktree can't be hidden via `.git/info/exclude` (shared by all worktrees), so the engine tracks and removes them before commit (`placed` / `take_guides_out`)
 - rustfmt needs `--edition 2024` (let-chains); if missing run `rustup component add rustfmt`, then `cargo fmt` works workspace-wide (rustfmt not installed by default)
 - Cargo target dir is `~/.agents-orchestrator/cache/<project>/cargo-target`, not ./target; find the binary with `cargo metadata`
 - Refactor API check: `scripts/api-snapshot.sh <binary> <outdir>` then `diff -r` against a baseline built from `git archive HEAD` in a scratch dir (built-in agent `path` values differ by binary location; ignore them)
@@ -36,3 +34,5 @@ Kept by Shipyard's orchestrator from real runs: each rule came from something th
 - The agent edit dialog's header, mode toggle and delete live in views/edit_dialog.rs (EditDialogBody); library/agent_form.rs with bare:true is only its body
 - Editor dialogs (agent, skill) share layout helpers in views/dialogs/editor_layout.rs and the 'Editor dialog pattern' in docs/gpui-design-standards.md; extend those instead of copying layout into a new editor
 - All confirms go through components/confirm.rs ConfirmDialog (Safe tone binds Enter, destructive doesn't); don't build ad-hoc confirm modals
+- A GPUI element's size measuring runs outside its text settings: read font and line height in request_layout first (the text input jumped otherwise)
+- Popups that close on any outside mouse-down need PopupToggle (components/menu.rs) so the trigger can close them; Menu and Select already use it
