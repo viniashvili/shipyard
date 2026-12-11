@@ -157,7 +157,7 @@ Write one agent definition with these fields:
 - model: one of opus, sonnet, haiku. Prefer sonnet.
 - effort: optional, one of low, medium, high, xhigh, max. Omit it for haiku.
 - tools: a list from Read, Glob, Grep, Write, Edit, Bash, Skill, WebSearch, WebFetch, NotebookEdit. Give every tool unless the request asks to restrict the agent (e.g. read-only reviewers get Read, Glob, Grep). Skill lets the agent use the project's Claude Code skills.
-- prompt: a markdown role prompt written in the second person (\"You are ...\"), covering responsibilities and how to report.";
+- prompt: a markdown role prompt written in the second person (\"You are ...\"), covering: its responsibilities; when its work counts as done (the checks it runs); the exact form of what it hands back (e.g. a file with file:line, severity and fix per finding, or a short report); and what to do when it is blocked (say what it tried and what stopped it, never leave half-done changes unflagged). Keep it self-contained: the agent sees only its brief, not earlier conversation.";
 
 fn name_list(names: &[String]) -> String {
     names.join(", ")

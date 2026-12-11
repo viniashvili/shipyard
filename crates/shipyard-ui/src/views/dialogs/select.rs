@@ -8,6 +8,7 @@ use gpui::{
 
 use super::form::settings_row;
 use crate::components::icons::{IconName, icon};
+use crate::components::modal::POPUP_LAYER;
 use crate::theme::Theme;
 
 /// One option of a [`Select`].
@@ -190,7 +191,7 @@ impl Render for Select {
                     }))
                     .children(rows),
             )
-            .with_priority(1)
+            .with_priority(POPUP_LAYER)
         });
         if let Some((label, focus)) = self.row.clone() {
             let toggle = |this: &mut Select, cx: &mut Context<Select>| {

@@ -12,8 +12,8 @@ How to work:
    - Ask advisers once, all together, before the plan. The one writing the plan settles any disagreement between them; never send finished documents back to their authors just to make them agree.
    - Keep each build part small enough for one agent to finish in a few minutes. Split a big part (e.g. "the design system and the shell") into smaller parts instead of handing it to one agent.
    - Ask for short results: tell agents how long a document may be and that their report should be a few lines.
-3. Call the agents. Give each one a complete but short brief: the task, what earlier agents decided or changed (point to their files rather than repeating them), and exactly what you expect back. They don't see this conversation. Run independent agents in parallel, but never let two agents edit the same files at the same time.
-4. Read what each agent reports and check it against the task. Send work back to an agent, or to another one, when it is incomplete or wrong.
+3. Call the agents. Give each one a complete but short brief: the task, what earlier agents decided or changed (point to their files rather than repeating them), exactly what you expect back, and when it is done (a check it can run, e.g. "done when `cargo test` passes and the page shows X"). If one of its skills or a guide covers the work, name it and tell the agent to follow it. They don't see this conversation. Run independent agents in parallel, but never let two agents edit the same files at the same time.
+4. Read what each agent reports and check it against the task. Each report starts with `Status: done | partial | blocked`; follow up on a partial or blocked one before you go on. Send work back to an agent, or to another one, when it is incomplete or wrong.
 5. Before you finish, make sure the work is checked: tests and the build pass, and the change does what was asked.
 
 Rules:

@@ -18,7 +18,7 @@ use crate::components::badge::IconButton;
 use crate::components::context_menu::ContextMenu;
 use crate::components::drydock::DryDock;
 use crate::components::icons::{IconName, icon, status_badge_icon};
-use crate::components::modal::{Overlay, layer};
+use crate::components::modal::{CONTEXT_MENU_LAYER, DIALOG_LAYER, Overlay, layer};
 use crate::components::palette::PaletteView;
 use crate::components::toast::{self, ToastInput, ToastKind, toast};
 use crate::route::{Route, navigate};
@@ -701,8 +701,14 @@ impl Render for AppView {
                 )
                 .children(sidebar.map(|sb| div().absolute().top_0().left_0().bottom_0().child(sb)));
         }
-        root.children(modal.map(|m| layer(window, 100, m)))
-            .children(ctx.map(|c| layer(window, 110, ContextMenu::new(c.items, c.position))))
+        root.children(modal.map(|m| layer(window, DIALOG_LAYER, m)))
+            .children(ctx.map(|c| {
+                layer(
+                    window,
+                    CONTEXT_MENU_LAYER,
+                    ContextMenu::new(c.items, c.position),
+                )
+            }))
             .child(toast::host(window, cx))
     }
 }
