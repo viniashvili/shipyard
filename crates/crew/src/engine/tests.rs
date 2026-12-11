@@ -243,8 +243,23 @@ fn agents_are_listed_by_group_in_library_order() {
         agents.insert(n.to_string(), a);
     }
     assert_eq!(
-        agent_list(&agents),
+        agent_list(&agents, &[], &IndexMap::new()),
         "## Engineering\n- engineer: engineer role\n- frontend: frontend role\n\n## Quality\n- tester: tester role\n\n## C-level\n- cto: cto role\n\n## Other\n- helper: helper role"
+    );
+}
+
+#[test]
+fn agent_list_shows_the_skills_each_agent_starts_with() {
+    let agents: IndexMap<String, AgentDef> = [("eng".to_string(), agent("eng", &[]))].into();
+    let attached: IndexMap<String, Vec<String>> = [(
+        "eng".to_string(),
+        vec!["rust-style".into(), "missing".into()],
+    )]
+    .into();
+    assert_eq!(
+        agent_list(&agents, &["rust-style".into()], &attached),
+        "## Other\n- eng: eng role (skills: rust-style)",
+        "only installed skills are listed"
     );
 }
 

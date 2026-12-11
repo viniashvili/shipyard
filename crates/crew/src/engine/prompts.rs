@@ -43,7 +43,8 @@ impl Engine {
             format!("- Shared artifacts directory (specs, plans, reports for the other agents): {}", artifacts.display()),
             "- Do not run git commands that change history or branches (commit, merge, rebase, checkout, reset, stash, push). Shipyard commits the work.".into(),
             "- Be quick: read only what the task needs, and write only what someone will use. A document is as short as it can be (decisions and facts, no essays, no restating the brief); nobody reads the long version.".into(),
-            "- End with a short report for the orchestrator, a few lines: what you did, how you checked it, and anything left open. It reads your files when it needs the details.".into(),
+            "- End with a short report for the orchestrator in this form (one line each, more only for a list), so it can tell at once how the work went; it reads your files when it needs the details:\n  Status: done | partial | blocked\n  Files changed: <paths, or none>\n  Checked: <the command or check you ran, and its result>\n  Open: <what is left or doubtful, or none>".into(),
+            "- If you can't finish, stop and report `Status: partial` or `blocked`: what you tried, what stopped you, and the approach you'd try next. Never leave half-done changes without listing them under Open.".into(),
             "- If a skill's advice conflicts with this project's own rules (your part in this project, the lessons, CLAUDE.md), the project's rules win.".into(),
             "- If you had to find out something about this project that would have saved you time (a command, a quirk, a convention), add it as a last line: `Lesson: <one short rule>`.".into(),
         ];
@@ -73,13 +74,18 @@ impl Engine {
         lines.join("\n")
     }
 
-    pub(super) fn orchestrator_prompt(&self, ctx: &Ctx) -> String {
+    pub(super) fn orchestrator_prompt(
+        &self,
+        ctx: &Ctx,
+        installed: &[String],
+        attached: &IndexMap<String, Vec<String>>,
+    ) -> String {
         let mut parts = vec![include_str!("../../prompts/orchestrator.md").to_string()];
         let agents = load_project_agents(&ctx.project);
         parts.push(if agents.is_empty() {
             "# Your agents\nYou have no agents of your own yet: use general-purpose.".into()
         } else {
-            format!("# Your agents, by group\n{}\n\nLeadership and C-level agents advise: ask them, once and all together, when a task needs a decision on approach, scope, cost or direction, and give their answers to the agents doing the work.", agent_list(&agents))
+            format!("# Your agents, by group\n{}\n\nLeadership and C-level agents advise: ask them, once and all together, when a task needs a decision on approach, scope, cost or direction, and give their answers to the agents doing the work.", agent_list(&agents, installed, attached))
         });
         let mut notes = vec![format!(
             "- The project's worktree (your working directory): {}",
@@ -246,8 +252,13 @@ pub(super) fn installed_skills(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The agents as a list under group headings, in the library's group order; ungrouped ones last.
-pub(super) fn agent_list(agents: &IndexMap<String, AgentDef>) -> String {
+/// The agents as a list under group headings, in the library's group order; ungrouped ones last. Each shows the
+/// skills it starts with, so the orchestrator can tell it which one to follow.
+pub(super) fn agent_list(
+    agents: &IndexMap<String, AgentDef>,
+    installed: &[String],
+    attached: &IndexMap<String, Vec<String>>,
+) -> String {
     let mut groups: Vec<Option<&str>> = vec![];
     for g in agents.values().map(|a| a.group.as_deref()) {
         if !groups.contains(&g) {
@@ -268,7 +279,10 @@ pub(super) fn agent_list(agents: &IndexMap<String, AgentDef>) -> String {
             let lines: Vec<String> = agents
                 .values()
                 .filter(|a| a.group.as_deref() == *g)
-                .map(|a| format!("- {}: {}", a.name, a.description))
+                .map(|a| match agent_skill_names(a, installed, attached) {
+                    s if s.is_empty() => format!("- {}: {}", a.name, a.description),
+                    s => format!("- {}: {} (skills: {})", a.name, a.description, s.join(", ")),
+                })
                 .collect();
             format!("## {}\n{}", g.unwrap_or("Other"), lines.join("\n"))
         })

@@ -437,6 +437,7 @@ impl Engine {
             .clone()
             .unwrap_or_else(|| resolve_chat_model(None, ctx.config.models.as_ref(), &ctx.settings));
         let tools = session_tools(&agents, &installed, &attached);
+        let system_prompt = self.orchestrator_prompt(ctx, &installed, &attached);
 
         let base_commit = ctx.run.lock().base_commit.clone();
         let earlier_work = git::head_commit(&ctx.worktree).await? != base_commit;
@@ -464,6 +465,7 @@ impl Engine {
             .run_orchestrator(
                 ctx,
                 &model,
+                &system_prompt,
                 &tools,
                 &agents_file,
                 &models,
@@ -491,6 +493,7 @@ impl Engine {
             self.run_orchestrator(
                 ctx,
                 &model,
+                &system_prompt,
                 &tools,
                 &agents_file,
                 &models,
@@ -511,6 +514,7 @@ impl Engine {
         self: &Arc<Self>,
         ctx: &Ctx,
         model: &str,
+        system_prompt: &str,
         tools: &[String],
         agents_file: &Path,
         models: &HashMap<String, String>,
@@ -585,7 +589,7 @@ impl Engine {
             tokio::task::spawn_blocking(move || write_guard(&dir)).await??
         };
         let res = claude::run_agent(AgentCall {
-            system_prompt: self.orchestrator_prompt(ctx),
+            system_prompt: system_prompt.to_string(),
             cwd: ctx.worktree.clone(),
             prompt,
             model: model.to_string(),
