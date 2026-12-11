@@ -152,51 +152,6 @@ pub(crate) fn skills_value(names: &[String]) -> String {
     out
 }
 
-/// "Fix 2 fields to save" / "Fix 1 field to save".
-pub(crate) fn fix_text(count: usize) -> String {
-    format!(
-        "Fix {count} {} to save",
-        if count == 1 { "field" } else { "fields" }
-    )
-}
-
-/// What the footer's left slot says. The first match wins.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FootHint {
-    /// The server refused the save.
-    ServerError(String),
-    /// Fields fail validation after a save attempt.
-    Fix(usize),
-    /// Edits not saved yet.
-    Unsaved,
-    /// Customising a built-in agent.
-    Customize,
-    /// Nothing to say.
-    Empty,
-}
-
-/// Pick the footer's left slot: server error, then field errors, then unsaved changes, then the
-/// customize hint.
-pub(crate) fn footer_hint(
-    server_error: Option<&str>,
-    submitted: bool,
-    error_count: usize,
-    dirty: bool,
-    customize: bool,
-) -> FootHint {
-    if let Some(e) = server_error {
-        FootHint::ServerError(e.to_string())
-    } else if submitted && error_count > 0 {
-        FootHint::Fix(error_count)
-    } else if dirty {
-        FootHint::Unsaved
-    } else if customize {
-        FootHint::Customize
-    } else {
-        FootHint::Empty
-    }
-}
-
 /// Why a group name can't be used, if it can't.
 pub(crate) fn group_name_clash(name: &str, taken: &[String]) -> Option<String> {
     let t = name.trim();
@@ -270,26 +225,6 @@ mod tests {
             skills_value(&n(&["review", "tdd", "a", "b"])),
             "review, tdd +2"
         );
-    }
-
-    #[test]
-    fn footer_hint_priority() {
-        use FootHint::*;
-        assert_eq!(
-            footer_hint(Some("boom"), true, 2, true, true),
-            ServerError("boom".into())
-        );
-        assert_eq!(footer_hint(None, true, 2, true, true), Fix(2));
-        assert_eq!(
-            footer_hint(None, false, 2, true, true),
-            Unsaved,
-            "errors show only after a save attempt"
-        );
-        assert_eq!(footer_hint(None, true, 0, true, true), Unsaved);
-        assert_eq!(footer_hint(None, false, 0, false, true), Customize);
-        assert_eq!(footer_hint(None, false, 0, false, false), Empty);
-        assert_eq!(fix_text(1), "Fix 1 field to save");
-        assert_eq!(fix_text(2), "Fix 2 fields to save");
     }
 
     #[test]

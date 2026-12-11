@@ -19,6 +19,15 @@ Replace `wide: bool` + `tall: bool` with `Modal::size(DialogSize)` and `Modal::t
 - Nested confirms (discard, delete) are `Sm` and render inline via `layer()`.
 - Footer button order, left to right: [Delete (danger, left-aligned, only on edit)] [field error] spacer [secondary actions] Cancel, then the primary (`Light`) last. Cancel is `Plain`. The primary shows a busy label ("Saving…") and is disabled while busy.
 
+## Editor dialog pattern
+Used by the agent editor (`views/edit_dialog.rs` + `library/agent_form.rs`) and the skill editor (`views/skills/skill_dialog.rs`). Small prompts (group name, confirms, handoff's single textarea) stay plain `Modal`s. Helpers live in `views/dialogs/editor_layout.rs`; do not copy them.
+
+- **Shell**: `Modal::editor(title, close).flush(true).tag("Skill").actions(..)`. Lg, tall, ruled header and footer, body lays itself out.
+- **Header**: name (typed name for a new item, else "New skill/agent"), muted tag, then `header_actions()` holding, in order: outlined `header_button` (Edit with AI / Generate with AI / Edit manually; icon only below 520px body width, `icon_only`), a `Menu` "..." with the secondary actions (delete/hide, danger; omit the menu when there are none), and `close_button(busy, ..)` (inert while saving).
+- **Body**: `editor_columns(t, id, left, EditorBody{..})`. Left 300px: stacked fields, compact settings rows (`settings_row`), scrolls on its own. 1px vertical rule. Right: caption, live count (words/chars) and a big editor that fills the height; validation error under it. Below 680px (`stacked`) it becomes one scrolling column with a 320px editor.
+- **Footer**: `EditorFooter{..}.render(t)`: hint slot left, optional extra buttons, Cancel (outlined) and Save (primary). Hint comes from `footer_hint`: server error, else "Fix N fields to save" after a save attempt, else "Unsaved changes" only when dirty, else (customize) "Saving creates your own version", else empty. Save shows a busy label and is disabled while busy.
+- **States**: loading and load-failed are padded notes inside the flush body (with Retry). Closing a dirty editor asks "Discard changes?" (Sm, inline via `layer()`); delete confirms the same way. The AI/draft mode replaces the body, not the dialog.
+
 ## Controls
 - Button: py `pad_btn_y` (6), px 12, gap 7, text `font_size-1` (12.5), weight 550, radius 7. Small: py 3, px 9, 12.5px. Icon button 28x28.
 - Text input: px 11, py 8, radius 7, border `border2`, 3px accent ring on focus. One line is about 37px (15 line height + 16 pad + 2 border).

@@ -12,7 +12,7 @@ use crate::components::badge::{Action, ActionKind};
 use crate::components::icons::{IconName, icon};
 use crate::components::input::{TextArea, TextInput};
 use crate::components::modal::{DialogSize, Modal, Overlay, dialog_body_width};
-use crate::components::ui::{BtnKind, NoteTone, field_label, hint};
+use crate::components::ui::{BtnKind, NoteTone, hint};
 use crate::groups::GROUPS;
 use crate::models::{
     CUSTOM, EFFORT_LEVELS, MODELS, default_effort_label, effort_levels, model_info, resolve_model,
@@ -23,12 +23,12 @@ use crate::types::{AgentDef, GeneratedAgent, Layer};
 
 use super::cards::layer_tag;
 use super::logic::{
-    AgentErrors, FootHint, TOOLS, agent_errors, effort_after_model, fix_text, footer_hint, slugify,
-    tools_value, word_count, words_label,
+    AgentErrors, TOOLS, agent_errors, effort_after_model, slugify, tools_value, word_count,
+    words_label,
 };
 use crate::views::dialogs::{
-    Select, SelectEvent, SelectOption, btn_text, field, field_error, note, run_cb, say_err,
-    settings_row,
+    EditorBody, EditorFooter, Select, SelectEvent, SelectOption, btn_text, editor_columns, field,
+    field_error, foot_hint, footer_hint, note, run_cb, say_err, settings_row, stacked,
 };
 use crate::views::skills::{SkillPicker, SkillPickerEvent};
 
@@ -465,32 +465,16 @@ impl AgentForm {
         let t = Theme::get(cx).clone();
         let count = self.errors(cx).count();
         let dirty = self.is_dirty(cx);
-        let hint_slot = match footer_hint(
-            self.server_error.as_deref(),
-            self.submitted,
-            count,
-            dirty,
-            self.props.customize,
-        ) {
-            FootHint::ServerError(e) => div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .text_color(t.err_fg)
-                .child(icon(IconName::AlertTriangle, 13.0).flex_none())
-                .child(div().min_w_0().line_clamp(2).text_ellipsis().child(e)),
-            FootHint::Fix(n) => div().child(field_error(&t, fix_text(n))),
-            FootHint::Unsaved => div()
-                .text_size(px(12.5))
-                .text_color(t.text_dim)
-                .child("Unsaved changes"),
-            FootHint::Customize => div()
-                .text_size(px(12.5))
-                .text_color(t.text_dim)
-                .child("Saving creates your own version"),
-            FootHint::Empty => div(),
-        };
+        let hint_slot = foot_hint(
+            &t,
+            footer_hint(
+                self.server_error.as_deref(),
+                self.submitted,
+                count,
+                dirty,
+                self.props.customize,
+            ),
+        );
         let delete_global =
             self.props
                 .agent
@@ -522,30 +506,19 @@ impl AgentForm {
                     act.child("Delete global version")
                 });
 
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(div().flex_1().min_w_0().child(hint_slot))
-            .children(delete_global)
-            .child(btn_text(
-                "cancel",
-                "Cancel",
-                BtnKind::Plain,
-                false,
-                !self.busy,
-                &t,
-                cx.listener(|this, _, _, cx| this.cancel(cx)),
-            ))
-            .child(btn_text(
-                "save",
-                if self.busy { "Saving…" } else { "Save" },
-                BtnKind::Light,
-                false,
-                !self.busy && (dirty || !self.props.bare),
-                &t,
-                cx.listener(|this, _, _, cx| this.save(cx)),
-            ))
+        EditorFooter {
+            hint: hint_slot,
+            extra: delete_global
+                .map(|d| d.into_any_element())
+                .into_iter()
+                .collect(),
+            cancel_enabled: !self.busy,
+            save_label: if self.busy { "Saving…" } else { "Save" },
+            save_enabled: !self.busy && (dirty || !self.props.bare),
+            on_cancel: cx.listener(|this, _, _, cx| this.cancel(cx)),
+            on_save: cx.listener(|this, _, _, cx| this.save(cx)),
+        }
+        .render(&t)
     }
 
     /// The Tools settings row, with the chip grid and the "No tools" note under it.
@@ -652,7 +625,7 @@ impl Render for AgentForm {
         let custom = self.custom;
         let bare = self.props.bare;
         // Two columns in a wide dialog; one scrolling column in a narrow one and on the inline page.
-        let stacked = !bare || dialog_body_width(window, DialogSize::Lg) < px(680.0);
+        let stacked_cols = !bare || stacked(dialog_body_width(window, DialogSize::Lg));
 
         let name_control: AnyElement = if locked {
             div()
@@ -732,11 +705,8 @@ impl Render for AgentForm {
 
         let left_content = div()
             .flex()
-            .flex_none()
             .flex_col()
             .gap(px(16.0))
-            .px(px(20.0))
-            .py(px(16.0))
             .child(name_field)
             .child(field(&t, "Description", self.desc_in.clone(), None))
             .child(model_block)
@@ -746,35 +716,19 @@ impl Render for AgentForm {
         self.prompt_in
             .update(cx, |p, _| p.set_invalid(prompt_error.is_some()));
         let words = words_label(word_count(self.prompt_in.read(cx).value()));
-        let editor_box = div()
-            .flex()
-            .flex_col()
-            .when(stacked, |d| d.flex_none().h(px(320.0)))
-            .when(!stacked, |d| d.flex_1().min_h(px(160.0)))
-            .child(self.prompt_in.clone());
-        let right = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .px(px(20.0))
-            .py(px(16.0))
-            .when(stacked, |d| d.flex_none().w_full())
-            .when(!stacked, |d| d.flex_1().min_w_0().h_full())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .child(div().flex_1().child(field_label(&t, "Prompt")))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(t.text_dim)
-                            .child(words),
-                    ),
-            )
-            .child(editor_box)
-            .children(prompt_error.map(|e| field_error(&t, e)));
+        let columns = editor_columns(
+            &t,
+            "agent-form-body",
+            left_content,
+            EditorBody {
+                label: "Prompt",
+                meta: words,
+                editor: self.prompt_in.clone().into_any_element(),
+                error: prompt_error,
+                stacked: stacked_cols,
+                fill: bare,
+            },
+        );
 
         let header = (!bare).then(|| {
             let title = if self.props.customize {
@@ -858,35 +812,6 @@ impl Render for AgentForm {
             .child("Your unsaved changes will be lost.")
         });
 
-        let body = if stacked {
-            div()
-                .id("agent-form-body")
-                .flex()
-                .flex_col()
-                .w_full()
-                .when(bare, |d| d.size_full().overflow_y_scroll())
-                .child(left_content)
-                .child(div().flex_none().h(px(1.0)).w_full().bg(t.border))
-                .child(right)
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .size_full()
-                .child(
-                    div()
-                        .id("agent-form-left")
-                        .flex_none()
-                        .w(px(300.0))
-                        .h_full()
-                        .overflow_y_scroll()
-                        .child(left_content),
-                )
-                .child(div().flex_none().w(px(1.0)).h_full().bg(t.border))
-                .child(right)
-                .into_any_element()
-        };
-
         div()
             .flex()
             .flex_col()
@@ -900,7 +825,7 @@ impl Render for AgentForm {
                     "Saving creates your own version; the built-in one stays as it is.",
                 )
             }))
-            .child(body)
+            .child(columns)
             .children((!bare).then(|| self.foot(cx)))
             .children(discard.map(|m| crate::components::modal::layer(window, 120, m)))
     }

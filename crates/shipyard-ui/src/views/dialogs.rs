@@ -8,10 +8,15 @@ use crate::api::ApiError;
 use crate::components::toast::{ToastInput, ToastKind, toast};
 
 mod add_project;
+mod editor_layout;
 mod form;
 mod select;
 
 pub use add_project::AddProjectDialog;
+pub(crate) use editor_layout::{
+    EditorBody, EditorFooter, close_button, editor_columns, foot_hint, footer_hint, header_actions,
+    header_button, icon_only, stacked,
+};
 pub(crate) use form::{
     AppCb, NameCb, btn, btn_text, checkbox, field, field_error, note, run_cb, settings_row,
     soft_group, switch, value_cb,
