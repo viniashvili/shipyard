@@ -153,6 +153,7 @@ impl LibraryEditor {
         let props = EditDialogProps {
             customize: def.source == Layer::Builtin,
             current: Some(def),
+            hide: !own,
             project_id: None,
             existing_names: self.names(),
             on_saved: Rc::new(move |n, cx| {

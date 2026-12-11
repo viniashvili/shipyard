@@ -27,6 +27,7 @@ pub use install::InstallSkillDialog;
 use logic::{card_meta, source_tag};
 pub(crate) use logic::{slug, toggle_in};
 pub use picker::SkillPicker;
+pub(crate) use picker::SkillPickerEvent;
 pub use skill_dialog::SkillDialog;
 
 /// What a skill dialog did, so the grid can reload and toast.

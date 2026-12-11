@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Context, ElementId, FontWeight, IntoElement, SharedString, Stateful, Window,
-    div, px,
+    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
+    SharedString, Stateful, Window, div, point, px, relative,
 };
 
 use crate::components::icons::{IconName, icon};
@@ -121,6 +121,66 @@ pub(crate) fn field(
         .child(field_label(t, label))
         .child(control)
         .children(error.map(|e| field_error(t, e)))
+}
+
+/// One line of the agent form's settings list: label left, value and a chevron right. Focusable;
+/// click, Enter and Space all run `on_activate`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settings_row(
+    id: impl Into<ElementId>,
+    focus: &FocusHandle,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    value_color: Hsla,
+    lead: Option<AnyElement>,
+    chevron: IconName,
+    on_activate: WindowCb,
+    t: &Theme,
+) -> Stateful<gpui::Div> {
+    let (hover, accent) = (t.tint_hover, t.accent);
+    let ring = gpui::BoxShadow {
+        color: t.accent_soft,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(3.0),
+        inset: false,
+    };
+    let on_key = on_activate.clone();
+    div()
+        .id(id)
+        .track_focus(focus)
+        .tab_stop(true)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .w_full()
+        .h(px(36.0))
+        .border_t_1()
+        .border_color(t.border)
+        .text_size(px(13.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .focus_visible(move |s| s.border_color(accent).shadow(vec![ring]))
+        .on_click(move |_, window, cx| on_activate(window, cx))
+        .on_key_down(move |ev, window, cx| {
+            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                on_key(window, cx);
+            }
+        })
+        .child(div().flex_none().text_color(t.text_dim).child(label.into()))
+        .child(div().flex_1())
+        .children(lead)
+        .child(
+            div()
+                .min_w_0()
+                .max_w(relative(0.6))
+                .truncate()
+                .text_color(value_color)
+                .child(value.into()),
+        )
+        .child(icon(chevron, 12.0).text_color(t.text_faint))
 }
 
 /// A soft group box with a legend (`.dialog.soft .group`).
