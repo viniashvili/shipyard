@@ -2,12 +2,13 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Context, EventEmitter, FocusHandle, IntoElement, Render, SharedString, Window, deferred, div,
-    px,
+    Context, EventEmitter, FocusHandle, IntoElement, MouseButton, MouseDownEvent, Render,
+    SharedString, Window, deferred, div, px,
 };
 
 use super::form::settings_row;
 use crate::components::icons::{IconName, icon};
+use crate::components::menu::PopupToggle;
 use crate::components::modal::POPUP_LAYER;
 use crate::theme::Theme;
 
@@ -54,7 +55,7 @@ pub(crate) struct Select {
     id: SharedString,
     options: Vec<SelectOption>,
     value: String,
-    open: bool,
+    open: PopupToggle,
     enabled: bool,
     width: Option<f32>,
     /// Row mode: a settings row with this label instead of a field box.
@@ -70,7 +71,7 @@ impl Select {
             id: id.into(),
             options,
             value: value.to_string(),
-            open: false,
+            open: PopupToggle::default(),
             enabled: true,
             width: None,
             row: None,
@@ -110,9 +111,14 @@ impl Select {
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
         if !enabled {
-            self.open = false;
+            self.open.close();
         }
         cx.notify();
+    }
+
+    /// The trigger was pressed: lets a second click on it close the list (see [`PopupToggle`]).
+    fn press(&mut self, ev: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.open.press(ev.position);
     }
 
     fn label(&self) -> String {
@@ -141,7 +147,7 @@ pub(crate) fn short_label_for(options: &[SelectOption], value: &str) -> String {
 impl Render for Select {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = Theme::get(cx).clone();
-        let open = self.open;
+        let open = self.open.is_open();
         let enabled = self.enabled;
         let id = self.id.clone();
         let list = open.then(|| {
@@ -162,7 +168,7 @@ impl Render for Select {
                             .hover(move |s| s.bg(t.tint_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.value = value.clone();
-                                this.open = false;
+                                this.open.close();
                                 cx.emit(SelectEvent::Change(value.clone()));
                                 cx.notify();
                             }))
@@ -185,8 +191,8 @@ impl Render for Select {
                     .border_color(t.border2)
                     .bg(t.surface)
                     .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.open = false;
+                    .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        this.open.dismiss_outside(ev.position);
                         cx.notify();
                     }))
                     .children(rows),
@@ -195,27 +201,30 @@ impl Render for Select {
         });
         if let Some((label, focus)) = self.row.clone() {
             let toggle = |this: &mut Select, cx: &mut Context<Select>| {
-                this.open = !this.open;
+                this.open.click();
                 cx.notify();
             };
             return div()
                 .relative()
                 .w_full()
-                .child(settings_row(
-                    id,
-                    &focus,
-                    label,
-                    self.label(),
-                    t.text,
-                    None,
-                    if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    },
-                    super::form::run_cb(cx, move |this: &mut Select, _, cx| toggle(this, cx)),
-                    &t,
-                ))
+                .child(
+                    settings_row(
+                        id,
+                        &focus,
+                        label,
+                        self.label(),
+                        t.text,
+                        None,
+                        if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        },
+                        super::form::run_cb(cx, move |this: &mut Select, _, cx| toggle(this, cx)),
+                        &t,
+                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(Select::press)),
+                )
                 .children(list)
                 .into_any_element();
         }
@@ -240,10 +249,12 @@ impl Render for Select {
                     .text_size(t.font_size)
                     .text_color(t.text)
                     .when(enabled, |d| {
-                        d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                            this.open = !this.open;
-                            cx.notify();
-                        }))
+                        d.cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, cx.listener(Select::press))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open.click();
+                                cx.notify();
+                            }))
                     })
                     .when(!enabled, |d| d.opacity(0.5))
                     .child(div().truncate().child(self.label()))

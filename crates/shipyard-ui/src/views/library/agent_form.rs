@@ -553,8 +553,9 @@ impl AgentForm {
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(6.0))
-                .pb(px(8.0))
+                .gap(px(8.0))
+                .pt(t.pad_y)
+                .pb(t.pad_x)
                 .children(TOOLS.iter().enumerate().map(|(i, tool)| {
                     let on = self.tools.iter().any(|x| x == tool);
                     let tool = tool.to_string();
@@ -605,11 +606,11 @@ impl AgentForm {
             .child(row)
             .children(chips)
             .children((self.pick_tools && none).then(|| {
-                note(
+                div().pb(t.pad_x).child(note(
                     t,
                     NoteTone::Warn,
                     "No tools selected: this agent can only reply with text.",
-                )
+                ))
             }))
     }
 }
@@ -697,9 +698,11 @@ impl Render for AgentForm {
             )
             .children((!self.effort_note.is_empty()).then(|| hint(&t, self.effort_note.clone())));
 
+        // Group, Tools and Skills rows, spaced so the open chip grid doesn't crowd its neighbours.
         let settings = div()
             .flex()
             .flex_col()
+            .gap(t.pad_y)
             .child(self.group_sel.clone())
             .child(self.tools_block(cx, &t))
             .child(self.skills.clone());
