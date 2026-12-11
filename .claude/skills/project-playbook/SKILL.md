@@ -6,7 +6,6 @@ description: Lessons learned in this project from earlier work: commands, conven
 
 Kept by Shipyard's orchestrator from real runs: each rule came from something that went wrong or had to be found out. Edit freely.
 
-- Never use window.prompt/confirm/alert in web/src: they silently do nothing in the Tauri webview; use Modal (create/rename/confirm flows)
 - Call the designer (spec first, short) before any new user-facing UI, then the frontend-engineer builds from it
 - The Library tab URL is `/library?tab=skills`; `/library/skills` is not a route (it falls back to Agents)
 - Global skills are stored at `$ORCH_HOME/library/skills/<name>/`; files placed in a run worktree can't be hidden via `.git/info/exclude` (shared by all worktrees), so the engine tracks and removes them before commit (`placed` / `take_guides_out`)
@@ -36,3 +35,4 @@ Kept by Shipyard's orchestrator from real runs: each rule came from something th
 - With several -p packages use `--features shipyard-ui/snapshot`, not `--features snapshot`
 - Parallel refactors of one crate break each other's cargo builds: give each engineer disjoint files and have them verify in a scratch copy or poll cargo check until the tree compiles
 - The agent edit dialog's header, mode toggle and delete live in views/edit_dialog.rs (EditDialogBody); library/agent_form.rs with bare:true is only its body
+- Editor dialogs (agent, skill) share layout helpers in views/dialogs/editor_layout.rs and the 'Editor dialog pattern' in docs/gpui-design-standards.md; extend those instead of copying layout into a new editor
